@@ -2545,8 +2545,8 @@ private def guiWarmTile(id: Int, line: Int): Unit = if(guiIsTiles(id) && (guiWar
   gtkWidgetQueueDraw(guiHandle(id))
 }
 
-// What a table or a list says that has no rows.
-private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
+// What a table, a list or a tree says that has no rows.
+private def guiPaintNothing(id: Int, cairo: Long): Unit = if(guiTexts[id][tHint] != "" && guiIsBare(id)) {
   val view = guiHandle(id)
   val room = guiMost(gtkWidgetGetAllocatedWidth(view) - 32, 1)
   val line = gtkWidgetCreatePangoLayout(view, guiTexts[id][tHint])
@@ -3187,12 +3187,24 @@ private def guiPaintArrows(id: Int, cairo: Long): Unit = {
 private def backendAddNode(id: Int, node: Int): Unit = {
   val under = guiUnder[id][node]
   guiNodes[id].push(gMalloc0(64L))
-  guiFillNode(id, node)
-  if(under < 0) {
-    guiPlaceCursor(id)
+  if(!guiNarrowsNodes(id)) {
+    guiFillNode(id, node)
+    if(under < 0) {
+      guiPlaceCursor(id)
+    }
+    if(under >= 0 && guiOpened[id][under] == 1) {
+      backendExpand(id, under)
+    }
   }
-  if(under >= 0 && guiOpened[id][under] == 1) {
-    backendExpand(id, under)
+}
+
+private def backendShowNodes(id: Int): Unit = {
+  gtkTreeStoreClear(gtkTreeViewGetModel(guiHandle(id)))
+  foreach(node in guiNodesUnder(id, -1)) {
+    guiFillNode(id, node)
+  }
+  foreach(node in guiNodesUnder(id, -1)) {
+    guiOpenAgain(id, node)
   }
 }
 
@@ -3200,7 +3212,7 @@ private def guiFillNode(id: Int, node: Int): Unit = {
   val under = guiUnder[id][node]
   gtkTreeStoreAppend(gtkTreeViewGetModel(guiHandle(id)), guiNodes[id][node], if(under < 0) 0L else guiNodes[id][under])
   backendNodeText(id, node)
-  foreach(below in guiBranches[id][node + 1]) { guiFillNode(id, below) }
+  foreach(below in guiNodesUnder(id, node)) { guiFillNode(id, below) }
 }
 
 private def backendMoveNode(id: Int, node: Int): Unit = {
@@ -4114,7 +4126,10 @@ private def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!
     guiOverCell(id, -1, -1)
     0
   } else if(what == sNothing) {
-    if(guiIsTree(guiKind(id))) guiPaintArrows(id, a) else {
+    if(guiIsTree(guiKind(id))) {
+      guiPaintArrows(id, a)
+      guiPaintNothing(id, a)
+    } else {
       guiPaintTiles(id, a)
       guiPaintNothing(id, a)
       if(guiMakesFrozen && guiMakesTable && guiIsTable(guiKind(id))) {

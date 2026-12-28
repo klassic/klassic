@@ -32,7 +32,7 @@ programs:
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
 | `gui_budget.kl` | a year on one sheet: groups, totals, and names that stay in view while the months are scrolled |
-| `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened |
+| `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened, a search in both |
 | `gui_notes.kl` | a list and an editor that saves by itself |
 | `gui_editor.kl` | a word processor: texts in tabs, colors and sizes, buttons that follow the cursor |
 | `gui_sketch.kl` | drawing with the mouse, undo and redo |
@@ -189,8 +189,8 @@ Reading and changing them:
 | `date`, `setDate`, `time`, `setTime` | calendars, date pickers and time pickers |
 | `setDateRange(picker, first, last)` | the dates that a calendar or a date picker lets the user choose |
 | `pickedColor`, `setPickedColor` | color pickers; `""` is no color |
-| `setEnabled`, `setVisible`, `focus`, `hasFocus`, `remove` | every widget |
-| `setPlaceholder` | fields, tables and lists that are empty |
+| `isEnabled`, `setEnabled`, `isVisible`, `setVisible`, `focus`, `hasFocus`, `remove` | every widget |
+| `setPlaceholder` | fields that are empty, and tables, lists and trees that show nothing |
 | `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
 | `appendText` | text areas: words at the end, as for a log |
@@ -326,7 +326,7 @@ onActivate(people, (row) => println("open #{row}"))
 - `setCustomizable(table)` lets the user drag columns to other places by their
   titles, and choose which are shown from a menu that the right button opens on a
   title. `setColumnOrder(table, [2, 0])` and `setColumnVisible(table, 1, false)` do
-  so from the program; `columnOrder` and `columnVisible` tell how things are, to
+  so from the program; `columnOrder` and `isColumnVisible` tell how things are, to
   be kept for the next time. The numbers of the columns stay as they are.
 - `setFrozenColumns(table, 1)` keeps the first column in view while the user scrolls
   the others to the side. It counts the columns that are shown, from the left. They
@@ -335,8 +335,8 @@ onActivate(people, (row) => println("open #{row}"))
   any column. Given what a `searchField` holds, that is a search:
   `searchField(win, "", (words) => filterRows(people, words))`.
   `filterRowsBy(table, (row) => ...)` decides by the number of a row, and
-  `shownRows` lists the rows that are left. Both work on list boxes and `tiles`
-  too. The rows keep their numbers, and one that is not shown is not chosen.
+  `shownRows` lists the rows that are left. Both work on list boxes, `tiles` and
+  trees too. The rows keep their numbers, and one that is not shown is not chosen.
 - `groupRows(table, column)` puts the rows under headings, one for each text in that
   column, which the user opens and closes; `-1` takes them away. `rowGroups` lists
   the headings, and `setGroupOpen(table, "Food", false)` closes one.
@@ -348,8 +348,8 @@ onActivate(people, (row) => println("open #{row}"))
   the edge of a title does for one. `columnWidths` tells how wide they are, for
   `setColumnWidths` when the program runs again. A cell whose text does not fit
   shows the whole of it under the pointer.
-- `setPlaceholder(table, "No people yet")` is what a table or a list says without
-  rows.
+- `setPlaceholder(table, "No people yet")` is what a table, a list or a tree says when
+  it shows no rows.
 - Ctrl+C (Command+C on macOS) copies the chosen rows, with tabs between the cells,
   so that they can be pasted into a spreadsheet; Ctrl+A chooses all rows, where
   several can be chosen. Typing the beginning of a row's first cell goes to it.
@@ -368,9 +368,15 @@ onActivate(people, (row) => println("open #{row}"))
 `moveNode(tree, node, under)` takes it to another place with what is under it,
 `setNodeIcon(tree, node, icon, color)` gives it an icon, `setCheckable` and
 `setRowStyle` work on nodes too, `setExpanded` opens or
-closes it, and `onExpand` hears when the user opens it,
-which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent` tell
-about one.
+closes it, `isExpanded` tells whether it is open, and `onExpand` hears when the user
+opens it, which is the time to fill it in. `nodeText`, `setNodeText` and `nodeParent`
+tell about one.
+
+`filterRows`, `filterRowsBy` and `shownRows` work on the nodes of a tree. The nodes
+above what is found are shown as well, and are open until `filterRows(tree, "")` shows
+all nodes again, as they were before. A word may stand in a node above, so that
+`"letters ada"` finds `ada.txt` in `Letters`, and a folder that is found keeps what is
+in it. Only nodes that were added are looked through, not what `onExpand` would add.
 
 `treeTable(parent, columns)` is a tree and a table at once. Its rows are nodes, so
 `addNode`, `moveNode`, `removeNode` and `clearNodes` change them, where `addRow` is
@@ -625,7 +631,7 @@ onClose(win, () => hide(win))
 
 The icon is one of `iconNames()`, the path of a picture, or `""` for that of the
 program; `setIcon` and `setText` change the icon and its tip. Some desktops of
-Linux have no tray, as GNOME without an extension: `trayShown(tray)` answers
+Linux have no tray, as GNOME without an extension: `isTrayVisible(tray)` answers
 whether the user can see the icon, and a program should keep its window where that
 is false. Where the desktop itself opens the menu, what a press does is its first
 entry.

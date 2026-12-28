@@ -298,6 +298,7 @@ private mutable guiMakesColumns = false
 private mutable guiMakesCalendar = false
 private mutable guiMakesDocs = false
 private mutable guiMakesSifts = false
+private mutable guiMakesNodeSifts = false
 private mutable guiMakesGroups = false
 private mutable guiMakesTotals = false
 private mutable guiMakesFrozen = false

@@ -1,0 +1,17 @@
+// Only a tree that shows some of its nodes.
+import std.gui
+
+val win = window("Nodes", 300, 200)
+val places = tree(win, (node) => println("chose #{node}"))
+val land = addNode(places, -1, "Japan")
+val town = addNode(places, land, "Kyoto")
+addNode(places, land, "Osaka")
+setExpanded(places, land, false)
+show(win)
+step(false)
+filterRows(places, "kyo")
+println("#{shownRows(places)} #{isExpanded(places, land)}")
+choose(places, town)
+step(false)
+filterRows(places, "")
+println("#{shownRows(places)} #{isExpanded(places, land)} #{selected(places)}")

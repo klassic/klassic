@@ -3475,10 +3475,34 @@ private def guiMakeTree(id: Int): Unit = {
 
 private def backendAddNode(id: Int, node: Int): Unit = {
   val under = guiUnder[id][node]
-  guiNodes[id].push(guiNewItem(id, node))
-  if(under >= 0 && guiOpened[id][under] == 1) {
-    backendExpand(id, under)
+  if(guiNarrowsNodes(id)) guiNodes[id].push(0L) else {
+    guiNodes[id].push(guiNewItem(id, node))
+    if(under >= 0 && guiOpened[id][under] == 1) {
+      backendExpand(id, under)
+    }
+    guiBareAgain(id)
   }
+}
+
+// The items of nodes that are not shown are 0.
+private def backendShowNodes(id: Int): Unit = {
+  val view = guiHandle(id)
+  // WM_SETREDRAW, TVM_DELETEITEM with TVI_ROOT
+  guiSend(view, 11, 0L, 0L)
+  guiSend(view, 4353, 0L, -65536L)
+  mutable node = 0
+  while(node < guiNodes[id].size()) {
+    guiNodes[id][node] = 0L
+    node += 1
+  }
+  foreach(top in guiNodesUnder(id, -1)) {
+    guiMakeAgain(id, top)
+  }
+  foreach(top in guiNodesUnder(id, -1)) {
+    guiOpenAgain(id, top)
+  }
+  guiSend(view, 11, 1L, 0L)
+  guiInvalidate(view)
 }
 
 private def guiNewItem(id: Int, node: Int): Long = {
@@ -3508,7 +3532,7 @@ private def backendMoveNode(id: Int, node: Int): Unit = {
 
 private def guiMakeAgain(id: Int, node: Int): Unit = {
   guiNodes[id][node] = guiNewItem(id, node)
-  foreach(below in guiBranches[id][node + 1]) { guiMakeAgain(id, below) }
+  foreach(below in guiNodesUnder(id, node)) { guiMakeAgain(id, below) }
 }
 
 private def backendNodeText(id: Int, node: Int): Unit = {
@@ -3527,13 +3551,17 @@ private def backendNodeText(id: Int, node: Int): Unit = {
 private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = guiInvalidate(guiHandle(id))
 
 // TVM_DELETEITEM
-private def backendRemoveNode(id: Int, node: Int): Unit = guiSend(guiHandle(id), 4353, 0L, guiNodes[id][node])
+private def backendRemoveNode(id: Int, node: Int): Unit = {
+  guiSend(guiHandle(id), 4353, 0L, guiNodes[id][node])
+  guiBareAgain(id)
+}
 
 private def backendClearNodes(id: Int): Unit = {
   guiSend(guiHandle(id), 4353, 0L, -65536L)
   while(guiNodes[id].size() > 0) {
     guiNodes[id].pop()
   }
+  guiInvalidate(guiHandle(id))
 }
 
 // TVM_EXPAND with TVE_EXPAND or TVE_COLLAPSE
@@ -5564,6 +5592,31 @@ private def guiControlSays(id: Int, what: Int): Unit = if(id >= 0) {
   }
 }
 
+// What a table, a list or a tree says that has no rows, below its titles.
+private def guiPaintNothing(id: Int, dc: Long, head: Int, width: Int, height: Int): Unit = if(guiTexts[id][tHint] != "" && guiIsBare(id)) {
+  val edge = guiDots(16)
+  val room = guiMost(width - 2 * edge, 1)
+  val (_, high) = guiTextSize(guiTexts[id][tHint], guiFontFor(id), room)
+  val top = head + guiMost((height - head - high) / 2, 0)
+  // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
+  guiWriteAs(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneMuted), edge, top, edge + room, top + high, 1 + 16 + 2048)
+}
+
+// The system draws nothing in a tree without nodes.
+private def guiPaintBare(id: Int, dc: Long): Unit = {
+  val before = guiStackTop
+  val inner = guiRoom(16L)
+  getClientRect(guiHandle(id), inner)
+  guiPaintNothing(id, dc, 0, guiInt32(inner + 8L), guiInt32(inner + 12L))
+  guiStackTop = before
+}
+
+// A tree has its first node or has lost its last one: what it says without any
+// comes or goes.
+private def guiBareAgain(id: Int): Unit = if(guiTexts[id][tHint] != "" && guiBranches[id][0].size() <= 1) {
+  guiInvalidate(guiHandle(id))
+}
+
 // What lies below the last line of a table, where the system would go on with
 // the edges of the columns.
 private def guiPaintBelow(id: Int, dc: Long): Unit = {
@@ -5578,14 +5631,7 @@ private def guiPaintBelow(id: Int, dc: Long): Unit = {
   if(shown >= 0 && end < guiInt32(inner + 12L) && !guiIsTiles(id)) {
     guiFill(dc, 0, end, guiInt32(inner + 8L), guiInt32(inner + 12L), guiFieldColor(id))
   }
-  if(guiTexts[id][tHint] != "" && guiShownRows(id) == 0) {
-    val edge = guiDots(16)
-    val room = guiMost(guiInt32(inner + 8L) - 2 * edge, 1)
-    val (_, high) = guiTextSize(guiTexts[id][tHint], guiFontFor(id), room)
-    val top = head + guiMost((guiInt32(inner + 12L) - head - high) / 2, 0)
-    // DT_CENTER | DT_WORDBREAK | DT_NOPREFIX
-    guiWriteAs(dc, guiTexts[id][tHint], guiFontFor(id), guiToneOf(toneMuted), edge, top, edge + room, top + high, 1 + 16 + 2048)
-  }
+  guiPaintNothing(id, dc, head, guiInt32(inner + 8L), guiInt32(inner + 12L))
   guiStackTop = before
 }
 
@@ -5649,7 +5695,11 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = if(guiIsRich(id)) 
   } else if(guiIsTree(kind)) {
     if(code == -12) {
       val stage = guiInt32(at + 24L)
-      if(stage == 1) 32L else if(stage == 65537) {
+      // CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT for CDDS_PREPAINT
+      if(stage == 1) 48L else if(stage == 2) {
+        guiPaintBare(id, __peekWord(at + 32L))
+        0L
+      } else if(stage == 65537) {
         guiPaintNode(id, int(__peekWord(at + 72L)), __peekWord(at + 56L), guiInt32(at + 64L), __peekWord(at + 32L))
         4L
       } else 0L

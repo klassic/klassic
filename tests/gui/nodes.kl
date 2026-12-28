@@ -1,0 +1,92 @@
+// Which nodes of a tree and of a table of nodes are shown, and which of them are
+// open; and whether widgets are visible.
+import std.gui
+import std.result.{attempt}
+
+val win = window("Nodes", 420, 420)
+val plain = tree(win, (node) => println("plain #{node}")).grow()
+val table = treeTable(win, ["Name", "Kind"], (node) => println("table #{node}")).grow()
+
+def fill(it: Widget): Unit = {
+  val letters = addNode(it, -1, "Letters", ["Folder"])
+  addNode(it, letters, "ada.txt", ["Text"])
+  addNode(it, letters, "grace.txt", ["Text"])
+  val pictures = addNode(it, -1, "Pictures", ["Folder"])
+  val trips = addNode(it, pictures, "Trips", ["Folder"])
+  addNode(it, trips, "ada in Kyoto.png", ["Picture"])
+  addNode(it, trips, "Osaka.png", ["Picture"])
+  addNode(it, -1, "todo.txt", ["Text"])
+  setExpanded(it, pictures, false)
+  setExpanded(it, trips, false)
+}
+def state(it: Widget): String = {
+  mutable open = ""
+  foreach(node in [0, 3, 4]) {
+    open += if(isExpanded(it, node)) "+" else "-"
+  }
+  "#{shownRows(it)} #{open} chosen #{selected(it)}"
+}
+fill(plain)
+fill(table)
+show(win)
+step(false)
+foreach(it in [plain, table]) {
+  println(state(it))
+  filterRows(it, "ada")
+  step(false)
+  println("ada: " + state(it))
+  filterRows(it, "ada pic")
+  step(false)
+  println("ada pic: " + state(it))
+  choose(it, 5)
+  step(false)
+  filterRows(it, "TRIPS")
+  println("trips: " + state(it))
+  setNodeText(it, 6, "tripod")
+  addNode(it, 0, "trips.txt")
+  step(false)
+  println("added: " + state(it))
+  filterRows(it, "nothing")
+  println("nothing: " + state(it))
+  select(it, 1)
+  println(selected(it))
+  removeNode(it, 8)
+  filterRows(it, "")
+  println("all: " + state(it))
+  filterRowsBy(it, (node) => node == 6 || node == 1)
+  println("by: " + state(it))
+  choose(it, 6)
+  moveNode(it, 6, 0)
+  step(false)
+  println("moved: " + state(it))
+  filterRowsBy(it, (node) => true)
+  println("true: " + state(it))
+  clearNodes(it)
+  filterRows(it, "ada")
+  fill(it)
+  step(false)
+  println("again: " + state(it))
+}
+setTotals(table, (nodes) => ["#{nodes}"])
+step(false)
+println(shownRows(table))
+sortRows(table, 0, false)
+filterRows(table, "png")
+println(shownRows(table))
+println(attempt(() => groupRows(table, 0)))
+setPlaceholder(plain, "Nothing is found")
+filterRows(plain, "zz")
+step(false)
+println(attempt(() => isExpanded(plain, 12)))
+
+println([isVisible(plain), isVisible(table)])
+setVisible(plain, false)
+println(isVisible(plain))
+setVisible(plain)
+println(isVisible(plain))
+println(attempt(() => isVisible(win)))
+setEnabled(table, false)
+setEnabled(table)
+println(isEnabled(table))
+close(win)
+run()

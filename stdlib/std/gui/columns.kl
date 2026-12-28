@@ -69,11 +69,14 @@ def setColumnVisible(table: Widget, column: Int, visible: Boolean = true): Unit 
   }
 }
 
-def columnVisible(table: Widget, column: Int): Boolean = {
+def isColumnVisible(table: Widget, column: Int): Boolean = {
   val id = guiTableOf(table)
   guiCheckColumn(id, column)
   !guiIsHidden(id, column)
 }
+
+@deprecated("use isColumnVisible(table, column)")
+def columnVisible(table: Widget, column: Int): Boolean = isColumnVisible(table, column)
 
 // Put the columns with these numbers first, from left to right; the others
 // follow in the order they have.

@@ -17,7 +17,7 @@ println(columnOrder(people))
 setColumnVisible(people, 1, false)
 step(false)
 println(columnOrder(people))
-println([columnVisible(people, 0), columnVisible(people, 1)])
+println([isColumnVisible(people, 0), isColumnVisible(people, 1)])
 println(columnWidths(people)[1])
 
 // What is copied is what is seen.
@@ -52,7 +52,7 @@ setCustomizable(people, false)
 step(false)
 setCustomizable(people)
 step(false)
-println(columnVisible(people, 3))
+println(isColumnVisible(people, 3))
 
 // Columns that stay at the left while the others are scrolled.
 val second = window("Frozen", 520, 260)

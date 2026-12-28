@@ -35,7 +35,10 @@ def trayIcon(window: Widget, icon: String = "", text: String = ""): Widget = {
 
 // Whether the user can see the icon. Some desktops of Linux have no place for
 // it: a program should not hide its last window there.
-def trayShown(tray: Widget): Boolean = backendTrayShown(guiCheckKind(tray, guiTrayKind, "an icon made with `trayIcon`"))
+def isTrayVisible(tray: Widget): Boolean = backendTrayShown(guiCheckKind(tray, guiTrayKind, "an icon made with `trayIcon`"))
+
+@deprecated("use isTrayVisible(tray)")
+def trayShown(tray: Widget): Boolean = isTrayVisible(tray)
 
 // Icons are there while the program runs. Those that it left behind would stay
 // for a while.
