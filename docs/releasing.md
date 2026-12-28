@@ -49,8 +49,8 @@ the version and the release notes. Start the workflow on that branch with
 `--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
 step 4.
 
-The workflow runs the full test suite on Linux, macOS, and Windows,
-builds statically-linked `x86_64-unknown-linux-musl` and
+The workflow runs the full test suite on each system where CI has not passed yet
+with exactly the same source, so it is quickest when CI has finished. It builds statically-linked `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` binaries (they run on any Linux of that
 architecture with no shared-library dependencies), macOS binaries
 for `aarch64-apple-darwin` and `x86_64-apple-darwin`, and a Windows

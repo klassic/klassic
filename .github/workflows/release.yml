@@ -102,6 +102,10 @@ jobs:
       - name: Install musl tools, and gdb for the tests
         run: sudo apt-get update && sudo apt-get install -y musl-tools clang gdb
 
+      - name: Test
+        if: ${{ !contains(needs.check.outputs.tested, matrix.system) }}
+        run: cargo test
+
       - name: Build static binary
         run: cargo build --release --target ${{ matrix.target }}
 
@@ -139,6 +143,10 @@ jobs:
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
+      - name: Test
+        if: ${{ !contains(needs.check.outputs.tested, 'macos') }}
+        run: cargo test
+
       - name: Build binaries
         run: |
           cargo build --release --target aarch64-apple-darwin
@@ -173,6 +181,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+
+      - name: Test
+        if: ${{ !contains(needs.check.outputs.tested, 'windows') }}
+        run: cargo test
 
       - name: Build binary
         run: cargo build --release --target x86_64-pc-windows-msvc
