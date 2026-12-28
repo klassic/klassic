@@ -242,7 +242,7 @@ impl<M: Machine> Emitter<M> {
         for (param, argument) in params.iter().zip(arguments) {
             // A variable that nothing assigns can stand in the body itself.
             if let Expr::Identifier { name, .. } = argument
-                && !self.mutable_names.contains(name)
+                && !self.is_ever_assigned(name)
                 && self.lookup(name).is_some()
             {
                 names.insert(param.clone(), name.clone());

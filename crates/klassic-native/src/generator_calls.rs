@@ -441,7 +441,7 @@ impl<M: Machine> Emitter<M> {
                 let (slot, ty) = self.lookup(name)?;
                 let stays = !self.boxed_mutable_slots.contains(&slot)
                     && !self.homes.contains_key(&slot)
-                    && !(self.mutable_names.contains(name)
+                    && !(self.is_ever_assigned(name)
                         && later.iter().any(|argument| assigns(argument, name)));
                 stays.then_some((Passed::Slot(slot), ty))
             }

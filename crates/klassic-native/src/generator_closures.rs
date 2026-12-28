@@ -514,6 +514,12 @@ impl<M: Machine> Emitter<M> {
         if let Some(global) = global_name(name) {
             return self.global_uses.is_mutable_global(global);
         }
+        self.is_ever_assigned(name)
+    }
+
+    /// Whether the program assigns a variable of this name, be it a scope entry
+    /// made by `global_key`.
+    pub(super) fn is_ever_assigned(&self, name: &str) -> bool {
         self.mutable_names.contains(plain_name(name))
     }
 

@@ -1844,7 +1844,7 @@ impl<M: Machine> Emitter<M> {
             return false;
         };
         let kept = if locals.iter().any(|(local, _)| local == name) {
-            !self.mutable_names.contains(name)
+            !self.is_ever_assigned(name)
         } else {
             self.lookup(name).is_some_and(|(slot, _)| {
                 !self.mutable_slots.contains(&slot) && !self.boxed_mutable_slots.contains(&slot)
@@ -5579,7 +5579,7 @@ impl<M: Machine> Emitter<M> {
         let simple_lhs = match lhs {
             Expr::Int { .. } => true,
             Expr::Identifier { name, .. } => {
-                !self.mutable_names.contains(name)
+                !self.is_ever_assigned(name)
                     && matches!(self.lookup(name), Some((_, ValueType::Int)))
             }
             _ => false,
