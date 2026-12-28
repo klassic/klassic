@@ -24,6 +24,10 @@ on:
       publish:
         description: The version to tag and publish, like v0.12.0. Empty for a dry run.
         default: ''
+      without_macos:
+        description: Leave macOS out, when GitHub has no runner for it.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -132,6 +136,7 @@ jobs:
   # macOS: the arm64 runner builds the klassic CLI for both Apple
   # Silicon and Intel. `klassic build` writes arm64 Mach-O directly.
   release-macos:
+    if: ${{ !inputs.without_macos }}
     needs: check
     runs-on: macos-latest
     steps:
@@ -232,6 +237,8 @@ jobs:
 
   publish:
     needs: [release-linux, release-macos, release-windows, release-vscode]
+    # A job that never got a runner counts as cancelled, not as failed.
+    if: ${{ !failure() && !cancelled() && (needs.release-macos.result == 'success' || inputs.without_macos) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -254,7 +261,13 @@ jobs:
           mv "$RUNNER_TEMP/SHA256SUMS" .
           cat SHA256SUMS
           # Five computers, the extension of the editor, and the checksums.
-          test "$(ls | wc -l)" = 7
+          test "$(ls | wc -l)" = ${{ inputs.without_macos && 5 || 7 }}
+          if [ "${{ inputs.without_macos }}" = true ]; then
+            notes="$GITHUB_WORKSPACE/docs/release-notes/$PACKAGE_VERSION.md"
+            if [ -f "$notes" ]; then
+              sed -i '1i **This release has no files for macOS.** Install the one before it there, with `KLASSIC_VERSION`.\n' "$notes"
+            fi
+          fi
 
       - name: Install from the files the way a user does
         run: |
@@ -299,7 +312,7 @@ jobs:
   # A workflow of its own, since the Marketplace trusts one by its file name.
   # What `github.token` publishes starts no workflow by itself, but it may do so.
   extension:
-    if: inputs.publish || startsWith(github.ref, 'refs/tags/')
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (inputs.publish || startsWith(github.ref, 'refs/tags/')) }}
     needs: publish
     runs-on: ubuntu-latest
     permissions:

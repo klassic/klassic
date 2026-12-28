@@ -30,7 +30,9 @@ Releases are fully automated by `.github/workflows/release.yml`.
    It tags the commit itself when everything has passed. It stops at once if the
    version is not the one in `Cargo.toml`, if the release notes are missing or if
    the tag is there already. A job that never got a runner, as happens with
-   macOS, can be run again; the release waits for it. Pushing the tag by hand
+   macOS, can be run again; the release waits for it. With `-f without_macos=true` a new run leaves macOS
+   out and says so in the notes; until the next release, `install.sh` then needs
+   `KLASSIC_VERSION` on macOS. Pushing the tag by hand
    works as well.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
