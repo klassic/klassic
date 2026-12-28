@@ -117,7 +117,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if !stress && l.worker.is_some() {
         super::director::open(a, g);
     }
-    super::young_size::choose(a, g);
+    super::young_size::choose(a, l);
     // Rotate the idle-region record after preparing to-space.
     super::uncommit::at_young_flip(a, l);
 

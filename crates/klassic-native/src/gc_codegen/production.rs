@@ -77,6 +77,7 @@ mod store_fast;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod threads;
+mod touch_ahead;
 mod uncommit;
 mod weak;
 mod worker;

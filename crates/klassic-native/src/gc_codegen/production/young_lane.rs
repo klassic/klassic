@@ -67,6 +67,9 @@ const MARK_START_BYTES: usize = offset_of!(Runtime, young_mark_start_bytes);
 pub(super) const CUT_ALLOCATED_BYTES: usize = offset_of!(Runtime, young_cut_allocated_bytes);
 pub(super) const PROMOTION_BOUND: usize = offset_of!(Runtime, young_promotion_bound);
 const TURN: usize = offset_of!(Runtime, mark_lane_turn);
+/// The Old lane gets one of so many quanta while the Young lane traces: the
+/// program soon waits for Young, and helpers trace Old meanwhile.
+const OLD_TURN_EVERY: i32 = 8;
 
 /// In `mark::trigger` (allocation slow path, worker alive): start the
 /// Young lane at the Young watermark, once per Young allocation interval.
@@ -448,8 +451,8 @@ pub(super) fn worker_turn<E: PortableAsm>(
     a.jmp_label(old_turn);
     a.bind_text_label(young);
     a.load_ptr(R::V0, R::V3, d(TURN));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, run);
+    a.cmp_reg_imm8(R::V0, OLD_TURN_EVERY as i8 - 1);
+    a.jcc_label(C::NotEqual, run);
     // The Old lane's turn, if it has work.
     store_rt_imm(a, TURN, 0);
     let old_idle = a.create_text_label();
@@ -461,7 +464,10 @@ pub(super) fn worker_turn<E: PortableAsm>(
     a.jcc_label(C::Equal, old_turn);
     a.bind_text_label(old_idle);
     a.bind_text_label(run);
-    store_rt_imm(a, TURN, 1);
+    a.load_ptr(R::V0, R::V3, d(TURN));
+    a.add_reg_imm32(R::V0, 1);
+    a.and_reg_imm32(R::V0, OLD_TURN_EVERY - 1);
+    a.store_ptr(R::V3, d(TURN), R::V0);
     quantum(a, w, budget, out);
     a.bind_text_label(old_turn);
 }

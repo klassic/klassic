@@ -11,7 +11,7 @@
 //! - the hard max is between `MIN_HARD_MAX` (32 MiB) and `MAX_HARD_MAX`
 //!   (16 GiB) inclusive; other values are a build error;
 //! - a Young semispace is the largest power of two not above a sixth of the
-//!   hard max, capped at `MAX_YOUNG_SEMI` (128 MiB): the per-page forward
+//!   hard max, capped at 128 MiB, or 256 MiB from 4 GiB on: the per-page forward
 //!   cells and mark records then keep the metadata mapping inside a
 //!   positive disp32, and the semispace index stays a shift;
 //! - an Old half takes the rest, rounded down to `OLD_GRANULE` (2 MiB), and
@@ -51,7 +51,9 @@ pub(crate) const DEFAULT_HARD_MAX: u64 = 192 << 20;
 pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = DEFAULT_HARD_MAX;
 pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
 pub(crate) const MAX_HARD_MAX: u64 = 16 << 30;
-const MAX_YOUNG_SEMI: u64 = 128 << 20;
+const MAX_YOUNG_SEMI: u64 = 256 << 20;
+/// The most for a heap whose semispaces do not change their size.
+const MAX_FIXED_YOUNG_SEMI: u64 = 128 << 20;
 const OLD_GRANULE: u64 = 2 << 20;
 pub(super) const MAX_RESERVE: u64 = 32 << 20;
 /// The first trace of Old starts once this much of it is in use, however
@@ -202,10 +204,21 @@ impl HeapGeometry {
                  {MIN_HARD_MAX} (32 MiB) to {MAX_HARD_MAX} (16 GiB) bytes"
             ));
         }
-        let young_semi_bytes = prev_power_of_two(requested / 6).min(MAX_YOUNG_SEMI);
-        let old_half = ((requested - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
+        // Room to extend a semispace, where that takes little from Old.
+        let most = (requested / 16).clamp(MAX_FIXED_YOUNG_SEMI, MAX_YOUNG_SEMI);
+        Self::with_young(requested, most)
+    }
+
+    /// The geometry for semispaces of a fixed size (`young_size::varies`).
+    pub(super) fn with_fixed_young(self) -> Result<Self, String> {
+        Self::with_young(self.hard_max, MAX_FIXED_YOUNG_SEMI)
+    }
+
+    fn with_young(hard_max: u64, max_young_semi: u64) -> Result<Self, String> {
+        let young_semi_bytes = prev_power_of_two((hard_max / 6).min(max_young_semi));
+        let old_half = ((hard_max - 2 * young_semi_bytes) / 2) / OLD_GRANULE * OLD_GRANULE;
         let mut geometry = Self::from_halves(young_semi_bytes, old_half);
-        geometry.hard_max = requested;
+        geometry.hard_max = hard_max;
         geometry.check()?;
         Ok(geometry)
     }
@@ -535,7 +548,8 @@ mod tests {
             (1 << 30, 128 * MIB, 384 * MIB),
             (100 * MIB, 16 * MIB, 34 * MIB),
             (2 << 30, 128 * MIB, 896 * MIB),
-            (16 << 30, 128 * MIB, 8064 * MIB),
+            (4 << 30, 256 * MIB, 1792 * MIB),
+            (16 << 30, 256 * MIB, 7936 * MIB),
         ] {
             let g = HeapGeometry::new(hard_max).unwrap();
             assert_eq!((g.young_semi_bytes, g.old_half), (young_semi, old_half));
@@ -574,13 +588,14 @@ mod tests {
         assert!(g.layout.remset_page_moved > g.layout.young_dirty);
     }
 
-    /// Windows charges a program for this part and the Young generation from
-    /// the start (`on_demand.rs`).
+    /// Windows charges a program for this part and two semispaces of the first
+    /// size from the start (`on_demand.rs`).
     #[test]
     fn the_part_mapped_at_the_start_stays_small() {
-        for (hard_max, most) in [(192 * MIB, 192 * MIB), (4 << 30, 384 * MIB)] {
-            let near = HeapGeometry::new(hard_max).unwrap().layout.near;
-            assert!(near <= most, "{hard_max}: {} MiB", near / MIB);
+        for (hard_max, most) in [(192 * MIB, 256 * MIB), (4 << 30, 480 * MIB)] {
+            let g = HeapGeometry::new(hard_max).unwrap();
+            let start = g.layout.near + super::super::young_size::first_end(&g);
+            assert!(start <= most, "{hard_max}: {} MiB", start / MIB);
         }
     }
 

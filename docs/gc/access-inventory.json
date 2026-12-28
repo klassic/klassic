@@ -9491,87 +9491,87 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production.rs": {
-      "sha256": "a9c5766c92f8a5f45498e22b13e08e833638250805992d583ef0e9411e6b9549",
+      "sha256": "82ecb3ad358113bd3745317f39b083435c8e0f0c7b2c7a3e67603c4aff1a16eb",
       "site_count": 32,
       "functions": {
         "park_sample_offsets": {
           "safepoint": [
-            171
+            172
           ]
         },
         "hugetlb_bytes_offset": {
           "root": [
-            214,
-            216,
-            219,
-            222,
-            243
+            215,
+            217,
+            220,
+            223,
+            244
           ]
         },
         "new": {
           "safepoint": [
-            372,
-            388
+            373,
+            389
           ],
           "root": [
-            411,
             412,
             413,
             414,
-            426
+            415,
+            427
           ]
         },
         "load_runtime": {
           "load": [
-            550
+            551
           ]
         },
         "store_rt_imm": {
           "store": [
-            560
+            561
           ]
         },
         "store_rt_addr": {
           "store": [
-            566
+            567
           ]
         },
         "root_step": {
           "root": [
-            571
+            572
           ],
           "call": [
-            578,
-            583
+            579,
+            584
           ]
         },
         "decode": {
           "load": [
-            597
+            598
           ]
         },
         "emit": {
           "load": [
-            646,
-            647
+            647,
+            648
           ],
           "store": [
-            652
+            653
           ],
           "blocking-boundary": [
-            675,
             676,
-            681,
-            682
+            677,
+            682,
+            683
           ]
         },
         "emit_leaves": {
           "root": [
-            687,
-            695,
-            698,
-            703,
-            704
+            688,
+            696,
+            699,
+            704,
+            705
           ]
         }
       }
@@ -9760,7 +9760,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/bounds.rs": {
-      "sha256": "a9e2f5f919a6b7466352491130788cb0f91194fc4dac96d0ed61c4d617bcf636",
+      "sha256": "7612355cc805c6e467fdca10bf2725038dcf651246bb74f8deee1de947820371",
       "site_count": 1,
       "functions": {
         "for_config": {
@@ -9771,7 +9771,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/collect.rs": {
-      "sha256": "f40e86a6a5b8440afd3bd18032756fd44430026054dd5ca349d69f59cf118d68",
+      "sha256": "04ecb658fe780461ac8dd371b8fc16d3ca69215af4d0eec68b3d24b75e106a4e",
       "site_count": 126,
       "functions": {
         "<module>": {
@@ -10463,7 +10463,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/geometry.rs": {
-      "sha256": "67442c1b50a287217ee65b9ee0392f262d86d9853e7fa73dda7e3250b381bfe0",
+      "sha256": "b63f96ff129c4b4cb4d403eea0c244887001d11ae5c28cd4058af684a7f6ddc0",
       "site_count": 0,
       "functions": {}
     },
@@ -11992,78 +11992,91 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/on_demand.rs": {
-      "sha256": "a5d36b0f2d5355cedeb144c7f33e871e4575e6573375ff0bab862a082edeb9c2",
-      "site_count": 21,
+      "sha256": "c34685dba918760e1e25cbe861cebbc2594cb4687acc19349ce8a330f7ca783f",
+      "site_count": 26,
       "functions": {
         "ensure": {
           "load": [
-            80
+            83
           ],
           "call": [
-            83
+            86
           ]
         },
         "ensure_old": {
           "load": [
-            100
+            103
           ],
           "call": [
-            103
+            106
+          ]
+        },
+        "ensure_young": {
+          "load": [
+            127,
+            137,
+            142
+          ],
+          "call": [
+            144
+          ],
+          "store": [
+            148
           ]
         },
         "at_old_flip": {
           "load": [
-            114,
-            115
+            171,
+            172
           ],
           "store": [
-            116,
-            117
+            173,
+            174
           ]
         },
         "emit_grow_old": {
           "load": [
-            132,
-            133,
-            144
+            189,
+            190,
+            201
           ],
           "call": [
-            136
+            193
           ],
           "atomic-memory": [
-            144
+            201
           ],
           "store": [
-            144
+            201
           ]
         },
         "map_heap": {
           "call": [
-            171,
-            180,
-            186
+            228,
+            238,
+            245
           ]
         },
         "emit": {
           "load": [
-            209,
-            236
+            268,
+            295
           ],
           "call": [
-            227
+            286
           ],
           "atomic-memory": [
-            236
+            295
           ],
           "store": [
-            236
+            295
           ]
         },
         "map_metadata": {
           "call": [
-            250,
-            255,
-            261
+            309,
+            314,
+            320
           ]
         }
       }
@@ -12438,7 +12451,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/reclaim.rs": {
-      "sha256": "34621e8a94d93827b9e8ea58af3333977e4ec0c517ec8532bc3a82459cb45925",
+      "sha256": "71c892150fefce3a1af3dba3bfd093310b1b844f04c56a3b7f0cc6df2be079db",
       "site_count": 142,
       "functions": {
         "open_job": {
@@ -12639,8 +12652,8 @@
           "atomic-memory": [
             653,
             657,
-            715,
-            725
+            716,
+            726
           ],
           "load": [
             653,
@@ -12654,53 +12667,53 @@
             677,
             679,
             685,
-            716
+            717
           ],
           "store": [
-            715,
-            725
+            716,
+            726
           ]
         },
         "claim_payload": {
           "load": [
-            734,
-            740
+            735,
+            741
           ],
           "store": [
-            744
+            745
           ]
         },
         "emit_payload_lease_probe": {
           "load": [
-            759,
-            779,
+            760,
             780,
-            784
+            781,
+            785
           ],
           "call": [
-            765,
-            775
+            766,
+            776
           ],
           "store": [
-            773
+            774
           ]
         },
         "clear_payload": {
           "call": [
-            795,
-            816,
-            819
+            796,
+            817,
+            820
           ],
           "atomic-memory": [
-            806,
-            810
+            807,
+            811
           ],
           "load": [
-            806,
-            810
+            807,
+            811
           ],
           "store": [
-            810
+            811
           ]
         }
       }
@@ -13347,7 +13360,7 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/runtime.rs": {
-      "sha256": "12d46f6163f0680936ee440d7f04dc3521cd509f96f25bea14a10a75c0f04195",
+      "sha256": "7a975be43d46a90f4af4a85ac4509430becc56535aa4d7b74f933e8094a7b68b",
       "site_count": 17,
       "functions": {
         "<module>": {
@@ -13595,30 +13608,30 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/scanner.rs": {
-      "sha256": "de7ccf1ca24ce93004334eb1f3a06edc1ff67df53983733c85f851757fa4f5c2",
+      "sha256": "dd5fad9ea94c0af6ec35aaba8c739fdbabacda6644c621494145f3701f1aaa20",
       "site_count": 5,
       "functions": {
         "emit": {
           "atomic-memory": [
-            36
+            37
           ],
           "load": [
-            36
+            37
           ],
           "call": [
-            38,
-            42
+            42,
+            45
           ]
         },
         "emit_extra_marker": {
           "atomic-memory": [
-            77
+            81
           ],
           "load": [
-            77
+            81
           ],
           "call": [
-            79
+            83
           ]
         }
       }
@@ -14380,8 +14393,35 @@
         }
       }
     },
+    "crates/klassic-native/src/gc_codegen/production/touch_ahead.rs": {
+      "sha256": "48cc8c7ad9ad2a230c0e10338d1c1dbb9e0b922def24a42f05738250f2680d05",
+      "site_count": 11,
+      "functions": {
+        "step": {
+          "load": [
+            46,
+            51,
+            52,
+            54,
+            59,
+            67,
+            81,
+            85,
+            114,
+            122
+          ],
+          "store": [
+            113,
+            122
+          ],
+          "atomic-memory": [
+            122
+          ]
+        }
+      }
+    },
     "crates/klassic-native/src/gc_codegen/production/uncommit.rs": {
-      "sha256": "bfa1b3514c534c72737d185971fb4ae77ff6b3d5bbb125134ab5e7d998d17672",
+      "sha256": "a0569b19094ec2ed5839a24b03dac1464d93f17f302d2b7253630c047ac94528",
       "site_count": 50,
       "functions": {
         "startup": {
@@ -14639,475 +14679,491 @@
       }
     },
     "crates/klassic-native/src/gc_codegen/production/worker.rs": {
-      "sha256": "3d6347bf1e68afc022addc1133fb0174d47bf98f4cfc463253b243616d41943c",
-      "site_count": 109,
+      "sha256": "340f4b38abb262156e052714ba9286f0154f168a3dd9463a28c17dc8fae06e0a",
+      "site_count": 114,
       "functions": {
         "lock": {
           "call": [
-            206
+            210
           ]
         },
         "unlock": {
           "call": [
-            212
+            216
           ]
         },
         "finish_with_rendezvous": {
           "call": [
-            228
+            232
           ]
         },
         "try_lock": {
           "call": [
-            236
+            240
           ]
         },
         "request_work": {
           "load": [
-            247
+            251
           ],
           "store": [
-            249
+            253
           ]
         },
         "open_phase": {
           "store": [
-            258
+            262
           ]
         },
         "unless_short": {
           "load": [
-            267
+            271
           ]
         },
         "free_and_needed": {
           "load": [
-            297,
-            298,
-            305
+            301,
+            302,
+            309
           ]
         },
         "pay_assist": {
           "load": [
-            320
+            324
           ]
         },
         "reclaim_handoff": {
           "load": [
-            370,
-            380,
-            387
+            374,
+            384,
+            391
           ]
         },
         "mark_handoff": {
           "load": [
-            409,
-            412,
-            415,
-            424
+            413,
+            416,
+            419,
+            428
           ],
           "call": [
-            434
+            438
           ]
         },
         "quantum_handoff": {
           "load": [
-            460,
-            463,
-            497,
-            500
+            464,
+            467,
+            501,
+            504
           ],
           "call": [
-            510
+            514
           ]
         },
         "emit_ready_finish": {
           "load": [
-            550,
-            565,
-            568
+            554,
+            569,
+            572
           ],
           "call": [
-            558,
-            581
+            562,
+            585
           ]
         },
         "remember_read": {
           "store": [
-            595
+            599
           ]
         },
         "heal_saved": {
           "store": [
-            613,
-            618
+            617,
+            622
           ],
           "load": [
-            617,
-            618,
-            619
+            621,
+            622,
+            623
           ],
           "atomic-memory": [
-            618
+            622
           ]
         },
         "emit_spawn_call": {
           "call": [
-            629,
-            634,
-            637,
-            642
+            633,
+            638,
+            641,
+            646
           ],
           "store": [
-            630,
-            635,
-            638,
-            643
+            634,
+            639,
+            642,
+            647
           ]
         },
         "emit_worker": {
           "atomic-memory": [
-            670,
-            675,
-            683,
-            693,
-            694,
-            700,
-            718,
-            723,
-            739,
-            741,
-            745
+            674,
+            679,
+            687,
+            697,
+            698,
+            704,
+            722,
+            727,
+            743,
+            745,
+            749
           ],
           "load": [
-            670,
-            675,
-            683,
-            694,
-            700,
-            718,
-            723,
-            736,
-            745,
-            752,
-            783,
-            788,
-            791,
-            817,
-            820,
-            830,
-            832,
-            848,
-            861
+            674,
+            679,
+            687,
+            698,
+            704,
+            722,
+            727,
+            740,
+            749,
+            756,
+            787,
+            792,
+            795,
+            821,
+            824,
+            834,
+            836,
+            852,
+            865
           ],
           "store": [
-            675,
-            723,
-            739,
-            795,
-            827,
-            834,
-            838
+            679,
+            727,
+            743,
+            799,
+            831,
+            838,
+            842
           ],
           "call": [
-            698,
-            760,
-            778,
-            781,
-            802,
-            809,
-            814,
-            828,
-            840,
-            852,
-            853,
-            862
+            702,
+            764,
+            782,
+            785,
+            806,
+            813,
+            818,
+            832,
+            844,
+            856,
+            857,
+            866
           ]
         },
-        "rest": {
+        "linger": {
           "load": [
+            911,
             914,
             921
           ],
           "store": [
-            917,
-            919,
+            916,
             929
+          ]
+        },
+        "rest": {
+          "load": [
+            951,
+            958
+          ],
+          "store": [
+            954,
+            956,
+            966
           ],
           "call": [
-            925,
-            930
+            962,
+            967
           ]
         },
         "finish_while_blocked": {
           "load": [
-            948,
-            952,
-            957,
-            966,
-            972,
-            987
+            985,
+            989,
+            994,
+            1003,
+            1009,
+            1024
           ],
           "atomic-memory": [
-            952,
-            957,
-            963,
-            964,
-            972
+            989,
+            994,
+            1000,
+            1001,
+            1009
           ],
           "store": [
-            957,
-            963
+            994,
+            1000
           ],
           "call": [
-            986,
-            992,
-            993
+            1023,
+            1029,
+            1030
           ]
         },
         "emit_gc_lock": {
           "atomic-memory": [
-            1023,
-            1025,
-            1030,
-            1043,
-            1045,
-            1047
+            1060,
+            1062,
+            1067,
+            1080,
+            1082,
+            1084
           ],
           "load": [
-            1023,
-            1025,
-            1030,
-            1045,
-            1047
+            1060,
+            1062,
+            1067,
+            1082,
+            1084
           ],
           "store": [
-            1030
+            1067
           ],
           "call": [
-            1050,
-            1055
+            1087,
+            1092
           ]
         },
         "add_waiters": {
           "atomic-memory": [
-            1067,
-            1072
+            1104,
+            1109
           ],
           "load": [
-            1067,
-            1072
+            1104,
+            1109
           ],
           "store": [
-            1072
+            1109
           ]
         }
       }
     },
     "crates/klassic-native/src/gc_codegen/production/young_lane.rs": {
-      "sha256": "dc2c525c26a3b52cf0be801a3f7a4fa08ccd63ac9726e0fad28c1a98911b72c3",
-      "site_count": 59,
+      "sha256": "dc11ee4f59689e6dcbddb66fb1ba7e740032366d02041f5b3ca34146834ec5a8",
+      "site_count": 61,
       "functions": {
         "trigger": {
           "load": [
-            77
+            80
           ],
           "call": [
-            84
+            87
           ]
         },
         "unless_startable": {
           "load": [
-            91,
-            93
+            94,
+            96
           ]
         },
         "emit_start": {
           "call": [
-            113
+            116
           ],
           "load": [
-            119,
-            144,
-            148
+            122,
+            147,
+            151
           ],
           "store": [
-            137,
             140,
             143,
-            145,
-            150
+            146,
+            148,
+            153
           ],
           "root": [
-            155
+            158
           ]
         },
         "remset_roots": {
           "load": [
-            183,
-            184,
-            188,
-            194,
-            196,
-            198
+            186,
+            187,
+            191,
+            197,
+            199,
+            201
           ],
           "store": [
-            191
+            194
           ],
           "atomic-memory": [
-            198
+            201
           ],
           "call": [
-            200
+            203
           ]
         },
         "at_flip": {
           "load": [
-            214,
-            223,
-            230,
-            231,
-            238,
-            244
+            217,
+            226,
+            233,
+            234,
+            241,
+            247
           ],
           "store": [
-            239
+            242
           ]
         },
         "account_age": {
           "load": [
-            266,
-            273
+            269,
+            276
           ],
           "store": [
-            275
+            278
           ]
         },
         "account_post_snapshot": {
           "load": [
-            282,
             285,
-            286
+            288,
+            289
           ],
           "store": [
-            288
+            291
           ]
         },
         "estimate_survivors": {
           "load": [
-            305,
-            309,
-            321
+            308,
+            312,
+            324
           ]
         },
         "bound_promotions": {
           "load": [
-            334,
-            335,
-            338
+            337,
+            338,
+            341
           ],
           "store": [
-            341
+            344
           ]
         },
         "marked_bytes": {
           "load": [
-            348
+            351
           ]
         },
         "take_less": {
           "load": [
-            357
+            360
           ]
         },
         "abandon": {
           "load": [
-            370
+            373
           ]
         },
         "abandon_active": {
           "store": [
-            387
+            390
           ]
         },
         "if_unfinished": {
           "load": [
-            397,
-            400
+            400,
+            403
           ]
         },
         "flush_own_satb": {
           "load": [
-            411
+            414
           ],
           "call": [
-            414
+            417
           ]
         },
         "quantum": {
           "store": [
-            427
+            430
           ],
           "call": [
-            428
+            431
           ]
         },
         "worker_turn": {
           "load": [
-            450,
-            456,
-            459
+            453,
+            459,
+            462,
+            467
+          ],
+          "store": [
+            470
           ]
         },
         "stall_step": {
           "load": [
-            483
+            489
           ],
           "call": [
-            488,
-            500
+            494,
+            506
           ]
         }
       }
     },
     "crates/klassic-native/src/gc_codegen/production/young_size.rs": {
-      "sha256": "a2d9cd24456a3215ad4c7c217c4320d4510e0e696832d22a4b22f5de104fb9de",
-      "site_count": 17,
+      "sha256": "3d72536d58184a9a93b5ab8c2c2ecae18db7a97e0f55deadfb27d5a44fc89e6d",
+      "site_count": 18,
       "functions": {
         "load_fraction": {
           "load": [
-            78
+            95
           ]
         },
         "choose": {
           "load": [
-            88,
-            98,
-            105,
-            116,
-            117
+            106,
+            115,
+            122,
+            133,
+            134,
+            158
           ],
           "store": [
-            89,
-            140,
-            143
+            107,
+            166,
+            169
           ]
         },
         "extend": {
           "load": [
-            167,
-            175,
-            182,
-            190
+            192,
+            200,
+            212,
+            221
           ],
           "store": [
-            189,
-            193,
-            194,
-            198
+            220,
+            224,
+            225,
+            229
           ],
           "atomic-memory": [
-            198
+            229
           ]
         }
       }

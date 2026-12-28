@@ -16,6 +16,10 @@
 //! - no less than half of the current size, so that a single quiet interval
 //!   does not undo what was learned.
 //!
+//! What the flip can copy is added to that. Copies and new objects share the
+//! semispace while the relocation runs, and a program that finds little room
+//! left has to help with the copying.
+//!
 //! A program that fills the semispace while the Young lane still traces would
 //! have to wait for the lane. `extend` gives it more of the range instead.
 //!
@@ -36,6 +40,8 @@ pub(super) const PAGES: usize = offset_of!(Runtime, young_pages);
 pub(super) const FROM_PAGES: usize = offset_of!(Runtime, young_from_pages);
 
 const START_BYTES: u64 = 32 << 20;
+/// What a flip chooses at most. The rest of the range is for `extend`.
+const MOST_BYTES: u64 = 64 << 20;
 /// log2 of the factor.
 const SURVIVOR_FACTOR_SHIFT: u8 = 3;
 const CYCLE_FACTOR: u64 = 4;
@@ -49,6 +55,16 @@ pub(super) const EXTENSIONS: usize = offset_of!(Runtime, young_extensions);
 /// Whether semispaces of this heap change their size.
 pub(super) fn varies(g: &HeapGeometry) -> bool {
     start_pages(g) < g.half
+}
+
+/// The heap offset behind two semispaces of the first size.
+pub(super) fn first_end(g: &HeapGeometry) -> u64 {
+    (2 * start_pages(g) + 1) * HEAP_PAGE_BYTES
+}
+
+/// The most that a flip chooses.
+fn most_pages(g: &HeapGeometry) -> u64 {
+    g.half.min(MOST_BYTES / HEAP_PAGE_BYTES)
 }
 
 fn start_pages(g: &HeapGeometry) -> u64 {
@@ -71,6 +87,7 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         pages / 4
     };
     store_rt_imm(a, RT_MARK_TRIGGER_PAGES, trigger);
+    super::touch_ahead::startup(a);
 }
 
 /// `dst` = the pages of the current semispace, divided by `1 << shift`.
@@ -83,8 +100,9 @@ pub(super) fn load_fraction<E: PortableAsm>(a: &mut E, dst: R, shift: u8) {
 
 /// In the flip's stop, after `young_lane::bound_promotions` and
 /// `director::open`: choose the size of the semispace to flip to.
-/// Clobbers V0..V2, V6 and V7.
-pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// Clobbers V0..V2 and V6..V8.
+pub(super) fn choose<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
+    let g = &l.geo;
     a.load_ptr(R::V6, R::V3, d(PAGES));
     a.store_ptr(R::V3, d(FROM_PAGES), R::V6);
     if !varies(g) {
@@ -93,7 +111,6 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let whole = a.create_text_label();
     let cycles = a.create_text_label();
     let save = a.create_text_label();
-    let done = a.create_text_label();
     // V7 = the size wanted. Survivors that filled Young get all of it.
     a.load_ptr(R::V0, R::V3, d(super::collect::TENURE_YOUNG));
     a.test_reg_reg(R::V0, R::V0);
@@ -130,18 +147,26 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
         a.mov_reg_reg(R::V7, R::V0);
         a.bind_text_label(enough);
     }
-    a.cmp_reg_u64(R::V7, g.half);
+    a.cmp_reg_u64(R::V7, most_pages(g));
     a.jcc_label(C::Below, save);
     a.bind_text_label(whole);
-    a.mov_imm64(R::V7, g.half);
+    a.mov_imm64(R::V7, most_pages(g));
     a.bind_text_label(save);
-    a.cmp_reg_reg(R::V7, R::V6);
-    a.jcc_label(C::Equal, done);
+    // Room for the copies of the relocation besides what is allocated.
+    let fits = a.create_text_label();
+    a.mov_reg_reg(R::V8, R::V7);
+    a.load_ptr(R::V0, R::V3, d(young_lane::PROMOTION_BOUND));
+    a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT);
+    a.add_reg_reg(R::V7, R::V0);
+    a.cmp_reg_u64(R::V7, g.half);
+    a.jcc_label(C::Below, fits);
+    a.mov_imm64(R::V7, g.half);
+    a.bind_text_label(fits);
+    super::on_demand::ensure_young(a, l, R::V7, FROM_PAGES, l.oom);
     a.store_ptr(R::V3, d(PAGES), R::V7);
-    // The watermark of the marks keeps its place in the new size.
-    a.shr_reg_imm8(R::V7, 2);
-    a.store_ptr(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V7);
-    a.bind_text_label(done);
+    // The watermark of the marks keeps its place in what is allocated.
+    a.shr_reg_imm8(R::V8, 2);
+    a.store_ptr(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V8);
 }
 
 /// In the allocator's slow path, with the registry gate held and no free page
@@ -176,8 +201,13 @@ pub(super) fn extend<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, retry:
     a.mov_reg_reg(R::V7, R::V6);
     a.shr_reg_imm8(R::V7, EXTENSION_SHIFT);
     a.add_reg_reg(R::V7, R::V6);
+    let whole = a.create_text_label();
     a.cmp_reg_u64(R::V7, g.half);
-    a.jcc_label(C::Above, no);
+    a.jcc_label(C::Below, whole);
+    a.mov_imm64(R::V7, g.half);
+    a.bind_text_label(whole);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::AboveOrEqual, no);
     // Full means that both ends met: nobody moves them now.
     a.load_ptr(R::V0, R::V3, d(super::RT_BOUNDS));
     a.mov_reg_reg(R::V1, R::V0);
@@ -186,6 +216,7 @@ pub(super) fn extend<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, retry:
     a.shr_reg_imm8(R::V0, 32);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::NotEqual, no);
+    super::on_demand::ensure_young(a, l, R::V7, FROM_PAGES, no);
     a.store_ptr(R::V3, d(PAGES), R::V7);
     a.load_ptr(R::V0, R::V3, d(super::RT_SPACE_BASE));
     a.add_reg_reg(R::V6, R::V0);

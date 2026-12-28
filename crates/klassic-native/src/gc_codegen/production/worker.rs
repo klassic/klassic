@@ -35,10 +35,14 @@ const GC_POLITE_SLEEPS: i32 = 4;
 /// one, a mask) wakes them. A mutator that helps takes the lock 100,000s of
 /// times a second; a wake for each was half of what it did, and those woken
 /// mostly found the lock taken again.
-const POLITE_WAKE_MASK: i32 = 255;
+const POLITE_WAKE_MASK: i32 = 15;
 
 /// Parks in a row without new work after which a collector thread dozes.
 const QUIET_PARKS: u64 = 100;
+/// How often a thread lingers (`linger`) before it sleeps after all, and how
+/// long: some microseconds.
+const LINGERS: i32 = 512;
+const LINGER_POLLS: u64 = 4096;
 /// How long `WorkerHooks::doze` sleeps: about what the shortest sleep takes
 /// on Windows anyway, so a collection that begins after a quiet time finds
 /// its helpers as late there as elsewhere.
@@ -890,6 +894,39 @@ pub(super) struct Rest {
     sequence: u64,
     /// How often in a row it has slept without a new one.
     quiet: u64,
+    /// How often it has lingered since it slept.
+    lingered: u64,
+}
+
+/// While a relocation is open, look for work again (`top`) after a moment
+/// instead of sleeping: each page that is scanned brings copies to scan, and a
+/// sleep of a millisecond is long compared with a page. Falls through without
+/// a relocation, and now and then with one. Clobbers V0 and V1.
+pub(super) fn linger<E: PortableAsm>(a: &mut E, sleeper: Sleeper, top: E::TextLabel) {
+    let count = d(offset_of!(Runtime, rests)
+        + sleeper as usize * size_of::<Rest>()
+        + offset_of!(Rest, lingered));
+    let sleep = a.create_text_label();
+    let wait = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, sleep);
+    a.load_ptr(R::V0, R::V3, count);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr(R::V3, count, R::V0);
+    a.cmp_reg_imm32(R::V0, LINGERS);
+    a.jcc_label(C::AboveOrEqual, sleep);
+    a.mov_imm64(R::V1, LINGER_POLLS);
+    a.bind_text_label(wait);
+    a.load_ptr(R::V0, R::V3, d(super::RT_PHASE_OPEN));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, top);
+    a.sub_reg_imm8(R::V1, 1);
+    a.jcc_label(C::NotEqual, wait);
+    a.jmp_label(top);
+    a.bind_text_label(sleep);
+    a.mov_imm64(R::V0, 0);
+    a.store_ptr(R::V3, count, R::V0);
 }
 
 /// Sleep until there may be work: `(V3 = runtime, V7 = address of the work

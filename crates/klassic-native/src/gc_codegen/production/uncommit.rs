@@ -115,7 +115,7 @@ pub(super) fn startup<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, pre_t
         let end = if super::on_demand::whole_heap_at_once(l, pre_touch) {
             g.heap_bytes
         } else {
-            g.young_end
+            super::on_demand::young_at_start(l, pre_touch)
         };
         super::store_rt_imm(a, COMMITTED, end - HEAP_PAGE_BYTES);
     }
