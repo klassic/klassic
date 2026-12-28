@@ -1,0 +1,23 @@
+import std.list.{range}
+import std.map
+
+// The stock of a shop after each change, to look at any of them later.
+mutable stock = %[]
+foreach(item in range(0, 2000)) stock = stock.put(item, 100)
+
+val history = Array#fromList([stock])
+mutable seed = 1
+while(history.size() <= 5000) {
+  seed = (seed * 137 + 187) % 30011
+  val item = seed % 2000
+  stock = stock.put(item, stock[item] + seed % 7 - 3)
+  history.push(stock)
+}
+
+mutable total = 0
+foreach(day in range(0, 5001)) {
+  foreach(item in range(0, 20)) total += history[day][item * 97]
+}
+println(total)
+println(history[0][1000])
+println(history[5000][1000])

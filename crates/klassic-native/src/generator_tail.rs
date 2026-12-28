@@ -131,6 +131,10 @@ impl TailCalls {
         }
     }
 
+    pub(super) fn is_tail_call(&self, expr: &Expr) -> bool {
+        self.calls.contains(&std::ptr::from_ref(expr))
+    }
+
     /// `expr` is compiled next.
     pub(super) fn enter(&mut self, expr: &Expr) {
         self.current = match expr {

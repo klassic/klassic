@@ -269,7 +269,7 @@ impl<M: Machine> Emitter<M> {
         };
         if self.gc_gen.is_none()
             || !self.owners.contains_key(&call)
-            || self.mutable_names.contains(key_name)
+            || self.is_ever_assigned(key_name)
             || !mentions_both(value, map, key_name)
         {
             return None;

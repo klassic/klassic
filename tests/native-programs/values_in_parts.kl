@@ -1,0 +1,77 @@
+// Values that are taken apart in the function that makes them get no object.
+// Whatever becomes of them, the program has to say the same.
+enum Shape { case Circle(r: Int); case Rect(w: Int, h: Int); case Named(name: String, inner: String); case Nothing }
+record Point { x: Int; y: Int }
+record Label { text: String; at: Int }
+
+def divide(a: Int, b: Int): (Int, Int) = (a / b, a % b)
+def shape(n: Int): Shape =
+  if(n % 4 == 0) Circle(n) else if(n % 4 == 1) Rect(n, 2) else if(n % 4 == 2) Named("n#{n}", "i#{n + 1}") else Nothing
+def label(n: Int): Label = Label { text = "label " + n; at = n }
+def half(n: Int): Option<Int> = if(n % 2 == 0) Some(n / 2) else None
+
+extension (this: Label) {
+  def toString(): String = this.text + "@" + this.at + "/" + this.text
+}
+
+def describe(n: Int): String = shape(n) match {
+  case Circle(r) => "circle #{r}"
+  case Rect(w, h) => "rect #{w * h}"
+  case Named(name, inner) => {
+    val longer = name + "-" + inner
+    longer + name + inner
+  }
+  case Nothing => "nothing"
+}
+
+// The fields are references, and everything around them allocates.
+def texts(n: Int): String = {
+  val l = label(n)
+  mutable all = ""
+  foreach(i in [1, 2, 3]) all = all + l.text + i
+  all + l.text
+}
+
+// Whole after all: stored, returned, compared, shown.
+def kept(n: Int): List<Point> = {
+  val p = Point { x = n; y = n + 1 }
+  val q = Point { x = p.y; y = p.x }
+  [p, q, if(p.x > 3) p else q]
+}
+def sum(n: Int): Point = if(n == 0) Point { x = 0; y = 0 } else {
+  val p = sum(n - 1)
+  Point { x = p.x + n; y = p.y + p.x }
+}
+def inClosure(n: Int): () => Int = {
+  val p = Point { x = n; y = 2 }
+  () => p.x * p.y
+}
+def shadowed(n: Int): Int = {
+  val p = divide(n, 7)
+  val a = p match { case (q, r) => q * 100 + r }
+  val b = { val p = divide(n, 5); p._1 * 1000 + p._2 }
+  a + b + p._1
+}
+
+mutable total = 0
+foreach(i in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+  val (q, r) = divide(i * 31, 7)
+  total += q * r
+  half(i) match { case Some(h) => total += h; case None => total -= 1 }
+}
+println(total)
+foreach(i in [0, 1, 2, 3, 4]) println(describe(i))
+println(texts(4))
+println(label(7))
+val shown = label(8)
+println(shown)
+println("#{shown} and #{shown.at}")
+println(kept(3))
+println(kept(4))
+println(sum(10))
+println(inClosure(21)())
+println(shadowed(123))
+println(shape(6) == shape(6))
+println(shape(6))
+val nested = Some(divide(17, 5))
+println(nested match { case Some((a, b)) => a * 10 + b; case None => 0 })

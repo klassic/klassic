@@ -173,6 +173,17 @@ The generator's parts:
   function if that is small, has no loop and does not call itself. The body
   stands in a call of its own, `__inlined`, by which a run-time error in there
   still names the calls around it.
+  Outside of such loops, `call_written_out` does the same for calls in any loop
+  or recursion, for smaller functions everywhere, and for calls whose value or
+  argument is in parts (see the next item). A recursion is written out in itself
+  once. How much a function may grow by this is limited (`IN_FUNCTION`), since
+  larger programs also take longer to build.
+- `generator_escape.rs`: a value that is made only to be taken apart in the same
+  function, such as the tuple in `val (q, r) = divide(a, b)`, gets a frame slot
+  per field and no object. The source is looked at before all types are known;
+  where the guess was wrong, the place is noted in `whole` and the program is
+  compiled again with an object there. Fields that are references are roots, like
+  any variable.
 - `generator_fusion.rs`: `xs.map(f).filter(p).foldLeft(z, g)`, also as `sum`,
   `count` or another function that is a fold, becomes one loop without lists in
   between if that loop only computes. The functions then take turns for each

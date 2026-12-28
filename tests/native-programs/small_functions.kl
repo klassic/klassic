@@ -1,0 +1,45 @@
+// Small functions are written out where they are called. What they read of the program
+// is what it is at that moment.
+val queue: Array<Int> = Array#empty()
+mutable at = 0
+mutable name = "none"
+mutable scale = 1.5
+
+def waiting(): Boolean = at < queue.size()
+def left(): Int = queue.size() - at
+def atLeast(n: Int): Boolean = at >= n
+def label(n: Int): String = name + n + name
+def scaled(n: Int): Double = scale * double(n)
+
+def deliver(): Unit = {
+  while(waiting()) {
+    val id = queue[at]
+    at += 1
+    name = "job" + id
+    scale += 0.5
+    if(id == 2) {
+      queue.push(7)
+      step(false)
+    }
+    println("#{label(id)} #{left()} #{scaled(id)} #{atLeast(2)}")
+  }
+}
+def step(more: Boolean): Unit = {
+  println("step #{more && !waiting()} #{left()}")
+  if(more) {
+    queue.push(at + 1)
+    queue.push(at + 2)
+  }
+  deliver()
+  println("done #{waiting()} #{at}")
+}
+step(true)
+step(true)
+println(label(at))
+
+// A recursion does half of its calls; the arguments keep their order.
+def ways(n: Int, a: Int, b: Int): Int = if(n == 0) a * 10 + b else ways(n - 1, b, a + n) - ways(n - 1, b + 1, a)
+println(ways(9, 1, 2))
+def even(n: Int): Boolean = if(n == 0) true else odd(n - 1)
+def odd(n: Int): Boolean = if(n == 0) false else even(n - 1)
+println([even(10), odd(10), even(7)])
