@@ -160,6 +160,36 @@ impl NodeInfo {
         }
     }
 
+    /// `block` declares a variable for the value of type `ty` that was in its
+    /// place, and answers it.
+    pub(super) fn declare_value(&mut self, block: &Expr, ty: &Type) {
+        let Expr::Block { expressions, .. } = block else {
+            return;
+        };
+        for expression in expressions {
+            self.record_new(expression, &Type::Unit);
+            match expression {
+                Expr::VarDecl { value, .. } => self.record_new(value, ty),
+                name => self.record_new(name, ty),
+            }
+        }
+    }
+
+    /// Like `record`, at an address where another expression may have been.
+    fn record_new(&mut self, expr: &Expr, ty: &Type) {
+        let key = key(expr);
+        self.adapted.remove(&key);
+        self.literals.remove(&key);
+        for marked in [
+            &mut self.builtins,
+            &mut self.class_methods,
+            &mut self.present,
+        ] {
+            marked.remove(&key);
+        }
+        self.types.insert(key, ty.clone());
+    }
+
     pub(super) fn mark_builtin(&mut self, expr: &Expr) {
         self.builtins.insert(key(expr));
     }

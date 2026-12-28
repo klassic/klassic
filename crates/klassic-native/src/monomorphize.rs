@@ -258,10 +258,16 @@ pub(crate) fn specialize_and_lower_numerics(
         .iter()
         .any(|usage| usage.generic_at_sized_type && declared.contains(&usage.name));
     let checked = if unsupported || !start_values.is_empty() {
-        let mut expr = checked.into_expr();
-        numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
-        annotate_start_values(&mut expr, &start_values);
-        CheckedProgram::check(expr).map_err(|failed| failed.1)?
+        let mut checked = checked;
+        let holds = checked.declare_values(|expr, declare| {
+            numeric::mark_unsupported_uses(expr, &uses.functions, &declared);
+            annotate_start_values(expr, &start_values, declare);
+        });
+        if holds && !unsupported {
+            checked
+        } else {
+            CheckedProgram::check(checked.into_expr()).map_err(|failed| failed.1)?
+        }
     } else {
         checked
     };
@@ -279,18 +285,23 @@ const FOLD: &str = "foldLeft";
 /// and likewise the other ways to make an array: what is put into it later
 /// can say more about the element type than what it starts with. The same goes
 /// for the start value of a `foldLeft` that builds up a function.
-fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
+fn annotate_start_values(
+    expr: &mut Expr,
+    types: &StartValueTypes,
+    declare: &mut dyn FnMut(&mut Expr, bool, &str, Span),
+) {
     fn visit(
         expr: &mut Expr,
         enclosing: Option<&str>,
-        types: &HashMap<DeclarationSite, Option<String>>,
+        types: &StartValueTypes,
+        declare: &mut dyn FnMut(&mut Expr, bool, &str, Span),
     ) {
         let own = match expr {
             Expr::DefDecl { name, .. } if enclosing.is_none() => Some(name.clone()),
             _ => None,
         };
         let enclosing = own.as_deref().or(enclosing);
-        expr.for_each_child_mut(&mut |child| visit(child, enclosing, types));
+        expr.for_each_child_mut(&mut |child| visit(child, enclosing, types, declare));
         let Expr::Call {
             callee,
             arguments,
@@ -299,6 +310,7 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         else {
             return;
         };
+        let span = *span;
         let (callee, start) = match callee.as_ref() {
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Identifier { .. }) => {
                 (callee, arguments.first_mut())
@@ -318,7 +330,6 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         if (name == FOLD) != start.is_some() {
             return;
         }
-        let span = *span;
         let site = (
             enclosing.map(str::to_owned),
             name.clone(),
@@ -327,32 +338,13 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         let Some(Some(text)) = types.get(&site) else {
             return;
         };
-        const NEW: &str = "$new";
-        let mutable = start.is_some();
-        let expr = match start {
-            Some(start) => start,
-            None => expr,
-        };
-        let made = std::mem::replace(expr, crate::en_ident(NEW, span));
-        *expr = crate::en_block(
-            vec![
-                Expr::VarDecl {
-                    mutable,
-                    name: NEW.to_owned(),
-                    annotation: Some(TypeAnnotation {
-                        text: text.clone(),
-                        span,
-                    }),
-                    value: Box::new(made),
-                    span,
-                },
-                crate::en_ident(NEW, span),
-            ],
-            span,
-        );
+        match start {
+            Some(start) => declare(start, true, text, span),
+            None => declare(expr, false, text, span),
+        }
     }
     if !types.is_empty() {
-        visit(expr, None, types);
+        visit(expr, None, types, declare);
     }
 }
 
@@ -467,11 +459,11 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
         };
         // Extension and type class methods become plain functions, which the
         // next round can copy, once their receiver's type is concrete.
-        current = match checked.resolve_dispatch() {
+        current = match checked.resolve_dispatch(original.is_none()) {
             Ok(checked) if copied => Program::Checked(checked),
             Ok(checked) => return Program::Checked(checked),
             Err(dispatch) => {
-                original.get_or_insert(dispatch.before);
+                original = original.or(dispatch.before);
                 Program::Unchecked(dispatch.after)
             }
         };
