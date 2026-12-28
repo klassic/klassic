@@ -686,12 +686,28 @@ private def guiLoad(path: String): Long = {
     at += 1
   }
   if(found == 0L) {
-    found = sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithContentsOfFile:"), guiString(path))
+    found = if(guiIsEmbedded(path)) guiReadEmbedded() else sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithContentsOfFile:"), guiString(path))
     if(found != 0L) {
       guiPictures.push((path, found))
     }
   }
   found
+}
+
+private def guiReadEmbedded(): Long = {
+  val content = guiEmbeddedContent()
+  val size = String#byteLength(content)
+  val bytes = calloc(1L, long(size) + 1L)
+  __pokeText(bytes, content, 0, size)
+  // The data frees the bytes when it goes.
+  val data = sendAA(objcClass("NSData"), selector("dataWithBytesNoCopy:length:"), bytes, long(size))
+  sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithData:"), data)
+}
+
+// Windows have no icons here, but the Dock shows one for the program.
+private def backendWindowIcon(id: Int): Unit = {
+  val sign = guiTexts[id][tIcon]
+  guiSet(guiApplication, "setApplicationIconImage:", if(sign == "") 0L else if(guiIsFile(sign)) guiLoad(sign) else guiIconImage(sign, 128))
 }
 
 // The size in dots of the picture, not that in the unit of its resolution.

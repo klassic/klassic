@@ -170,12 +170,14 @@ extern "gdiplus.dll" def gdipAddLine(path: Long, x: Float, y: Float, toX: Float,
 extern "gdiplus.dll" def gdipAddCurve(path: Long, x: Float, y: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float): Int = "GdipAddPathBezier"
 extern "gdiplus.dll" def gdipFillPath(graphics: Long, brush: Long, path: Long): Int = "GdipFillPath"
 extern "gdiplus.dll" def gdipDrawPath(graphics: Long, pen: Long, path: Long): Int = "GdipDrawPath"
+extern "gdiplus.dll" def gdipReadPicture(stream: Long, picture: Long): Int = "GdipCreateBitmapFromStream"
 extern "gdiplus.dll" def gdipLoadPicture(path: Long, picture: Long): Int = "GdipCreateBitmapFromFile"
 extern "gdiplus.dll" def gdipGetImageWidth(picture: Long, width: Long): Int = "GdipGetImageWidth"
 extern "gdiplus.dll" def gdipGetImageHeight(picture: Long, height: Long): Int = "GdipGetImageHeight"
 extern "gdiplus.dll" def gdipDrawImage(graphics: Long, picture: Long, x: Float, y: Float, width: Float, height: Float): Int = "GdipDrawImageRect"
 extern "ole32.dll" def coInitialize(reserved: Long, how: Int): Int = "CoInitializeEx"
 extern "ole32.dll" def coCreateInstance(kind: Long, outer: Long, context: Int, wanted: Long, object: Long): Int = "CoCreateInstance"
+extern "shlwapi.dll" def streamOf(bytes: Long, size: Int): Long = "SHCreateMemStream"
 extern "shlwapi.dll" def openStream(path: Long, how: Int, attributes: Int, make: Int, like: Long, out: Long): Int = "SHCreateStreamOnFileEx"
 extern "ole32.dll" def coTaskMemFree(block: Long): Unit = "CoTaskMemFree"
 
@@ -1797,15 +1799,30 @@ private def guiLoad(path: String): Long = {
   if(found == 0L) {
     val before = guiStackTop
     val out = guiRoom(8L)
-    val wide = guiWide(path)
-    if(gdipLoadPicture(wide, out) == 0) {
+    val read = if(guiIsEmbedded(path)) guiReadEmbedded(out) else {
+      val wide = guiWide(path)
+      val answer = gdipLoadPicture(wide, out)
+      guiFree(wide)
+      answer
+    }
+    if(read == 0) {
       found = __peekWord(out)
       guiPictures.push((path, found))
     }
-    guiFree(wide)
     guiStackTop = before
   }
   found
+}
+
+// The stream stays, since the picture reads from it later.
+private def guiReadEmbedded(out: Long): Int = {
+  val content = guiEmbeddedContent()
+  val size = String#byteLength(content)
+  val bytes = guiAllocate(long(size) + 1L)
+  __pokeText(bytes, content, 0, size)
+  val stream = streamOf(bytes, size)
+  guiFree(bytes)
+  gdipReadPicture(stream, out)
 }
 
 private def backendPictureSize(path: String): (Int, Int) = {
@@ -3257,6 +3274,20 @@ private def backendTrayEnd(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
 }
 
 private def backendTrayShown(id: Int): Boolean = guiInts[id][pNotice] == 1
+
+// WM_SETICON for the title and for the bar of the system
+private def backendWindowIcon(id: Int): Unit = {
+  guiUseScreen(id)
+  val sign = guiTexts[id][tIcon]
+  foreach(which in [0 1]) {
+    val icon = if(sign == "") 0L else guiSignIcon(sign, guiDots(16 + 16 * which), guiToneOf(toneAccent))
+    val old = sendMessage(guiHandle(id), 128, long(which), icon)
+    if(old != 0L) {
+      destroyIcon(old)
+      ()
+    }
+  }
+}
 
 private def guiSignIcon(sign: String, size: Int, rgb: Int): Long = {
   val before = guiStackTop
@@ -5686,6 +5717,9 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     numbers[pDpi] = guiLow(first)
     guiDpi = numbers[pDpi]
     guiRestyleAll(id)
+    if(guiMakesWindowIcon) {
+      backendWindowIcon(id)
+    }
     setWindowPos(window, 0L, guiInt32(second), guiInt32(second + 4L), guiInt32(second + 8L) - guiInt32(second), guiInt32(second + 12L) - guiInt32(second + 4L), 4 + 16)
     guiStain(id)
     0L

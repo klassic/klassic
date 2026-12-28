@@ -655,6 +655,19 @@ extension (this: Router) {
     this.route("GET", below + "{file...}", (r) => webEmbedded(files, all, r.place("file"), r))
   }
 
+  // Give the pages an icon, which browsers ask for at `/favicon.ico`: the content of
+  // an ICO, PNG or SVG file, as of `FileInput#embedded("icon.png")`.
+  def favicon(picture: String): Router = {
+    val tag = "\"#{String#byteLength(picture)}-#{crc32(bytesOf(picture))}\""
+    val start = if(String#byteLength(picture) < 4) "" else netTextOf(picture, 0, 4)
+    val kind = if(startsWith(start, "\u{0}\u{0}\u{1}")) "image/x-icon" else if(endsWith(start, "PNG")) "image/png" else "image/svg+xml"
+    this.route("GET", "/favicon.ico", (r) => {
+      val headers = %["Content-Type": kind "ETag": tag "Cache-Control": "max-age=86400"]
+      if(contains(webHeader(r.headers, "if-none-match"), tag)) Response { status = 304; headers; body = ""; stream = null }
+      else Response { status = 200; headers; body = picture; stream = null }
+    })
+  }
+
   // Have another router answer what is below `path`. Its routes see the whole
   // path, but are written without it.
   def mount(path: String, inner: Router): Router = {

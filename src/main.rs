@@ -50,7 +50,7 @@ use cli::{
     ExecutionConfig, ParsedCommand, ProgramKind, RunAction, parse_command_line,
     render_command_line_error,
 };
-use klassic_native::application::{macos_application, windows_application};
+use klassic_native::application::{linux_application, macos_application, windows_application};
 use klassic_native::icon::Icon;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
@@ -118,9 +118,8 @@ fn write_application(
             }
             Ok(())
         }
-        // Desktops on Linux read icons from files beside the program.
         NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64 => {
-            write_executable_output(output, &bytes)
+            write_executable_output(output, &linux_application(bytes, icon.as_ref()))
         }
     }
 }

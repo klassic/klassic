@@ -175,6 +175,11 @@ private def guiAImage(): Int = {
   guiImageKind
 }
 private def guiIsImage(kind: Int): Boolean = guiMakesImage && kind == guiImageKind
+// What `embeddedPicture` was given, until the system has read it.
+private mutable guiMakesEmbedded = false
+private val guiEmbedded: Array<String> = Array#empty()
+private val guiEmbeddedName = "embedded:/"
+private mutable guiMakesWindowIcon = false
 private mutable guiMakesTray = false
 private def guiATray(): Int = {
   guiMakesTray = true

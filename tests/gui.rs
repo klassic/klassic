@@ -83,6 +83,7 @@ fn widgets_answer_the_same_on_every_system() {
         "parts",
         "columns",
         "views",
+        "embedded",
         "tab",
         "cells",
         "narrow",

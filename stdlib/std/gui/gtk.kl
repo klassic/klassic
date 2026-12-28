@@ -20,6 +20,8 @@ extern "libgtk-3.so.0" def gtkWindowPresent(window: Long): Unit = "gtk_window_pr
 extern "libgtk-3.so.0" def gtkWindowGetFocus(window: Long): Long = "gtk_window_get_focus"
 extern "libgtk-3.so.0" def gtkWindowMaximize(window: Long): Unit = "gtk_window_maximize"
 extern "libgtk-3.so.0" def gtkWindowUnmaximize(window: Long): Unit = "gtk_window_unmaximize"
+extern "libgtk-3.so.0" def gtkWindowSetIconList(window: Long, icons: Long): Unit = "gtk_window_set_icon_list"
+extern "libgtk-3.so.0" def gtkWindowSetDefaultIconList(icons: Long): Unit = "gtk_window_set_default_icon_list"
 extern "libgtk-3.so.0" def gtkWindowIconify(window: Long): Unit = "gtk_window_iconify"
 extern "libgtk-3.so.0" def gtkWindowDeiconify(window: Long): Unit = "gtk_window_deiconify"
 extern "libgtk-3.so.0" def gtkWindowFullscreen(window: Long): Unit = "gtk_window_fullscreen"
@@ -415,6 +417,11 @@ extern "libgdk-3.so.0" def gdkCairoSetSourcePixbuf(cairo: Long, picture: Long, x
 extern "libglib-2.0.so.0" def gMalloc0(bytes: Long): Long = "g_malloc0"
 extern "libglib-2.0.so.0" def gFree(block: Long): Unit = "g_free"
 extern "libglib-2.0.so.0" def gSlistFree(list: Long): Unit = "g_slist_free"
+extern "libglib-2.0.so.0" def gListAppend(list: Long, data: Long): Long = "g_list_append"
+extern "libglib-2.0.so.0" def gMappedFileNew(path: String, writable: Int, error: Long): Long = "g_mapped_file_new"
+extern "libglib-2.0.so.0" def gMappedFileGetContents(file: Long): Long = "g_mapped_file_get_contents"
+extern "libglib-2.0.so.0" def gMappedFileGetLength(file: Long): Long = "g_mapped_file_get_length"
+extern "libglib-2.0.so.0" def gMappedFileUnref(file: Long): Unit = "g_mapped_file_unref"
 extern "libglib-2.0.so.0" def gListFree(list: Long): Unit = "g_list_free"
 extern "libglib-2.0.so.0" def gTimeoutAdd(millis: Int, call: Long, data: Long): Int = "g_timeout_add"
 extern "libglib-2.0.so.0" def gSourceRemove(source: Int): Int = "g_source_remove"
@@ -456,6 +463,10 @@ extern "libcairo.so.2" def cairoSetLineJoin(c: Long, join: Int): Unit = "cairo_s
 extern "libcairo.so.2" def cairoSetSourceRgb(c: Long, red: Double, green: Double, blue: Double): Unit = "cairo_set_source_rgb"
 extern "libcairo.so.2" def cairoRectangle(c: Long, x: Double, y: Double, width: Double, height: Double): Unit = "cairo_rectangle"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufNewFromFile(path: String, error: Long): Long = "gdk_pixbuf_new_from_file"
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufLoaderNew(): Long = "gdk_pixbuf_loader_new"
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufLoaderWrite(loader: Long, bytes: Long, size: Long, error: Long): Int = "gdk_pixbuf_loader_write"
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufLoaderClose(loader: Long, error: Long): Int = "gdk_pixbuf_loader_close"
+extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufLoaderGetPixbuf(loader: Long): Long = "gdk_pixbuf_loader_get_pixbuf"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufScaleSimple(picture: Long, width: Int, height: Int, how: Int): Long = "gdk_pixbuf_scale_simple"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetWidth(picture: Long): Int = "gdk_pixbuf_get_width"
 extern "libgdk_pixbuf-2.0.so.0" def gdkPixbufGetHeight(picture: Long): Int = "gdk_pixbuf_get_height"
@@ -621,6 +632,60 @@ private def backendStart(): Unit = {
     // GTK would draw the dialogs of the system light, whatever is asked for.
     gObjectSetText(gtkSettingsGetDefault(), "gtk-theme-name", "Adwaita", 0L)
   }
+  guiUseOwnIcon()
+}
+
+// `klassic build --icon` puts the picture behind the program, then its size and
+// `KLASSICO`.
+private def guiUseOwnIcon(): Unit = {
+  val file = gMappedFileNew("/proc/self/exe", 0, 0L)
+  if(file != 0L) {
+    val end = gMappedFileGetContents(file) + gMappedFileGetLength(file)
+    if(__bytesAt(end - 8L, 8) == "KLASSICO") {
+      val size = int(__peekWord(end - 16L))
+      val picture = guiPictureAt(end - 16L - long(size), size)
+      if(picture != 0L) {
+        guiGiveIcons((points) => gdkPixbufScaleSimple(picture, points, points, 2), (icons) => gtkWindowSetDefaultIconList(icons))
+        gObjectUnref(picture)
+      }
+    }
+    gMappedFileUnref(file)
+  }
+}
+
+// Hand over a picture in each of the sizes that desktops ask for.
+private def guiGiveIcons(at: (Int) => Long, use: (Long) => Unit): Unit = {
+  mutable icons = 0L
+  foreach(points in [16 24 32 48 64 128 256]) {
+    icons = gListAppend(icons, at(points))
+  }
+  use(icons)
+  mutable rest = icons
+  while(rest != 0L) {
+    gObjectUnref(__peekWord(rest))
+    rest = __peekWord(rest + 8L)
+  }
+  gListFree(icons)
+}
+
+private def backendWindowIcon(id: Int): Unit = {
+  val sign = guiTexts[id][tIcon]
+  if(sign == "") gtkWindowSetIconList(guiHandle(id), 0L)
+  else guiGiveIcons((points) => gdkPixbufGetFromSurface(guiSignSurface(sign, guiToneOf(toneAccent), 1, points), 0, 0, points, points), (icons) => gtkWindowSetIconList(guiHandle(id), icons))
+}
+
+// The picture that `size` bytes describe, or 0.
+private def guiPictureAt(bytes: Long, size: Int): Long = {
+  val loader = gdkPixbufLoaderNew()
+  val written = gdkPixbufLoaderWrite(loader, bytes, long(size), 0L)
+  val closed = gdkPixbufLoaderClose(loader, 0L)
+  val picture = if(written != 0 && closed != 0) gdkPixbufLoaderGetPixbuf(loader) else 0L
+  if(picture != 0L) {
+    gObjectRef(picture)
+    ()
+  }
+  gObjectUnref(loader)
+  picture
 }
 
 private def guiHasTheme(name: String): Boolean = {
@@ -2958,7 +3023,11 @@ private def guiLoad(path: String): Long = {
     at += 1
   }
   if(found == 0L) {
-    found = gdkPixbufNewFromFile(path, 0L)
+    if(guiIsEmbedded(path)) guiWithBytes(guiEmbeddedContent(), (bytes, size) => {
+      found = guiPictureAt(bytes, size)
+    }) else {
+      found = gdkPixbufNewFromFile(path, 0L)
+    }
     if(found != 0L) {
       guiPictures.push((path, found))
     }

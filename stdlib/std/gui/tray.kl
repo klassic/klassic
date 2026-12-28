@@ -24,21 +24,13 @@ def hide(window: Widget): Unit = {
 // `contextMenu` gives it a menu, which a press opens if there is no handler.
 def trayIcon(window: Widget, icon: String = "", text: String = ""): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
-  guiCheckTray(icon)
+  guiCheckSign(icon)
   guiStart()
   val id = guiAdd(guiATray(), owner)
   guiTexts[id][tText] = if(text == "") guiTexts[owner][tText] else text
   guiTexts[id][tIcon] = icon
   backendTray(id)
   Widget { id }
-}
-
-private def guiCheckTray(icon: String): Unit = if(guiIsFile(icon)) {
-  guiPictureSize(icon, 0, 0)
-  ()
-} else if(icon != "") {
-  guiIconPlace(icon)
-  ()
 }
 
 // Whether the user can see the icon. Some desktops of Linux have no place for

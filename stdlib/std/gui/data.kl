@@ -190,7 +190,7 @@ private val guiShareRoom = 46
 // The color of an icon, which is that of quiet texts unless it has its own.
 private def guiSignInk(id: Int, color: Int): Int = if(guiInts[id][pEnabled] == 0) guiToneOf(toneFaint) else guiShade(color, guiToneOf(toneMuted))
 
-// A sign that names a file is a picture, not an icon of this library.
+// A sign that names a picture, not an icon of this library.
 private def guiIsFile(sign: String): Boolean = contains(sign, ".") || contains(sign, "/")
 
 // Set an icon, and answer whether its column had none before.

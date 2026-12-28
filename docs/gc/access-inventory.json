@@ -3,7 +3,7 @@
   "scope": "conservative candidate sites; manual provenance review required",
   "files": {
     "crates/klassic-native/src/application.rs": {
-      "sha256": "b659291808e0c6df40e033e4ae2810feb7def611d7c5fc07d63d227d52da569f",
+      "sha256": "8f70a5e394fafcd2875dc557061bea6eb7ab4efea989b4e565853bb1a4f69129",
       "site_count": 0,
       "functions": {}
     },
@@ -28801,32 +28801,45 @@
       "functions": {}
     },
     "crates/klassic-native/src/icon.rs": {
-      "sha256": "47d8a36b4764f51356a2e34fb6f54bf0a8f412a4228d60676e3842c6427d4b04",
-      "site_count": 9,
+      "sha256": "c97e24ba596557e1db2d3d38d0c6253ef7c9c192ba0a52227e6da423c04444e5",
+      "site_count": 14,
       "functions": {
         "read": {
           "blocking-boundary": [
-            15,
-            319
+            27,
+            415
           ]
         },
         "inflate": {
           "blocking-boundary": [
-            370,
-            386,
-            394
+            466,
+            482,
+            490
           ]
         },
         "a_png_is_read_as_it_was_written": {
           "blocking-boundary": [
-            499
+            595
+          ]
+        },
+        "the_largest_picture_of_an_ico_is_read": {
+          "blocking-boundary": [
+            620,
+            622,
+            624,
+            626
+          ]
+        },
+        "an_ico_with_a_palette_is_read": {
+          "blocking-boundary": [
+            644
           ]
         },
         "what_is_no_icon_is_refused": {
           "blocking-boundary": [
-            529,
-            531,
-            534
+            675,
+            677,
+            680
           ]
         }
       }

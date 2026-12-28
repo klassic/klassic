@@ -1,0 +1,9 @@
+// Only a window with an icon of its own.
+import std.gui
+
+val win = window("Only an icon", 200, 100)
+setIcon(win, "folder")
+show(win)
+step(false)
+close(win)
+println("closed")
