@@ -30,7 +30,9 @@ Releases are fully automated by `.github/workflows/release.yml`.
    It tags the commit itself when everything has passed. It stops at once if the
    version is not the one in `Cargo.toml`, if the release notes are missing or if
    the tag is there already. A job that never got a runner, as happens with
-   macOS, can be run again; the release waits for it. Pushing the tag by hand
+   macOS, can be run again; the release waits for it. With `-f without_macos=true` a new run leaves macOS
+   out and says so in the notes; until the next release, `install.sh` then needs
+   `KLASSIC_VERSION` on macOS. Pushing the tag by hand
    works as well.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
@@ -49,8 +51,8 @@ the version and the release notes. Start the workflow on that branch with
 `--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
 step 4.
 
-The workflow runs the full test suite on Linux, macOS, and Windows,
-builds statically-linked `x86_64-unknown-linux-musl` and
+The workflow runs the full test suite on each system where CI has not passed yet
+with exactly the same source, so it is quickest when CI has finished. It builds statically-linked `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` binaries (they run on any Linux of that
 architecture with no shared-library dependencies), macOS binaries
 for `aarch64-apple-darwin` and `x86_64-apple-darwin`, and a Windows

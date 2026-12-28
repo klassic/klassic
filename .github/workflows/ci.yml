@@ -215,6 +215,17 @@ jobs:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: bash docs/gc/repro/mutator-scaling.sh
 
+      # release.yml looks for this name, to run no tests a second time.
+      - name: Name the source that was tested
+        id: source
+        shell: bash
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-linux-x64-${{ steps.source.outputs.tree }}
+          path: Cargo.toml
+          overwrite: true
+
   # Apple Silicon job. Beyond keeping the REPL honest on
   # macOS, this runner is where the direct aarch64 Mach-O
   # backend's output is actually *executed*: the build-and-run tests
@@ -277,6 +288,17 @@ jobs:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
 
+      # release.yml looks for this name, to run no tests a second time.
+      - name: Name the source that was tested
+        id: source
+        shell: bash
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-macos-${{ steps.source.outputs.tree }}
+          path: Cargo.toml
+          overwrite: true
+
   # Linux arm64 job: the tests for Linux, with the compiler built for arm64
   # and its executables run on the hardware they are for.
   test-linux-arm64:
@@ -312,6 +334,17 @@ jobs:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic 320000000
 
+      # release.yml looks for this name, to run no tests a second time.
+      - name: Name the source that was tested
+        id: source
+        shell: bash
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-linux-arm64-${{ steps.source.outputs.tree }}
+          path: Cargo.toml
+          overwrite: true
+
   # Windows x86_64 job. This is the execution runner for the direct
   # x86_64-pc-windows-msvc PE64 backend: the build-and-run tests
   # are cfg-gated to Windows, so the generated machine code is
@@ -345,6 +378,17 @@ jobs:
         env:
           KLASSIC_REQUIRE_PARALLEL: '1'
         run: python docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic.exe 320000000
+
+      # release.yml looks for this name, to run no tests a second time.
+      - name: Name the source that was tested
+        id: source
+        shell: bash
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-windows-${{ steps.source.outputs.tree }}
+          path: Cargo.toml
+          overwrite: true
 
   # --------------------------------------------------------------------
   # Cross-execution guarantee.
