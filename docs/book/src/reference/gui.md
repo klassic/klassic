@@ -642,7 +642,7 @@ in [`klassic.toml`](../getting-started/projects.md) say the same. See
 
 Pictures can be part of the program, so that no files have to go with it:
 
-```klassic
+```klassic,norun
 val logo = embeddedPicture(FileInput#embedded("logo.png"))
 image(win, logo, 48)
 setIcon(win, logo)
