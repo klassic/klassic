@@ -94,6 +94,12 @@ fn a_terminal_answers_questions_and_sends_keys() {
         ("more", "xy", "[x]"),
         ("[y]", "\x1b[6~", "[page down]"),
         ("", "\x1b", "[escape]"),
+        ("raw", "\x03", "{ctrl-c}"),
+        ("", "\x13", "{ctrl-s}"),
+        ("", "\x11", "{ctrl-q}"),
+        ("", "\x16", "{ctrl-v}"),
+        ("", "\x1b[200~q\t!\x1b[201~", "{paste:q\t!}"),
+        ("", "q", "{q}"),
         ("last? ", "bye\r", "last was bye"),
     ] {
         screen.wait_for(before);

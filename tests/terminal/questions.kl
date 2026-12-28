@@ -16,4 +16,11 @@ eachKey((key) => {
   println("[#{key}]")
   key != "escape"
 })
+withRawTerminal(() => {
+  println("raw")
+  eachKey((key) => {
+    println("{#{key}}")
+    key != "q"
+  })
+})
 println("last was #{ask("last? ")}")
