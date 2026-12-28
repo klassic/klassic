@@ -141,6 +141,7 @@ pub(super) const RT_MROOTS_PENDING: usize = offset_of!(Runtime, mroots_pending);
 pub(super) const RT_LAST_REF: usize = offset_of!(Runtime, last_ref);
 pub(super) const RT_BLACK_PAGE: usize = offset_of!(Runtime, black_page);
 pub(super) const RT_WINDOW: usize = offset_of!(Runtime, window);
+pub(super) const RT_PAID: usize = offset_of!(Runtime, paid);
 pub(super) const RT_FORCE_FULL: usize = offset_of!(Runtime, force_full);
 pub(super) const RT_LARGE_RETRY: usize = offset_of!(Runtime, large_retry);
 pub(super) const RT_ROOT_REC: usize = offset_of!(Runtime, root_rec);

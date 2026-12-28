@@ -117,7 +117,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if !stress && l.worker.is_some() {
         super::director::open(a, g);
     }
-    super::young_size::choose(a, g);
+    super::young_size::choose(a, l);
     // Rotate the idle-region record after preparing to-space.
     super::uncommit::at_young_flip(a, l);
 
@@ -282,6 +282,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     a.jmp_label(decided);
     a.bind_text_label(young_only);
     adjust_promotion_age(a, g);
+    super::old_lab::at_young_flip(a, g);
     if l.worker.is_some() {
         super::mark::after_young_flip(a, g, &super::lane::OLD);
     }
@@ -436,6 +437,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::old_lab::at_old_only_flip(a);
     super::sparse_old::open(a, l, false);
     a.load_ptr(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);

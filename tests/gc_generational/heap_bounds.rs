@@ -106,16 +106,18 @@ println(i)
 #[test]
 fn old_halves_are_committed_as_they_fill() {
     let small = run_stats("commit_small", &[], "println(1)\n", "1\n");
-    let source = "def churn(s: String, n: Int): Int =\n\
-                    if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
-                  println(churn(\"\", 9600))\n\
-                  println(churn(\"\", 9600))\n\
-                  println(churn(\"\", 9600))\n";
+    let source = "def garbage(s: String, n: Int): Int =\n\
+                    if (n <= 0) 0 else garbage(s, n - 1 + length(s + \"c\") - length(s + \"d\"))\n\
+                  def churn(s: String, n: Int): Int =\n\
+                    if (n <= 0) length(s) + garbage(s, 2500) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+                  println(churn(\"\", 8700))\n\
+                  println(churn(\"\", 8700))\n\
+                  println(churn(\"\", 8700))\n";
     let filled = run_stats(
         "commit_filled",
         &["--gc-verify"],
         source,
-        "19200\n19200\n19200\n",
+        "17400\n17400\n17400\n",
     );
     assert!(filled["full_collections"] >= 2, "{filled:?}");
     if cfg!(windows) {
@@ -188,18 +190,20 @@ fn uncommit_recommits_released_pages_before_reuse() {
     // Keep every prefix live until the recursion unwinds. Dead Old extents
     // can absorb the previous fixture's short-lived large strings, so that
     // allocation volume alone no longer forces a Full collection.
-    // The depth is between the least that forces one, about 9000 depending
-    // on timing, and the most an Old half holds, about 9850.
-    let full_source = "def churn(s: String, n: Int): Int =\n\
-                         if (n <= 0) length(s) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
+    // Then go on allocating while all of them are live: whether filling the
+    // heap alone forces one depends on how the threads ran.
+    let full_source = "def garbage(s: String, n: Int): Int =\n\
+                         if (n <= 0) 0 else garbage(s, n - 1 + length(s + \"c\") - length(s + \"d\"))\n\
+                       def churn(s: String, n: Int): Int =\n\
+                         if (n <= 0) length(s) + garbage(s, 2500) else churn(s + \"ab\", n - 1) + length(s) - length(s)\n\
                        sleep(500)\n\
-                       println(churn(\"\", 9600))\n\
+                       println(churn(\"\", 8700))\n\
                        sleep(200)\n";
     let full = run_stats(
         "uncommit_old_reuse",
         &["--gc-uncommit-delay-ms=0", "--gc-verify"],
         full_source,
-        "19200\n",
+        "17400\n",
     );
     assert!(full["full_promotion_bound"] > 0, "{full:?}");
     assert!(full["old_recommitted_pages"] > 0, "{full:?}");

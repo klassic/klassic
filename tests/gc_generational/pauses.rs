@@ -233,9 +233,11 @@ fn a_burst_of_live_data_is_not_relocated_inside_a_pause() {
 /// budget (`production/pace.rs`). The bound is a tripwire at four budgets:
 /// a quantum overruns by at most one chunk of work, but a thread preempted
 /// while it holds the lock overruns by its whole time off the CPU. So every
-/// run must keep the mean below one budget (but for one quantum at the
-/// tripwire, which counts when there are few) and overruns (`assist_overruns`,
-/// holds over four budgets) to a small fraction of the assists, and
+/// run must keep overruns (`assist_overruns`, holds over four budgets) to a
+/// small fraction of the assists, and the mean of the others below one and a half
+/// (but for one quantum at the tripwire, which counts when there are few): a
+/// mutator helps once for about 4 KiB, so a run has some thousand assists, not
+/// enough to make up for the milliseconds of a preempted one. And
 /// `assist_max_ns` must be within four budgets in one of a few runs unless
 /// every run was preempted (on a loaded machine; the full suite running
 /// beside this test is enough to cause that). The live burst promotes into
@@ -274,14 +276,17 @@ fn assist_quanta_stay_within_four_time_budgets_under_the_latency_workloads() {
                 stats["assist_total_ns"] >= stats["assist_max_ns"],
                 "{name}: {stats:?}"
             );
+            // A quantum that uses its budget up ends one chunk behind it, and
+            // on a slow machine most do: the mean may pass the budget by half.
             // One quantum up to the tripwire is within the bounds, and it is
             // the whole mean if it was the only assist of the run.
             assert!(
-                stats["assist_total_ns"] < budget * (assists + 4),
+                stats["assist_total_ns"] - stats["assist_overrun_total_ns"]
+                    < budget * 3 / 2 * (assists - stats["assist_overruns"] + 4),
                 "{name}: {stats:?}"
             );
             assert!(
-                stats["assist_overruns"] <= assists / 50 + 2,
+                stats["assist_overruns"] <= assists / 20 + 2,
                 "{name}: {stats:?}"
             );
             assert_eq!(

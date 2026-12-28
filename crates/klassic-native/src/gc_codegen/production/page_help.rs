@@ -90,6 +90,8 @@ const SLOTS: [Slot; 4] = [HELPER, PRIMARY, MUTATOR, SCANNER];
 /// Bytes of to-space a stalled mutator claims at once: about one pacing
 /// quantum of scanning, since a claim runs without safepoint polls.
 const MUTATOR_CLAIM_BYTES: i32 = 8 * 1024;
+/// Pages of a chain a claimer looks at.
+const CLAIM_WALK_PAGES: i8 = 32;
 const DIRTY: usize = offset_of!(Runtime, page_help_dirty);
 pub(super) const PAGES: usize = offset_of!(Runtime, page_help_pages);
 
@@ -182,9 +184,17 @@ fn emit_claimer<E: PortableAsm>(
     check_phase(a, idle);
     a.call_label(c.lock);
     check_phase(a, unlock_idle);
-    // Chain A top-down, above the primary's page.
+    // Chain A top-down, above the primary's page, if any page has copies.
+    // The walk holds the lock, and what is far down is left to the primary.
+    a.load_ptr(R::V0, R::V3, d(super::scan::COPY_PAGES));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, chain_b);
     a.load_ptr(R::V9, R::V3, d(RT_NEXT_PAGE));
+    a.mov_reg_reg(R::V6, R::V9);
+    a.sub_reg_imm8(R::V6, CLAIM_WALK_PAGES);
     a.bind_text_label(a_page);
+    a.cmp_reg_reg(R::V9, R::V6);
+    a.jcc_label(C::Equal, chain_b);
     a.test_reg_reg(R::V9, R::V9);
     a.jcc_label(C::Equal, chain_b);
     a.sub_reg_imm8(R::V9, 1);
@@ -202,14 +212,18 @@ fn emit_claimer<E: PortableAsm>(
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::Below, chain_b);
     a.mov_reg_reg(R::V0, R::V9);
-    super::scan::load_frontiers(a, g);
+    super::scan::load_frontiers(a, g, super::scan::Chain::A);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, found);
     a.jmp_label(a_page);
     // Chain B bottom-up, below the primary's page.
     a.bind_text_label(chain_b);
     super::copy::load_copy_low(a, R::V9);
+    a.mov_reg_reg(R::V6, R::V9);
+    a.add_reg_imm32(R::V6, i32::from(CLAIM_WALK_PAGES));
     a.bind_text_label(b_page);
+    a.cmp_reg_reg(R::V9, R::V6);
+    a.jcc_label(C::Equal, old_range);
     a.load_ptr(R::V0, R::V3, d(RT_CB_PAGE));
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::Above, old_range);
@@ -222,7 +236,7 @@ fn emit_claimer<E: PortableAsm>(
     a.cmp_reg_reg(R::V9, R::V0);
     a.jcc_label(C::AboveOrEqual, old_range);
     a.mov_reg_reg(R::V0, R::V9);
-    super::scan::load_frontiers(a, g);
+    super::scan::load_frontiers(a, g, super::scan::Chain::B);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, found);
     a.add_reg_imm32(R::V9, 1);

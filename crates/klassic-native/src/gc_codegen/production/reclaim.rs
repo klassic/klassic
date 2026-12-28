@@ -689,6 +689,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
+    super::worker::linger(a, super::worker::Sleeper::Reclaimer, top);
     // Close the Old buffer before parking: nothing fills it meanwhile.
     a.push_reg(R::V6);
     super::old_lab::close(a, &l.geo, super::old_lab::AUX, l.discard_payload.is_some());

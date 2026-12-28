@@ -138,7 +138,8 @@ const _: () = assert!(TH_CONTEXT + size_of::<MutatorContext>() <= 1 << RECORD_SH
 /// made each allocation wait for the cache line.
 const TH_ALLOCATED: i32 = TH_PAGE_METADATA + 8;
 const TH_WINDOW: i32 = TH_ALLOCATED + 8;
-const _: () = assert!(TH_WINDOW + 8 <= 1 << RECORD_SHIFT);
+const TH_PAID: i32 = TH_WINDOW + 8;
+const _: () = assert!(TH_PAID + 8 <= 1 << RECORD_SHIFT);
 
 #[derive(Clone, Copy)]
 pub(super) struct Word {
@@ -199,6 +200,12 @@ pub(super) const BLACK_PAGE: Word =
 pub(super) const WINDOW: Word = Word {
     runtime: super::RT_WINDOW,
     tls: Some(TH_WINDOW as usize),
+};
+/// What `ALLOCATED` may grow to before this mutator helps a relocation that
+/// falls behind once more (`worker::pay_assist`).
+pub(super) const PAID: Word = Word {
+    runtime: super::RT_PAID,
+    tls: Some(TH_PAID as usize),
 };
 /// Bytes allocated by this mutator, see [`sum_allocated`].
 pub(super) const ALLOCATED: Word = Word {

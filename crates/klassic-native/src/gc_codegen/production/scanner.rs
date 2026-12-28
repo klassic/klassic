@@ -27,6 +27,7 @@ pub(super) fn emit<E: PortableAsm>(
     runtime: E::DataLabel,
 ) {
     let top = a.create_text_label();
+    let tried = a.create_text_label();
     a.bind_text_label(w.scanner_entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
@@ -35,8 +36,10 @@ pub(super) fn emit<E: PortableAsm>(
     lea_rt(a, R::V7, RT_WORK_SEQ);
     a.atomic_load_acquire(R::V6, R::V7);
     a.push_reg(R::V6);
+    super::touch_ahead::step(a, l);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, tried);
     a.call_label(w.page_help_scanner);
-    let tried = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, tried);
     a.call_label(w.mark_scanner);
@@ -44,6 +47,7 @@ pub(super) fn emit<E: PortableAsm>(
     a.pop_reg(R::V6);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, top);
+    super::worker::linger(a, super::worker::Sleeper::Scanner, top);
     a.push_reg(R::V6);
     super::old_lab::close(
         a,

@@ -43,3 +43,6 @@ Also new:
   that only follow from another one are left out.
 - https://klassic.github.io/klassic/llms.txt has the language and the library as plain text, for
   AI assistants that cannot run `klassic`.
+- The collector stops a program for much shorter times when much data is alive. With a tree
+  of a million nodes, the longest wait fell from about 15 ms to 1 ms, and one turn in a
+  thousand waits 0.3 ms instead of 3 ms. Such programs use up to a third more memory.

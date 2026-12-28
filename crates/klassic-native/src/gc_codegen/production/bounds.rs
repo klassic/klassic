@@ -73,6 +73,9 @@ impl HeapGeometry {
             uncommit_delay_ns,
         } = bounds;
         let hard_max = self.hard_max;
+        if soft_max != 0 && soft_max < hard_max || uncommit_delay_ns.is_some() {
+            self = self.with_fixed_young()?;
+        }
         if soft_max > hard_max {
             return Err(format!(
                 "--gc-soft-max={soft_max} exceeds the hard max ({hard_max} bytes)"

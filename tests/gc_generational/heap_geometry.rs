@@ -166,15 +166,55 @@ fn an_array_of_five_million_strings_survives_old_marking() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{stderr}");
     assert_eq!(run.stdout, b"213888890\n");
-    // A full collection leaves gaps no larger than its relocation reserve
-    // (and a last chunk per collector thread). They once took up to 100 MB
+    // A collection leaves gaps no larger than the relocation reserve (and a
+    // last chunk per collector thread). In full ones they once took up to 100 MB
     // of it, depending on how the threads ran: enough to run out of memory.
     let stats = gc_stats(&stderr);
     let gaps = stats["reserve_bytes"] + 3 * 8192;
     assert!(
-        stats["old_lab_tail_bytes"] <= stats["full_collections"] * gaps,
+        stats["old_lab_tail_bytes"] <= stats["collections"] * gaps,
         "{stats:?}"
     );
+}
+
+/// A program that fills the Young semispace while the collector still traces
+/// it gets more pages instead of waiting, and a large array finds a place in
+/// Old while a Young collection moves objects.
+#[test]
+fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
+    let run = || {
+        let run = build_and_run_host(
+            "allocation_beside_collection",
+            &[
+                "--gc=generational",
+                "--gc-log",
+                "--gc-verify",
+                "--gc-hard-max=2147483648",
+            ],
+            "enum Tree { case Leaf; case Node(left: Tree, right: Tree, value: Int) }\n\
+             def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1), depth)\n\
+             def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, r, v) => v + sum(l) + sum(r) }\n\
+             val more = range(0, 64).map((n) => make(15))\n\
+             val kept = make(20)\n\
+             val arrays: Array<Array<Tree>> = Array#empty()\n\
+             mutable total = 0\n\
+             mutable i = 0\n\
+             while(i < 6000) {\n\
+               val small = make(9)\n\
+               total += sum(small)\n\
+               if(i % 100 == 0) arrays.push(Array#new(20000, small))\n\
+               i += 1\n\
+             }\n\
+             foreach(a in arrays) { total += sum(a[0]) + sum(a[19999]) }\n\
+             println(\"#{total} #{sum(kept)} #{more.size()}\")\n",
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"6199560 2097130 64\n");
+        gc_stats(&stderr)["young_extensions"]
+    };
+    // How far the trace is by then depends on how the threads ran.
+    assert!((0..5).any(|_| run() > 0), "no semispace was extended");
 }
 
 /// Every slot of a large Old array refers to one Young string: more than the
