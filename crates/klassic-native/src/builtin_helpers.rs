@@ -27,6 +27,9 @@ use crate::expr_walk::map_children;
 /// for a `foreach` over a map. It calls `klassicBuiltinReplaceAll` for a
 /// `replaceAll` whose pattern is, or may be, the one that is not literal, and
 /// `klassicBuiltinSortNames` for `Dir#list`.
+///
+/// None of them uses a generic one at a type written here: the copy for that type
+/// would cost every program two more type checks of all of it.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else klassicBuiltinTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
@@ -63,7 +66,7 @@ def klassicBuiltinMergeNames(a: List<String>, b: List<String>): List<String> = {
 }
 
 def klassicBuiltinSortNames(names: List<String>, n: Int): List<String> =
-  if (n <= 1) klassicBuiltinTake(names, n) else {
+  if (n <= 0) [] else if (n == 1) [head(names)] else {
     val half = n / 2
     mutable rest = names
     mutable i = 0
