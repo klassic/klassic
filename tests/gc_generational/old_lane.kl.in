@@ -1,6 +1,13 @@
 @HOLDER@
 enum Held { case Text(value: String) }
 enum Box { case Boxed(link: String) }
+enum Chain { case End; case Link(next: Chain) }
+def chain(count: Int, rest: Chain): Chain =
+  if (count == 0) rest else chain(count - 1, Link(rest))
+def size(links: Chain, sum: Int): Int = links match {
+  case End => sum
+  case Link(next) => size(next, sum + 1)
+}
 def unwrap(item: Held): String = item match { case Text(value) => value }
 def unbox(box: Box): String = box match { case Boxed(link) => link }
 mutable holder = Boxed("")
@@ -29,9 +36,15 @@ def age(seed: String): String = {
   val keep = unwrap(Text("keep"))
   val anchor = unwrap(Text("anchor"))
   holder = Boxed(keep)
-  val filler = unwrap(Text("@FILLER@"))
+  // Objects of the least size: both ends of a page meet the start of one,
+  // whatever the order in which several threads promote them.
+  val filler = chain(12000, End)
   println(churn(seed, 12000))
-  println(length(filler))
+  // More of them behind the strings, so that the wide record does not begin on
+  // the page of the strings.
+  val later = chain(12000, End)
+  println(churn(seed, 12000))
+  println(size(filler, 0) + size(later, 0))
   anchor
 }
 val seed = unwrap(Text("@SEED@"))
