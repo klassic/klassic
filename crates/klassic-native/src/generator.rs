@@ -10140,7 +10140,7 @@ impl<M: Machine> Emitter<M> {
                 let valid = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.asm.branch(valid, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("repeat expects a non-negative integer index");
+                self.emit_runtime_error("repeat expects a non-negative count");
                 self.asm.bind(valid);
                 self.store_slot(Reg::X0, count);
                 let loop_start = self.asm.new_label();
@@ -10986,7 +10986,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("sleep expects a non-negative integer index");
+                self.emit_runtime_error("sleep expects a non-negative number of milliseconds");
                 self.asm.bind(non_negative);
                 self.asm.mov_imm64(Reg::X2, 1_000_000);
                 self.asm.mul_reg(Reg::X1, Reg::X1, Reg::X2);
