@@ -8904,7 +8904,7 @@ fn type_matches(ty: &str, receiver: &str) -> bool {
         let mut tokens = Vec::new();
         let mut start = None;
         for (at, c) in text.char_indices() {
-            if c.is_alphanumeric() || c == '_' {
+            if c.is_alphanumeric() || c == '_' || c == '\'' {
                 start.get_or_insert(at);
                 continue;
             }
