@@ -155,22 +155,22 @@ fn both_kinds_of_the_protocol_are_answered() {
 
 #[test]
 fn tools_check_fix_and_rename() {
-    let program = "val xs=[3,1]\nprintln(xs.sorted())\nprntln(xs)\nval q:Int=\"a\"\n";
+    let program = "val xs=\"a\"\nprintln(xs.toBytes())\nprntln(xs)\nval q:Int=\"a\"\n";
     let tests = "def total(a: Int): Int = a\n\
          @test def good() = assertResult(1)(total(1))\n\
          @test def bad() = assertResult(1)(total(2))\n";
     let mut client = Client::new("edit", &[("a.kl", program), ("t.kl", tests)]);
     let checked = client.good("check", "\"paths\":[\"a.kl\"]");
-    has(&checked, "a.kl:2:9: error: no method or field `sorted`");
-    has(&checked, "Import `std.list` (`fix` does it)");
+    has(&checked, "a.kl:2:9: error: no method or field `toBytes`");
+    has(&checked, "Import `std.bytes` (`fix` does it)");
     has(&checked, "a.kl:4:11: error: type mismatch");
     assert_eq!(client.text("a.kl"), program);
 
     let fixed = client.good("fix", "\"paths\":[\"a.kl\"]");
     has(&fixed, "a.kl:3: Change it to `println`");
     has(&fixed, "type mismatch");
-    assert!(!fixed.contains("sorted"), "{fixed}");
-    let expected = "import std.list\nval xs = [3, 1]\nprintln(xs.sorted())\nprintln(xs)\n\
+    assert!(!fixed.contains("toBytes"), "{fixed}");
+    let expected = "import std.bytes\nval xs = \"a\"\nprintln(xs.toBytes())\nprintln(xs)\n\
          val q: Int = \"a\"\n";
     assert_eq!(client.text("a.kl"), expected);
 

@@ -24,7 +24,8 @@ the language and the library as they are; ask it.
 Without the tools of this plugin the commands of `klassic` do the same; `klassic
 check --json` gives problems and their fixes as data.
 
-If `klassic` is not found, it has to be installed. Ask the user before you do that:
+If `klassic` is not found, https://klassic.github.io/klassic/llms.txt has the guide and the
+library as text. To check and run programs it has to be installed. Ask the user before you do that:
 
 - Linux and macOS: `curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh`
 - Windows: `irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex`

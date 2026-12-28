@@ -3873,6 +3873,13 @@ impl Parser {
     /// A name, or a tuple or a record of names to take a value apart with.
     fn parse_binding(&mut self) -> Result<Binding, Diagnostic> {
         if !self.parts_ahead(self.index) {
+            if self.peek().kind == TokenKind::LBracket {
+                return Err(Diagnostic::parse(
+                    self.peek().span,
+                    "a list cannot be taken apart here, since its length is not known: write \
+                     `xs match { case [a, b] => ...; case _ => ... }` or `xs[0]`",
+                ));
+            }
             let (name, span) = self.expect_identifier()?;
             return Ok(Binding::Name(name, span));
         }

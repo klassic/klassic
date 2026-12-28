@@ -12,8 +12,15 @@ import std.list.{range, filter, sum}
 import std.path.{basename, join}
 ```
 
-Only `Option` (`Some` / `None`) and the basics of `Array` are in scope without an import; see
-[Standard Prelude](./stdlib-prelude.md).
+The names of nine everyday modules need no import: `std.list`, `std.string`, `std.map`,
+`std.set`, `std.array`, `std.option`, `std.result`, `std.math` and `std.format`. A name that
+the program does not declare or import is looked for there; what the program has itself
+always comes first. If a file imports one of these modules, it gets the functions which that
+import lists and no others. See also the [Standard Prelude](./stdlib-prelude.md).
+
+```klassic
+println(range(0, 10).filter((x) => isEven(x)).sum())   // 20
+```
 
 Some subjects have their own pages: [`std.net`, `std.tls` and `std.http`](./network.md),
 [`std.concurrent`](../native/concurrency.md), and

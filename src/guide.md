@@ -26,7 +26,7 @@ the `klassic` that printed it.
 | `fn`, `fun`, `func`, `function`, `-> Int {` | `def f(x: Int): Int = expression` or `= { ... }`; the `=` is always there |
 | `if x > 0 {`, `while x {` | `if(x > 0) { }`, `while(x) { }`; the parentheses are needed |
 | `elif`, `c ? a : b` | `else if`, `if(c) a else b` |
-| `for x in xs`, `for (x <- xs)`, `0..n` | `foreach(x in xs) { }`, `foreach(i in range(0, n)) { }` with `import std.list` |
+| `for x in xs`, `for (x <- xs)`, `0..n` | `foreach(x in xs) { }`, `foreach(i in range(0, n)) { }` |
 | `match x { A => 1, B => 2 }` | `x match { case A => 1; case B => 2 }` |
 | `x => x + 1`, `\|x\| x + 1` | `(x) => x + 1`, or `_ + 1`, `_.trim()` |
 | `"${x}"`, `"{x}"`, `f"..."` | `"#{x}"`, with any expression inside |
@@ -36,12 +36,12 @@ the `klassic` that printed it.
 | `new Point(1, 2)`, `Point { x: 1 }` | `Point { x = 1; y = 2 }` for a record, `Circle(1.0)` for a case of an enum |
 | `Color.Red` | `Red` |
 | `xs.length`, `len(xs)` | `xs.size()` for collections, `s.length()` for strings |
-| `t.0`, `t[0]` | `t._1` |
+| `t.0`, `t[0]`; `val [a, b] = xs` | `t._1`; `xs match { case [a, b] => ... }` |
 | `and`, `or`, `not`, `**`, `i++` | `&&`, `\|\|`, `!`, `pow(a, b)`, `i += 1` |
 | `# comment` | `// comment`, `/* comment */` |
 | `try`, `throw`, `panic` | `Result` and `attempt` from `std.result`; `assert` |
 | `class`, `trait`, `interface`, `impl` | `record`, `enum`, `extension`, `typeclass` |
-| `import std.list.*` | `import std.list` |
+| `import std.json.*` | `import std.json` |
 | `fn main()` | the top level of the file is the program |
 
 ## Values and functions
@@ -97,9 +97,9 @@ println("7".padStart(3, "0"))       // 007
 println(line.indexOf("z"))          // -1
 ```
 
-`"""` holds text over several lines without escapes. `import std.string` adds more,
-such as `"42".toIntOr(0)`; `"42".parseInt()` needs no import; `std.format` has `toFixed`. `replaceAll`
-and `split` take text, not patterns: for those `regex("[^a-z]+")` of `std.regex` has
+`"""` holds text over several lines without escapes. `"42".toInt()` stops the program if the
+text is no number, `"42".toIntOrNull()` answers an `Int?` and `"42".toIntOr(0)` an `Int`.
+`(3.14159).toFixed(2)` is `"3.14"`. `replaceAll` and `split` take text, not patterns: for those `regex("[^a-z]+")` of `std.regex` has
 `find`, `findAll`, `split` and `replace(text, (m) => "")`.
 
 ## Collections
@@ -109,10 +109,6 @@ change and is the one to fill in a loop or to index a lot; `xs[i]` on a list wal
 to the place.
 
 ```klassic
-import std.list
-import std.map
-import std.array
-
 val xs = [3, 1, 2]
 println(xs.sorted().map((x) => x * 10))         // [10, 20, 30]
 println(xs.filter((x) => x > 1).sum())          // 5
@@ -193,13 +189,10 @@ println(framed(5))                  // <int 5>
 
 Only `T?` can hold `null`, and it has to be tested before use, by `if(x != null)`,
 `x ?? other` or `x?.name`. `Option` (`Some`,
-`None`) exists too. Functions that can fail answer a `Result`; `Ok` and `Err` need no
-import, its methods and `attempt` do. A run-time error stops the program unless
+`None`) exists too. Functions that can fail answer a `Result`, `Ok` or `Err`. A run-time error stops the program unless
 `attempt` receives it.
 
 ```klassic
-import std.result
-
 val ages = %["ann": 31]
 val names = %["ann": "Ann"]
 val age = ages.get("bob")           // Int?
@@ -228,7 +221,8 @@ exit(1)
 contents, make files next to the source part of the executable.
 
 `Dir#mkdir(p)`, `Dir#list(p)` (names), `Dir#exists(p)`, `Dir#delete(p)` and
-`FileOutput#delete(p)` need no import either. `std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
+`FileOutput#delete(p)` need no import either, and
+`Process#run("git", ["status"])` answers a record with `exitCode`, `stdout` and `stderr`. `std.file`, `std.dir`, `std.path`, `std.process`, `std.http`, `std.regex`, `std.cli`
 and others build on these. Where names may differ from what you expect:
 
 - `std.json`: `parse(text)` answers a `Result` with a `Json`, which has `j.field("a")`,
@@ -244,9 +238,15 @@ and others build on these. Where names may differ from what you expect:
   is no connection. `serve(8080, (r) => respond(200, "hi"))` answers requests; `r.path`
   has no query, `r.parameter("name")` is an `Option`. For a free port,
   `val l = listen(0)` of `std.net`, `l.port`, `serveOn(l, handler)`.
+- `std.sqlite`: `val db = openSqlite("a.db")`, `db.execute(sql, ["1", "ann"])`; parameters are
+  strings.
 - `getEnv("HOME")` reads the environment and stops if there is none; ask `hasEnv` first.
 
 ## Modules and tests
+
+The names of `std.list`, `std.string`, `std.map`, `std.set`, `std.array`, `std.option`,
+`std.result`, `std.math` and `std.format` need no import. A definition of your own comes
+first. Every other module has to be imported.
 
 `module shop.price` on the first line makes a file a module; it belongs in
 `shop/price.kl`. `import shop.price` brings everything, `import shop.price.{total}`

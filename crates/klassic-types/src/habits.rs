@@ -5,10 +5,34 @@ use klassic_syntax::Expr;
 
 use crate::{ARRAY, Type, numeric};
 
+/// Whether `name` reads or writes a file elsewhere.
+pub(super) fn is_about_files(name: &str) -> bool {
+    matches!(
+        name,
+        "readFile"
+            | "readText"
+            | "readFileSync"
+            | "read_file"
+            | "slurp"
+            | "writeFile"
+            | "writeText"
+            | "writeFileSync"
+            | "write_file"
+            | "appendFile"
+            | "appendText"
+    )
+}
+
 /// For an undefined variable.
 pub(super) fn variable(name: &str) -> Option<&'static str> {
     if name.starts_with('\'') {
         return Some("text stands in double quotes: `\"a\"`");
+    }
+    if is_about_files(name) {
+        return Some(
+            "`FileInput#all(path)` reads a file, `FileOutput#write(path, text)` writes one and \
+             `FileOutput#append(path, text)` adds to it",
+        );
     }
     Some(match name {
         "len" | "length" | "count" => "collections have `xs.size()`, a string has `s.length()`",
@@ -38,6 +62,7 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
         "date" | "Date" | "DateTime" | "datetime" | "LocalDate" => {
             "`std.time` has times and dates in UTC, `std.zone` those of a time zone"
         }
+        "PI" | "Pi" => "it is `pi()` of `std.math`",
         "nil" | "undefined" | "NULL" | "nullptr" => "the missing value is `null`",
         "self" => "in an `extension (this: T)` it is `this`",
         "str" => "`toString(x)` makes a string of any value",
@@ -92,6 +117,9 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
         {
             "`foreach(c in text) { ... }` walks its characters, `text.chars()` of `std.string` is \
              a list of them"
+        }
+        "format" | "formatted" if *target == Type::String || target.is_numeric() => {
+            "`std.format` lays numbers out: `x.toFixed(2)`; `\"7\".padStart(3, \"0\")` fills up"
         }
         "isDigit" | "isNumeric" | "isdigit" if *target == Type::String => {
             "`isDigits(text)` of `std.unicode` tells"
@@ -148,6 +176,13 @@ pub(super) fn method(target: &Type, field: &str) -> Option<&'static str> {
         Type::String => match field {
             "substr" | "slice" => "substring",
             "charAt" => "at",
+            "toIntOption" | "toIntOpt" | "tryParseInt" | "parseIntOption" => "toIntOrNull",
+            "toLongOption" => "toLongOrNull",
+            "toDoubleOption" | "toFloatOrNull" => "toDoubleOrNull",
+            "capitalize" => "capitalized",
+            "indent" => "indented",
+            "stripPrefix" | "removePrefix" => "withoutPrefix",
+            "stripSuffix" | "removeSuffix" => "withoutSuffix",
             "strip" => "trim",
             "ljust" | "padRight" => "padEnd",
             "rjust" | "padLeft" => "padStart",

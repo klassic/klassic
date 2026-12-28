@@ -1,0 +1,18 @@
+// Names of std.list, std.string and the like need no import. What the program
+// has itself comes first.
+def isEven(n: Int): String = "mine"
+def words(text: String): Int = text.split(" ").filter((w) => w.nonEmpty()).size()
+
+println(range(0, 5).filter((x) => x > 1).sum())
+println(isEven(1))
+println(words("a  b c"))
+println(["7", "x"].map((s) => s.toIntOrNull()))
+println(["1.5".toDoubleOrNull(), " 2 ".toDoubleOrNull()])
+println("9000000000".toLongOrNull())
+println(attempt(() => %["a": 1]["b"]).isErr())
+println((2.0).toFixed(2))
+println(max(1, 2) + %["a": 1].getOrElse("b", 5))
+
+val numbers: Array<Int> = Array#empty()
+foreach(i in range(0, 3)) { numbers.push(i * i) }
+println(numbers.map((n) => "#{n}").join("-"))

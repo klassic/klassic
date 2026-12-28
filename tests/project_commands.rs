@@ -1017,7 +1017,7 @@ fn private_definitions_stay_in_their_module() {
                 "alias.kl",
                 "import box as B\nprintln(B.size(1))\nprintln(B.limit)\nprintln(B#calls)\n",
             ),
-            ("bare.kl", "import box\nprintln(clamp(1))\n"),
+            ("bare.kl", "import box\nprintln(forgotten())\n"),
             ("path.kl", "import box\nprintln(box#clamp(1))\n"),
             ("program.kl", "private def f(): Int = 1\nprintln(f())\n"),
             (
@@ -1042,10 +1042,7 @@ fn private_definitions_stay_in_their_module() {
             "alias.kl:3:9: `limit` is private to the module `box`\n\
              alias.kl:4:9: `calls` is private to the module `box`\n",
         ),
-        (
-            "bare.kl",
-            "bare.kl:2:9: undefined variable `clamp` -- `import std.math` brings one\n",
-        ),
+        ("bare.kl", "bare.kl:2:9: undefined variable `forgotten`\n"),
         (
             "path.kl",
             "path.kl:2:9: `clamp` is private to the module `box`\n",
@@ -1356,7 +1353,7 @@ fn problems_come_as_json() {
     let project = Project::new(
         "check-json",
         &[
-            ("bad.kl", "println([1].sum())\n"),
+            ("bad.kl", "println(parseDate(\"2024-01-31\"))\n"),
             ("good.kl", "println(1)\n"),
         ],
     );
@@ -1365,7 +1362,7 @@ fn problems_come_as_json() {
     for part in [
         "{\"files\":2,\"problems\":[{\"file\":\"bad.kl\",\"line\":1,\"column\":9,",
         "\"severity\":\"error\"",
-        "\"title\":\"Import `std.list`\",\"sure\":true,\"edits\":[{\"line\":1,",
+        "\"title\":\"Import `parseDate` from `std.date`\",\"sure\":true,\"edits\":[{\"line\":1,",
     ] {
         assert!(stdout.contains(part), "{part} in {stdout}");
     }
@@ -1380,7 +1377,10 @@ fn problems_come_as_json() {
 fn check_can_fix() {
     let project = Project::new(
         "check-fix",
-        &[("a.kl", "val total = [1, 2].sum()\nprintln(totla)\n")],
+        &[(
+            "a.kl",
+            "val total = \"ab\".toBytes().size()\nprintln(totla)\n",
+        )],
     );
     let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
@@ -1388,7 +1388,7 @@ fn check_can_fix() {
     let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
     assert_eq!(
         text,
-        "import std.list\nval total = [1, 2].sum()\nprintln(total)\n"
+        "import std.bytes\nval total = \"ab\".toBytes().size()\nprintln(total)\n"
     );
 }
 
@@ -1433,15 +1433,15 @@ fn check_writes_records_without_a_hash() {
     assert_eq!(stderr, "");
 }
 
-/// `getOrElse` exists in several modules, but only one has it for an `Option`.
+/// `toBytes` exists in several modules, but only one has it for a string.
 #[test]
 fn a_method_is_imported_for_its_type() {
-    let program = "println(Some(1).getOrElse(0))\n";
+    let program = "println(\"ab\".toBytes().size())\n";
     let project = Project::new("fix-method", &[("a.kl", program)]);
     let (status, stdout, stderr) = project.run(&["check", "--fix", "a.kl"]);
     assert_eq!((status, stderr.as_str()), (Some(0), ""), "{stdout}");
     let text = fs::read_to_string(project.path().join("a.kl")).expect("file");
-    assert_eq!(text, format!("import std.option\n{program}"));
+    assert_eq!(text, format!("import std.bytes\n{program}"));
 }
 
 #[test]
@@ -1493,7 +1493,13 @@ fn names_of_other_languages_are_answered() {
         ("mutable xs = [1]\nxs[0] = 2", "`Array#fromList(xs)`"),
         ("panic(\"x\")", "`fail(message)` of `std.result`"),
         ("println('a')", "text stands in double quotes"),
-        ("println(max(1, 2))", "`import std.math` brings one"),
+        (
+            "appendText(\"a\", \"b\")",
+            "`FileOutput#append(path, text)`",
+        ),
+        ("println(PI)", "it is `pi()` of `std.math`"),
+        ("\"5\".toIntOption()", "did you mean `toIntOrNull`?"),
+        ("[1, \"a\"]", "all elements of a list have one type"),
         ("println(P(1))", "a record is made by `P { x = ... }`"),
         ("println(C.Red)", "a case of an enum stands alone: `Red`"),
         (

@@ -6,11 +6,15 @@ on:
     paths:
       - 'docs/book/**'
       - 'tools/book.py'
+      - 'src/guide.md'
+      - 'stdlib/**'
       - '.github/workflows/docs.yml'
   pull_request:
     paths:
       - 'docs/book/**'
       - 'tools/book.py'
+      - 'src/guide.md'
+      - 'stdlib/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -60,6 +64,11 @@ jobs:
 
       - name: Build the Book in all languages
         run: python3 tools/book.py build
+
+      - name: Add the texts for AI assistants
+        run: |
+          cargo build
+          python3 tools/book.py assistants target/debug/klassic
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'

@@ -439,6 +439,16 @@ around a syntax error, after the parser has failed, so it never changes what a
 program means; the one in `klassic-types` knows names, methods and types. A wrong
 number of arguments is answered with the declaration (`signatures.rs`).
 
+The most frequent mistake was a missing import, so nine everyday modules need none
+(`everyday.rs` in `klassic-native`). The names are not simply in scope, which would
+cost every program the time to check them and let a new function in a module change
+what an old program means. Instead a program that fails is compiled again with the
+imports that its error messages ask for. The editor's look at a program
+(`notes_in_editor`) offers all of them.
+
+`tools/book.py assistants` writes `llms.txt` and the declarations of each module for the
+site, for assistants that cannot run `klassic`.
+
 ## Tests
 
 - `tests/cli_smoke.rs`: builds and runs one program per scenario.

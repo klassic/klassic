@@ -324,6 +324,8 @@ struct TypeChecker {
     /// Whether that method leaves a type open, so that what it uses is only
     /// known where it is used itself.
     uses_left_out: bool,
+    /// Whether a top-level expression had a mistake: see `forget_failed`.
+    has_failed: bool,
     /// The methods for operators that some type of the program has.
     own_operators: HashSet<&'static str>,
     /// Those that a function uses where only its callers know the type.
@@ -2165,6 +2167,7 @@ impl TypeChecker {
         self.inferred_constraints.truncate(constraints);
         self.exits.clear();
         self.return_type = None;
+        self.has_failed = true;
         match failed {
             Expr::VarDecl { mutable, name, .. } => {
                 self.declare_mono(name.clone(), *mutable, Type::Dynamic);
@@ -3818,7 +3821,15 @@ impl TypeChecker {
             Expr::ListLiteral { elements, .. } => {
                 let mut element_type = self.fresh_var();
                 for (element, ty) in self.infer_siblings(elements.iter())? {
-                    element_type = self.join(element_type, ty, element.span())?;
+                    let joined = self.join(element_type, ty, element.span());
+                    element_type = joined.map_err(|mut error| {
+                        if error.message.starts_with("type mismatch: ")
+                            && !error.message.contains("; ")
+                        {
+                            error.message += "; all elements of a list have one type";
+                        }
+                        error
+                    })?;
                 }
                 Ok(Type::List(Box::new(self.resolve(&element_type))))
             }
@@ -4947,8 +4958,9 @@ impl TypeChecker {
         );
         self.install_module_imports("Environment", Some("Environment"), None, &[]);
         self.install_module_imports("CommandLine", None, None, &[]);
-        self.install_module_imports("Process", None, None, &[]);
-        self.install_module_imports("Dir", None, None, &[]);
+        self.install_module_imports("Process", Some("Process"), None, &[]);
+        self.install_module_imports("Process", None, Some(&["exit".to_owned()]), &[]);
+        self.install_module_imports("Dir", Some("Dir"), None, &[]);
     }
 
     fn install_module_imports(
@@ -6635,7 +6647,15 @@ impl TypeChecker {
             return " -- it is made further down; a function can use it if it is written below it"
                 .to_string();
         }
-        let import = import_hint(name);
+        let mut import = import_hint(name);
+        // `run` and `appendText` are likely not those of `std.gui`.
+        if habits::is_about_files(name)
+            || ["Process", "Dir"]
+                .iter()
+                .any(|module| self.lookup(&format!("{module}#{name}")).is_some())
+        {
+            import.clear();
+        }
         if !import.is_empty() {
             return import;
         }
@@ -6649,6 +6669,22 @@ impl TypeChecker {
         }
         if let Some(instead) = habits::variable(name) {
             return format!("; {instead}");
+        }
+        // Builtins with a prefix: `isDirectory` for `Dir#isDirectory`.
+        let mut prefixed: Vec<&str> = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.keys())
+            .filter(|known| {
+                known
+                    .split_once('#')
+                    .is_some_and(|(_, member)| member == name)
+            })
+            .map(String::as_str)
+            .collect();
+        prefixed.sort_unstable();
+        if !prefixed.is_empty() {
+            return format!("; there is `{}`", prefixed.join("`, `"));
         }
         let known = self
             .scopes
@@ -6703,6 +6739,12 @@ impl TypeChecker {
         known.retain(|name| !name.contains("__") && !name.contains('$') && name != "toString");
         known.sort_unstable();
         known.dedup();
+        if known.len() > MAX_LISTED_MEMBERS
+            && let Type::Record(name, _) | Type::Enum(name, _) = &resolved
+            && let Some(module) = stdlib_module_with_type(name)
+        {
+            return format!("; `klassic doc --brief {module}` lists what it has");
+        }
         if known.is_empty() || known.len() > MAX_LISTED_MEMBERS {
             return String::new();
         }
@@ -6729,6 +6771,11 @@ impl TypeChecker {
                     }
                 })
                 .or_insert_with(|| kind.clone());
+        }
+        // Nothing is known of what comes from a part that failed, and the
+        // mistake there has been noted.
+        if self.has_failed && self.resolve(target_type) == Type::Dynamic {
+            return Ok(Type::Dynamic);
         }
         if field != "toString" {
             self.reject_null(target_type, span)?;
@@ -8682,6 +8729,20 @@ const BUILTIN_METHODS: &[&str] = &[
     "values",
 ];
 
+/// The modules whose names need no import: a program that lacks one of them is
+/// compiled again with the import that the messages below ask for.
+pub const EVERYDAY_MODULES: [&str; 9] = [
+    "std.list",
+    "std.string",
+    "std.map",
+    "std.set",
+    "std.array",
+    "std.option",
+    "std.result",
+    "std.math",
+    "std.format",
+];
+
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {
     let function = format!("\ndef {name}(");
@@ -8707,13 +8768,26 @@ fn modules_hint(declarations: &[String]) -> String {
             let mut found = source.match_indices(text.as_str());
             found.any(|(at, _)| {
                 let line = source[at + 1..].lines().next();
-                line.is_some_and(|line| !line.contains("=>"))
+                line.is_some_and(|line| !line.starts_with("  case ") || !line.contains("=>"))
             })
         })
     };
-    let modules: Vec<String> = klassic_runtime::STDLIB_MODULES
+    let mut declaring: Vec<_> = klassic_runtime::STDLIB_MODULES
         .iter()
         .filter(|module| declares(module.source))
+        .collect();
+    // A name of an everyday module is most likely the one that is meant.
+    let everyday = |path: &str| EVERYDAY_MODULES.contains(&path);
+    if declaring
+        .iter()
+        .filter(|module| everyday(module.path))
+        .count()
+        == 1
+    {
+        declaring.retain(|module| everyday(module.path));
+    }
+    let modules: Vec<String> = declaring
+        .iter()
         .map(|module| format!("`import {}`", module.path))
         .take(4)
         .collect();
@@ -8755,11 +8829,28 @@ fn longer_names_hint(name: &str) -> String {
     }
 }
 
+/// The module of the standard library that declares the type `name`.
+fn stdlib_module_with_type(name: &str) -> Option<&'static str> {
+    klassic_runtime::STDLIB_MODULES
+        .iter()
+        .find(|module| {
+            module.source.lines().any(|line| {
+                line.strip_prefix("record ")
+                    .or_else(|| line.strip_prefix("enum "))
+                    .and_then(|rest| rest.strip_prefix(name))
+                    .is_some_and(|rest| rest.starts_with([' ', '<']))
+            })
+        })
+        .map(|module| module.path)
+}
+
 /// Which module of the standard library has the method `name` for the type
 /// written as `receiver`.
 fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
     let method = format!("  def {name}(");
-    klassic_runtime::STDLIB_MODULES.iter().find_map(|module| {
+    let mut modules: Vec<_> = klassic_runtime::STDLIB_MODULES.iter().collect();
+    modules.sort_by_key(|module| !EVERYDAY_MODULES.contains(&module.path));
+    modules.into_iter().find_map(|module| {
         let mut here = false;
         for line in module.source.lines() {
             if let Some(declared) = line.strip_prefix("extension ") {

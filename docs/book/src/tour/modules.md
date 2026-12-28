@@ -121,7 +121,8 @@ println(clamp(99, 0, 10)) // 10
 println(range(0, 4))     // [0, 1, 2, 3]
 ```
 
-`Option` (`Some` / `None`) and `Result` (`Ok` / `Err`) are declared in
-the prelude, so they need no import; `std.option` and `std.result` add
-their helpers and extension methods. `std.json` and `std.time` are written in pure Klassic on top
+Lists, strings, maps, sets, arrays, `Option`, `Result`, mathematics and
+the layout of numbers are so common that their modules need no import:
+`range(0, 4)` alone works as well. [Standard Library
+Modules](../reference/stdlib-modules.md) names them. `std.json` and `std.time` are written in pure Klassic on top
 of them.

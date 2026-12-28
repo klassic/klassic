@@ -358,6 +358,9 @@ When adding syntax or semantics:
   (there is no block form); imports may be selective or aliased. It is looked
   for next to the program, then in the packages of `klassic.toml`. `private` in
   front of a top-level `def`, `val` or `mutable` hides it from importers.
+- The modules in `EVERYDAY_MODULES` (`std.list`, `std.string`, ...) need no import: a program
+  that fails for a name of theirs is compiled again with it (`everyday.rs` in
+  `klassic-native`).
 - Names of several modules: functions and variables of modules are renamed
   (`__mod_...`) when they are put into the program; types, constructors and type
   classes only where two units declare the same name (`type_names.rs`, undone for

@@ -5,8 +5,8 @@ use klassic_span::{Diagnostic, Severity, Span};
 use klassic_types::{ProgramNotes, Receiver, TypeNote, arrange_calls_up_to_error, program_notes};
 
 use crate::{
-    Clashes, NativeCompileError, NativeCompilerConfig, NativeTarget, UserModuleSource, arguments,
-    bundle, compile_internal, resolve_names,
+    Clashes, NativeCompileError, NativeCompilerConfig, NativeTarget, ProgramTexts, TakenModule,
+    UserModuleSource, arguments, bundle, compile_internal, everyday, resolve_names,
 };
 
 /// An error or a warning.
@@ -27,9 +27,14 @@ pub fn find_problems(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Vec<Problem> {
-    let (source, view) = bundle(name, prelude_text, user_text, user_modules);
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
     let mut found = Vec::new();
-    if let Err(error) = compile_internal(source, view, user_modules, config, &mut found, None) {
+    if let Err(error) = compile_internal(program, config, &mut found, None) {
         found.push(error);
     }
     found.iter().flat_map(problems_of).collect()
@@ -68,13 +73,45 @@ pub fn notes_for(
     user_modules: &[UserModuleSource],
     members_at: Option<usize>,
 ) -> ProgramNotes {
-    let (source, mut view) = bundle("", prelude_text, user_text, user_modules);
+    let program = ProgramTexts {
+        name: "",
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
+    notes_with(program, &[], members_at)
+}
+
+/// The same with the names of the everyday modules, which need no import.
+pub fn notes_in_editor(
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    members_at: Option<usize>,
+) -> ProgramNotes {
+    let program = ProgramTexts {
+        name: "",
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
+    notes_with(program, &everyday::take_all(program), members_at)
+}
+
+fn notes_with(
+    program: ProgramTexts<'_>,
+    taken: &[TakenModule],
+    members_at: Option<usize>,
+) -> ProgramNotes {
+    let user_modules = program.modules;
+    let (source, mut view) = bundle(program, taken);
     let offset = view.prelude_byte_offset;
     let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
     let Ok(expr) = resolve_names(
         &source,
         &mut view,
         user_modules,
+        taken,
         target,
         Clashes::Ignored,
         &mut Vec::new(),
