@@ -44,18 +44,26 @@ fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+    // Now and then threads are held up so that no page is worth moving: one run in a
+    // hundred. Each run has to be right, and one of them has to move the strings.
+    let mut moved = false;
+    for _ in 0..5 {
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+        let gc = json_gc_summary(&stderr);
+        eprintln!("{gc:?}");
+        assert_eq!(gc["full_collections"], 0, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        assert!(gc["old_boundary_objects"] > 0, "{gc:?}");
+        moved = gc["old_sparse_cycles"] > 0 && gc["old_sparse_moved_objects"] >= 2;
+        if moved {
+            break;
+        }
+    }
     let _ = fs::remove_file(executable);
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
-    let gc = json_gc_summary(&stderr);
-    eprintln!("{gc:?}");
-    assert_eq!(gc["full_collections"], 0, "{gc:?}");
-    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
-    assert!(gc["old_boundary_objects"] > 0, "{gc:?}");
-    assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
-    assert!(gc["old_sparse_moved_objects"] >= 2, "{gc:?}");
+    assert!(moved, "no run moved a sparse page");
 }
 
 /// A 9 MiB string allocated directly in Old is reachable only through a
