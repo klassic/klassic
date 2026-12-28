@@ -32,15 +32,13 @@ fn large_object_churn_reuses_runs_below_max() {
         String::from_utf8_lossy(&built.stderr)
     );
     // Only the GC worker copies into a reused run (`old_holes.rs`). On a
-    // contended arm64 macOS runner the worker can be starved for a whole
-    // run, leaving the mutator to do nearly every copy through its stall
-    // steps (observed: 7442 mutator copies, 236 worker copies, no hole
-    // promotion). An emulation that schedules the worker gives the same
-    // pointer reuse with and without RootCell temporaries, so on macOS one
-    // of three runs must show it; elsewhere the only run must.
-    let attempts = if cfg!(target_os = "macos") { 3 } else { 1 };
+    // busy machine the worker can be starved for a whole run, leaving the
+    // mutator to do nearly every copy through its stall steps (observed on
+    // macOS: 7442 mutator copies, 236 worker copies, no hole promotion; on
+    // Windows: no worker copy at all). Each run has to be right, and one of
+    // them has to reuse a run for pointers.
     let mut runs = Vec::new();
-    for _ in 0..attempts {
+    for _ in 0..5 {
         let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(60)));
         let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
         assert!(run.status.success(), "{stderr}");
