@@ -1,0 +1,499 @@
+// ---- which rows of a list box or a table are shown: those with certain words,
+// in groups, and with totals below. The numbers of the rows stay those of the
+// program. A group is a line of its own, which `guiOrder` has as -1 for the first
+// one, -2 for the next and so on.
+
+// For each widget: the words that a row has to have and what else has to hold for
+// it, the rows for which both do, the names of the groups with how many rows each
+// has, the group of each row, the names of those that are closed, what writes the
+// totals, what it wrote last, and where that was drawn.
+private val guiWanted: Array<Array<String>> = Array#empty()
+private val guiKeeps: Array<Array<(Int) => Boolean>> = Array#empty()
+private val guiPassed: Array<Array<Int>> = Array#empty()
+private val guiGroupNames: Array<Array<String>> = Array#empty()
+private val guiGroupSizes: Array<Array<Int>> = Array#empty()
+private val guiGroupOf: Array<Array<Int>> = Array#empty()
+private val guiFolded: Array<Array<String>> = Array#empty()
+private val guiSummers: Array<Array<(List<Int>) => List<String>>> = Array#empty()
+private val guiSums: Array<List<String>> = Array#empty()
+private val guiSumPlaces: Array<List<Int>> = Array#empty()
+private val guiSiftInts: Array<Array<Int>> = Array#empty()
+// Whether any of this is so for a widget, the column it is grouped by or -1, the
+// group whose line is chosen or -1, the canvas with the totals or -1, and whether
+// they have to be written again.
+private val fSifted = 0
+private val fColumn = 1
+private val fHead = 2
+private val fStrip = 3
+private val fStale = 4
+
+private val guiSummed: Array<Int> = Array#empty()
+
+private def guiSift(id: Int): Unit = {
+  guiMakesSifts = true
+  while(guiSiftInts.size() <= id) {
+    guiWanted.push(Array#empty())
+    guiKeeps.push(Array#empty())
+    guiPassed.push(Array#empty())
+    guiGroupNames.push(Array#empty())
+    guiGroupSizes.push(Array#empty())
+    guiGroupOf.push(Array#empty())
+    guiFolded.push(Array#empty())
+    guiSummers.push(Array#empty())
+    guiSums.push([])
+    guiSumPlaces.push([])
+    guiSiftInts.push(Array#fromList([0, -1, -1, -1, 0]))
+  }
+  guiSiftInts[id][fSifted] = 1
+}
+
+private def guiIsSifted(id: Int): Boolean = guiMakesSifts && id < guiSiftInts.size() && guiSiftInts[id][fSifted] == 1
+private def guiIsGrouped(id: Int): Boolean = guiMakesGroups && guiIsSifted(id) && guiSiftInts[id][fColumn] >= 0
+
+// Whether there are lines with arrows that hide others.
+private def guiFolds(id: Int): Boolean = guiIsOutline(id) || guiIsGrouped(id)
+
+// Whether a line is the name of a group.
+private def guiIsHead(id: Int, line: Int): Boolean = guiMakesGroups && line >= 0 && line < guiOrder[id].size() && guiOrder[id][line] < 0
+
+private def guiForgetSift(id: Int): Unit = if(guiIsSifted(id)) {
+  guiSiftInts[id] = Array#fromList([0, -1, -1, -1, 0])
+  guiKeeps[id] = Array#empty()
+  guiPassed[id] = Array#empty()
+  guiGroupOf[id] = Array#empty()
+  guiSummers[id] = Array#empty()
+  guiTakeOut(guiSummed, id)
+}
+
+// Something has changed that says which rows are shown. What is chosen is right
+// at once.
+private def guiSiftAgain(id: Int): Unit = {
+  guiRowsChanged(id)
+  guiTidy()
+}
+
+// ---- rows with certain words
+
+// Show only the rows in which every word of `words` stands, in any of their
+// columns and in small or capital letters: what the user writes into a
+// `searchField` can be given as it is. "" shows all rows again. A chosen row that
+// is not shown any more is not chosen either; the handler does not run.
+def filterRows(list: Widget, words: String): Unit = {
+  val id = guiPlainOf(list)
+  guiSift(id)
+  guiWanted[id] = Array#empty()
+  foreach(word in split(replaceAll(toLowerCase(words), "　", " "), " ")) {
+    if(word != "") {
+      guiWanted[id].push(word)
+    }
+  }
+  guiSiftAgain(id)
+}
+
+// Show only the rows for which `keep` answers true, given their numbers. This and
+// `filterRows` work together. It is asked again whenever the rows change, and with
+// `refreshRows`.
+def filterRowsBy(list: Widget, keep: (Int) => Boolean): Unit = {
+  val id = guiPlainOf(list)
+  guiSift(id)
+  guiKeeps[id] = Array#fromList([keep])
+  guiSiftAgain(id)
+}
+
+// Look again at which rows are shown, and write the totals again, after a change
+// that the table does not know of.
+def refreshRows(list: Widget): Unit = guiSiftAgain(guiPlainOf(list))
+
+// The numbers of the rows that `filterRows` and `filterRowsBy` leave, from the top
+// to the bottom. Those in closed groups are among them.
+def shownRows(list: Widget): List<Int> = {
+  val id = guiRowsOf(list)
+  guiTidy()
+  Array#toList(if(guiIsSifted(id)) guiPassed[id] else guiOrder[id])
+}
+
+// The rows of `sorted` that are left.
+private def guiPassing(id: Int, sorted: Array<Int>): Array<Int> = {
+  val wanted = guiWanted[id]
+  val keeps = guiKeeps[id]
+  if(wanted.size() == 0 && keeps.size() == 0) sorted else {
+    val passed: Array<Int> = Array#empty()
+    val columns: Array<Int> = Array#empty()
+    foreach(column in guiSeenColumns(id)) {
+      if(guiCellKind(id, column) != guiTickCells) {
+        columns.push(column)
+      }
+    }
+    foreach(row in sorted) {
+      mutable good = keeps.size() == 0 || keeps[0](row)
+      if(good && wanted.size() > 0) {
+        val cells = guiRows[id][row]
+        mutable all = ""
+        foreach(column in columns) {
+          if(column < cells.size()) {
+            all = all + cells[column] + "\n"
+          }
+        }
+        all = toLowerCase(all)
+        foreach(word in wanted) {
+          good = good && contains(all, word)
+        }
+      }
+      if(good) {
+        passed.push(row)
+      }
+    }
+    passed
+  }
+}
+
+// The lines of a widget with any of this, from its rows in order.
+private def guiSifted(id: Int, sorted: Array<Int>): Array<Int> = {
+  guiPassed[id] = guiPassing(id, sorted)
+  guiSiftInts[id][fStale] = 1
+  val lines = if(guiIsGrouped(id)) guiGrouped(id) else guiPassed[id]
+  // What is not shown is not chosen.
+  if(guiMarks[id].size() > 0) {
+    val shown = Array#new(guiRows[id].size(), false)
+    foreach(row in lines) {
+      if(row >= 0) {
+        shown[row] = true
+      }
+    }
+    val left: Array<Int> = Array#empty()
+    foreach(row in guiMarks[id]) {
+      // The rows may be others than when it was chosen.
+      if(row < shown.size() && shown[row]) {
+        left.push(row)
+      }
+    }
+    if(left.size() < guiMarks[id].size()) {
+      guiMarks[id] = left
+      guiInts[id][pValue] = if(left.size() > 0) left[0] else -1
+    }
+  }
+  lines
+}
+
+// The row that can be chosen when the program chooses `row`: itself, after its
+// group is opened, or -1 if it is not shown.
+private def guiToShown(id: Int, row: Int): Int = if(!guiIsSifted(id)) row else {
+  guiSiftInts[id][fHead] = -1
+  if(row < 0) -1 else {
+    guiTidy()
+    if(!guiContains(guiPassed[id], row)) -1 else {
+      if(guiIsGrouped(id)) {
+        val name = guiGroupNames[id][guiGroupOf[id][row]]
+        if(guiHasText(guiFolded[id], name)) {
+          guiFoldGroup(id, name, false)
+          guiSiftAgain(id)
+        }
+      }
+      row
+    }
+  }
+}
+
+// ---- rows in groups
+
+// Put the rows of a table under headings, one for each text in `column`, which the
+// user opens and closes. The headings are in the order of their texts and the rows
+// under each as the table is sorted. -1 takes the groups away.
+def groupRows(table: Widget, column: Int): Unit = {
+  val id = guiPlainOf(table)
+  guiTableOf(table)
+  if(column >= 0) {
+    guiCheckColumn(id, column)
+  }
+  if(column >= 0 || guiIsGrouped(id)) {
+    guiMakesGroups = true
+    guiSift(id)
+    guiDyed[id] = true
+    guiFolded[id] = Array#empty()
+    guiSiftInts[id][fHead] = -1
+    guiSiftInts[id][fColumn] = guiMost(column, -1)
+    // The first column has arrows now, or none any more.
+    guiMuted += 1
+    backendCellKind(id, 0)
+    guiMuted -= 1
+    guiSiftAgain(id)
+  }
+}
+
+// The texts of the headings, from the top to the bottom.
+def rowGroups(table: Widget): List<String> = {
+  val id = guiTableOf(table)
+  guiTidy()
+  if(guiIsGrouped(id)) Array#toList(guiGroupNames[id]) else []
+}
+
+// Open or close the group of the rows with the text `name`.
+def setGroupOpen(table: Widget, name: String, open: Boolean = true): Unit = {
+  val id = guiTableOf(table)
+  if(!guiIsGrouped(id)) {
+    __fail("gui: the rows of this table are not in groups, see groupRows")
+  }
+  if(guiHasText(guiFolded[id], name) == open) {
+    guiFoldGroup(id, name, !open)
+    guiSiftAgain(id)
+  }
+}
+
+private def guiFoldGroup(id: Int, name: String, closed: Boolean): Unit = if(closed) {
+  guiFolded[id].push(name)
+} else {
+  val left: Array<String> = Array#empty()
+  foreach(other in guiFolded[id]) {
+    if(other != name) {
+      left.push(other)
+    }
+  }
+  guiFolded[id] = left
+}
+
+// The lines of a table in groups.
+private def guiGrouped(id: Int): Array<Int> = {
+  val column = guiSiftInts[id][fColumn]
+  val head = guiSiftInts[id][fHead]
+  val before = if(head >= 0 && head < guiGroupNames[id].size()) guiGroupNames[id][head] else ""
+  // The groups as they are first met, and then in order
+  mutable known: Map<String, Int> = %[]
+  val names: Array<String> = Array#empty()
+  val rows: Array<Array<Int>> = Array#empty()
+  foreach(row in guiPassed[id]) {
+    val cells = guiRows[id][row]
+    val name = if(column < cells.size()) cells[column] else ""
+    val at = known.get(name) ?? -1
+    if(at < 0) {
+      known = known.put(name, names.size())
+      names.push(name)
+      rows.push(Array#fromList([row]))
+    } else rows[at].push(row)
+  }
+  val order: Array<Int> = Array#empty()
+  val keys: Array<String> = Array#empty()
+  val amounts: Array<Double> = Array#empty()
+  mutable numbers = true
+  foreach(name in names) {
+    val number = guiNumberIn(name)
+    numbers = numbers && (number == "" || String#isDouble(number))
+    amounts.push(if(numbers && number != "") String#parseDouble(number) else -1.0E300)
+    order.push(order.size())
+    keys.push(guiSortKey(toLowerCase(name)))
+  }
+  guiMerge(order, keys, amounts, numbers, guiInts[id][pSortColumn] == column && guiInts[id][pSortOrder] < 0)
+  val lines: Array<Int> = Array#empty()
+  val passed: Array<Int> = Array#empty()
+  val groups = Array#new(guiRows[id].size(), -1)
+  guiGroupNames[id] = Array#empty()
+  guiGroupSizes[id] = Array#empty()
+  guiSiftInts[id][fHead] = -1
+  foreach(at in order) {
+    val place = guiGroupNames[id].size()
+    guiGroupNames[id].push(names[at])
+    guiGroupSizes[id].push(rows[at].size())
+    if(head >= 0 && names[at] == before) {
+      guiSiftInts[id][fHead] = place
+    }
+    lines.push(-1 - place)
+    val open = !guiHasText(guiFolded[id], names[at])
+    foreach(row in rows[at]) {
+      groups[row] = place
+      passed.push(row)
+      if(open) {
+        lines.push(row)
+      }
+    }
+  }
+  guiGroupOf[id] = groups
+  guiPassed[id] = passed
+  lines
+}
+
+// What the line of a group says.
+private def guiHeadText(id: Int, line: Int): String = {
+  val group = -1 - guiOrder[id][line]
+  val name = guiGroupNames[id][group]
+  (if(name == "") guiSay("(empty)", "(空白)") else name) + " (#{guiGroupSizes[id][group]})"
+}
+
+private def guiHeadOpen(id: Int, line: Int): Int = guiOne(!guiHasText(guiFolded[id], guiGroupNames[id][-1 - guiOrder[id][line]]))
+
+private def guiHasText(all: Array<String>, text: String): Boolean = {
+  mutable found = false
+  foreach(other in all) {
+    found = found || other == text
+  }
+  found
+}
+
+// The line of the group that is chosen, or -1.
+private def guiPickedHead(id: Int): Int = if(guiIsGrouped(id) && guiSiftInts[id][fHead] >= 0) guiHeadLine(id, guiSiftInts[id][fHead]) else -1
+
+// The line of group `group`.
+private def guiHeadLine(id: Int, group: Int): Int = {
+  mutable at = 0
+  while(at < guiOrder[id].size() && guiOrder[id][at] != -1 - group) {
+    at += 1
+  }
+  at
+}
+
+// The user opens or closes the group of a line. If a row in it was chosen, its
+// line is now.
+private def guiTurnGroup(id: Int, line: Int): Unit = {
+  val group = -1 - guiOrder[id][line]
+  val closes = guiHeadOpen(id, line) == 1
+  guiFoldGroup(id, guiGroupNames[id][group], closes)
+  if(closes) {
+    val left: Array<Int> = Array#empty()
+    foreach(row in guiMarks[id]) {
+      if(guiGroupOf[id][row] != group) {
+        left.push(row)
+      }
+    }
+    if(left.size() < guiMarks[id].size()) {
+      guiMarks[id] = left
+      guiInts[id][pValue] = if(left.size() > 0) left[0] else -1
+      if(left.size() == 0) {
+        guiSiftInts[id][fHead] = group
+      }
+      guiRaise(id, aMain)
+    }
+  }
+  guiRowsChanged(id)
+}
+
+// Keys in a table in groups: to the left from a row to the line of its group, which
+// a second press closes, and to the right back.
+private def guiGroupKey(id: Int, key: String): Boolean = {
+  guiTidy()
+  val head = guiSiftInts[id][fHead]
+  val row = guiInts[id][pValue]
+  if(key == "Left" && row >= 0) {
+    guiEmpty(guiMarks[id])
+    guiInts[id][pValue] = -1
+    guiSiftInts[id][fHead] = guiGroupOf[id][row]
+    guiMuted += 1
+    backendChoose(id)
+    guiMuted -= 1
+    guiRaise(id, aMain)
+    true
+  } else if(head >= 0) {
+    val line = guiHeadLine(id, head)
+    if(guiHeadOpen(id, line) == (if(key == "Left") 1 else 0)) {
+      guiTurnGroup(id, line)
+    } else if(key == "Right") {
+      choose(Widget { id }, guiOrder[id][line + 1])
+    }
+    true
+  } else false
+}
+
+// The lines the user has chosen that are rows. The line of a group can be chosen,
+// but is none for the program.
+private def guiRealLines(id: Int, lines: Array<Int>): Array<Int> = {
+  val real: Array<Int> = Array#empty()
+  foreach(line in lines) {
+    if(!guiIsHead(id, line)) {
+      real.push(line)
+    }
+  }
+  guiSiftInts[id][fHead] = if(real.size() == 0 && lines.size() > 0) -1 - guiOrder[id][lines[0]] else -1
+  real
+}
+
+// The first row in line `line` or below it, or the number of all rows.
+private def guiRowFrom(id: Int, line: Int): Int = {
+  mutable at = guiMost(line, 0)
+  while(at < guiOrder[id].size() && guiOrder[id][at] < 0) {
+    at += 1
+  }
+  if(at < guiOrder[id].size()) guiOrder[id][at] else guiRows[id].size()
+}
+
+// ---- totals
+
+// Show a line below a table that stays where it is when the rows are scrolled.
+// `texts` gets the rows that are shown and answers a text for each column:
+//
+//   setTotals(costs, (rows) => ["Total", "", "#{rows.map((row) => price(row)).sum()}"])
+//
+// It is called again whenever the cells or the rows that are shown change.
+def setTotals(table: Widget, texts: (List<Int>) => List<String>): Unit = {
+  val id = guiPlainOf(table)
+  guiTableOf(table)
+  guiMakesTotals = true
+  guiSift(id)
+  guiSummers[id] = Array#fromList([texts])
+  if(guiSiftInts[id][fStrip] < 0) {
+    val strip = guiAdd(guiACanvas(), id)
+    guiInts[strip][pNaturalWide] = 1
+    guiInts[strip][pNaturalTall] = guiSumsTall
+    guiShapesOf(strip)
+    guiMake(strip)
+    guiSiftInts[id][fStrip] = strip
+    guiSummed.push(id)
+    guiStain(id)
+  }
+  guiSiftAgain(id)
+}
+
+private def guiStripOf(id: Int): Int = if(guiMakesTotals && guiIsSifted(id)) guiSiftInts[id][fStrip] else -1
+
+private mutable guiSumming = false
+
+// Write the totals that have changed, and draw them where the columns are.
+private def guiSumAll(): Unit = if(!guiSumming) {
+  guiSumming = true
+  mutable at = 0
+  while(at < guiSummed.size()) {
+    val id = guiSummed[at]
+    at += 1
+    val stale = guiSiftInts[id][fStale] == 1
+    if(stale) {
+      guiSiftInts[id][fStale] = 0
+      guiSums[id] = guiSummers[id][0](Array#toList(guiPassed[id]))
+      mutable spoken = ""
+      foreach(text in guiSums[id]) {
+        if(text != "") {
+          spoken = if(spoken == "") text else spoken + ", " + text
+        }
+      }
+      backendSpeak(guiStripOf(id), spoken)
+    }
+    val places: Array<Int> = Array#fromList([guiInts[id][pW]])
+    foreach(column in guiSeenColumns(id)) {
+      places.push(column)
+      places.push(backendColumnLeft(id, column))
+      places.push(backendColumnWidth(id, column))
+    }
+    val now = Array#toList(places)
+    if(stale || now != guiSumPlaces[id]) {
+      guiSumPlaces[id] = now
+      guiDrawSums(id)
+    }
+  }
+  guiSumming = false
+}
+
+private def guiDrawSums(id: Int): Unit = {
+  val strip = Widget { id = guiStripOf(id) }
+  val width = guiInts[id][pW]
+  val size = if(guiInts[id][pSize] > 0) guiFewest(guiInts[id][pSize], 14) else 10
+  clear(strip, "window")
+  if(width > 4) {
+    fillRoundRect(strip, 0, 0, width, guiSumsTall, 6, "border")
+    fillRoundRect(strip, 1, 1, width - 2, guiSumsTall - 2, 5, "card")
+    val texts = Array#fromList(guiSums[id])
+    foreach(column in guiSeenColumns(id)) {
+      if(column < texts.size() && texts[column] != "") {
+        val left = backendColumnLeft(id, column)
+        val wide = backendColumnWidth(id, column)
+        val words = guiCutWords(texts[column], size, true, wide - backendCellEdge(false) - backendCellEdge(true))
+        val from = if(guiEnds[id][column]) left + wide - backendCellEdge(true) - textWidth(words, size, true) else left + backendCellEdge(false)
+        drawText(strip, from, (guiSumsTall - size * 3 / 2) / 2 - 1, words, size, "text", true)
+      }
+    }
+  }
+}

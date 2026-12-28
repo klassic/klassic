@@ -1255,6 +1255,30 @@ fn applications_have_an_icon_and_no_console() {
     assert!(read(&format!("{contents}/Resources/icon.icns")).starts_with(b"icns"));
     assert!(!read(&format!("{contents}/MacOS/Hello")).is_empty());
 
+    // An ICO file will do too: here one that holds the PNG.
+    let png = read("app/a.png");
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
+    ico.extend((png.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(&png);
+    fs::write(project.path().join("app/a.ico"), ico).expect("the icon should be written");
+    let ico = ["--icon", "app/a.ico", "a.kl", "-o", "i.exe"];
+    good("", &[&windows[..], &ico].concat());
+    assert!(read("i.exe").len() > read("w.exe").len());
+
+    // On Linux the picture stands behind the program, which runs all the same.
+    let linux = ["--target", "x86_64-unknown-linux-gnu", "build"];
+    good("app", &linux);
+    let program = read("app/build/Hello");
+    let end = program.len() - 16;
+    assert_eq!(&program[end + 8..], b"KLASSICO");
+    let size = u64::from_le_bytes(program[end..end + 8].try_into().unwrap()) as usize;
+    assert!(program[end - size..].starts_with(b"\x89PNG"));
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let run = std::process::Command::new(project.path().join("app/build/Hello")).output();
+        assert_eq!(run.expect("it should run").stdout, b"1\n");
+    }
+
     let icon = ["--icon", "not.png", "a.kl", "-o", "n.exe"];
     let (status, _, stderr) = project.run(&[&windows[..], &icon].concat());
     assert_eq!(status, Some(1));

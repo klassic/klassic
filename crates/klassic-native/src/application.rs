@@ -7,6 +7,18 @@ use std::path::PathBuf;
 use crate::icon::Icon;
 use crate::pe;
 
+/// A Linux program with `icon`. ELF has no place for one, so it stands behind the
+/// program, where `std.gui` finds it: a PNG, its size in 8 bytes and `KLASSICO`.
+pub fn linux_application(mut image: Vec<u8>, icon: Option<&Icon>) -> Vec<u8> {
+    if let Some(icon) = icon {
+        let picture = icon.scaled(icon.size().min(256)).png();
+        image.extend(&picture);
+        image.extend((picture.len() as u64).to_le_bytes());
+        image.extend(b"KLASSICO");
+    }
+    image
+}
+
 /// A Windows program without a console window, with `icon` if there is one.
 pub fn windows_application(image: Vec<u8>, icon: Option<&Icon>) -> Vec<u8> {
     let resources = icon.map_or_else(Vec::new, |icon| {

@@ -53,11 +53,14 @@ klassic build --icon notes.png notes.kl -o Notes
 - On Windows, `--windowed` makes a `.exe` that opens no console window when it is
   started from the desktop. `println` goes nowhere then.
 - On macOS it makes the application `Notes.app` around the executable.
-- On Linux it changes nothing.
+- On Linux it changes nothing by itself; with `--icon` the windows of the program
+  have the icon.
 
 `--icon` implies `--windowed` and takes a square PNG picture, best of 256 by 256
-pixels or more, which Windows and macOS show as the icon of the program. What is
-written depends on `--target`, not on where it is built.
+pixels or more, or an ICO file, of which it uses the largest picture. The icon is
+part of what is built. Windows and macOS show it for the file as well, Linux for the
+windows only, and under Wayland not even there: desktops take it from the `.desktop`
+file. What is written depends on `--target`, not on where it is built.
 
 A macOS application is signed ad hoc, which is enough for the Mac it was built on.
 One that others download needs a signature with a Developer ID and notarization

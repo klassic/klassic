@@ -468,7 +468,12 @@ private def guiPut(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   numbers[pW] = width
   numbers[pH] = height
   if(guiLongs[id][hHandle] != 0L) {
-    backendPlace(id, x, y, width, height)
+    val strip = guiStripOf(id)
+    if(strip < 0) backendPlace(id, x, y, width, height) else {
+      // The totals of a table lie below its rows.
+      backendPlace(id, x, y, width, guiMost(height - guiSumsTall - 4, 1))
+      guiPut(strip, x, y + height - guiSumsTall, width, guiSumsTall)
+    }
   }
 }
 

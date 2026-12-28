@@ -815,7 +815,7 @@ pub fn usage() -> String {
 for the detected host (or for an explicit --target), written directly by \
 klassic with no external compiler, assembler, or linker; with --windowed it is an application \
 without a console: on Windows no console window opens, on macOS <output>.app is a bundle; --icon \
-gives it the square PNG <picture> as its icon\n\
+gives it the square <picture>, a PNG or ICO file, as its icon\n\
        debug <fileName>   : run <fileName> with <args> in gdb or lldb, whichever is here, with \
 its values shown as Klassic writes them; debug --script names the file that \
 teaches them to a debugger that is started in another way\n\

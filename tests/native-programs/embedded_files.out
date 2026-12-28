@@ -18,3 +18,7 @@ sub/index.html 10
 304 Some(text/css; charset=utf-8) None None 
 206 Some(text/css; charset=utf-8) None Some(bytes 0-1/17) h1
 416 Some(text/css; charset=utf-8) None Some(bytes */17) 
+200 Some(image/svg+xml) true 304
+200 Some(image/x-icon) true 304
+200 Some(image/png) true 304
+200 Some(image/svg+xml) true 304

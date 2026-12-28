@@ -96,6 +96,12 @@ val changes: List<(Widget) => Unit> = [
   (w) => moveRow(w, any(8), any(8))
   (w) => setCell(w, any(8), any(3), word())
   (w) => sortRows(w, any(3), coin())
+  (w) => filterRows(w, ["", "a", "e l", "zz"][any(4)])
+  (w) => { val left = any(3); filterRowsBy(w, (row) => row % 3 != left) }
+  (w) => groupRows(w, any(4) - 1)
+  (w) => { val all = rowGroups(w); if(size(all) > 0) setGroupOpen(w, all[any(size(all))], coin()) }
+  (w) => setTotals(w, (rows) => ["#{size(rows)}", word()])
+  (w) => refreshRows(w)
   (w) => { addNode(w, any(4) - 1, word()); () }
   (w) => { addNode(w, any(8) - 1, word(), [word(), "12"]); () }
   (w) => removeNode(w, any(4))

@@ -9,11 +9,107 @@ pub struct Icon {
 }
 
 const PNG_START: &[u8] = b"\x89PNG\r\n\x1a\n";
+const ICO_START: &[u8] = &[0, 0, 1, 0];
+
+fn short(bytes: &[u8], at: usize) -> Option<u16> {
+    let two = bytes.get(at..at + 2)?;
+    Some(u16::from_le_bytes(two.try_into().ok()?))
+}
+
+fn long(bytes: &[u8], at: usize) -> Option<u32> {
+    let four = bytes.get(at..at + 4)?;
+    Some(u32::from_le_bytes(four.try_into().ok()?))
+}
 
 impl Icon {
-    /// The picture in a PNG file. It must be square, and at least 16 dots wide.
-    pub fn read(png: &[u8]) -> Result<Self, String> {
-        let bytes = png.strip_prefix(PNG_START).ok_or("it is not a PNG file")?;
+    /// The picture in a PNG file, or the largest one in an ICO file. It must be
+    /// square, and at least 16 dots wide.
+    pub fn read(file: &[u8]) -> Result<Self, String> {
+        if file.starts_with(ICO_START) {
+            Self::read_ico(file)
+        } else {
+            Self::read_png(file)
+        }
+    }
+
+    fn read_ico(file: &[u8]) -> Result<Self, String> {
+        let cut = || "the file is cut off or damaged".to_string();
+        let count = usize::from(short(file, 4).ok_or_else(cut)?);
+        let entries = file.get(6..6 + 16 * count).ok_or_else(cut)?;
+        // A width of 0 stands for 256. Of two in one size, more colors are better.
+        let largest = entries
+            .chunks(16)
+            .max_by_key(|entry| (entry[0].wrapping_sub(1), short(entry, 6)))
+            .ok_or("there is no picture in it")?;
+        let size = long(largest, 8).ok_or_else(cut)? as usize;
+        let start = long(largest, 12).ok_or_else(cut)? as usize;
+        let picture = start
+            .checked_add(size)
+            .and_then(|end| file.get(start..end))
+            .ok_or_else(cut)?;
+        if picture.starts_with(PNG_START) {
+            Self::read_png(picture)
+        } else {
+            Self::read_bitmap(picture).ok_or_else(cut)?
+        }
+    }
+
+    /// A bitmap as icons hold it: from the bottom up, blue before red, and below
+    /// it a mask with a bit for each dot that is clear.
+    fn read_bitmap(bytes: &[u8]) -> Option<Result<Self, String>> {
+        let start = long(bytes, 0)? as usize;
+        let (size, both) = (long(bytes, 4)? as usize, long(bytes, 8)? as usize);
+        let depth = usize::from(short(bytes, 14)?);
+        if both != size * 2 || !(16..=256).contains(&size) {
+            return Some(Err(format!(
+                "it is {size} by {} dots; an icon is square, best 1024 by 1024",
+                both / 2
+            )));
+        }
+        if !matches!(depth, 1 | 4 | 8 | 24 | 32) || long(bytes, 16)? != 0 {
+            return Some(Err("its picture is of a kind that is not known".into()));
+        }
+        let colors = match (depth, long(bytes, 32)? as usize) {
+            (24 | 32, _) => 0,
+            (_, 0) => 1 << depth,
+            (_, some) => some,
+        };
+        let palette = bytes.get(start..start.checked_add(colors.checked_mul(4)?)?)?;
+        let rows = bytes.get(start + palette.len()..)?;
+        // Each line fills whole groups of 4 bytes.
+        let line = (size * depth).div_ceil(32) * 4;
+        let mask_line = size.div_ceil(32) * 4;
+        let mask = rows.get(line * size..);
+        let mut dots = Vec::with_capacity(size * size * 4);
+        for y in (0..size).rev() {
+            let row = rows.get(y * line..(y + 1) * line)?;
+            for x in 0..size {
+                let color = if depth >= 24 {
+                    row.get(x * depth / 8..)?
+                } else {
+                    let place = x * depth;
+                    let number = row[place / 8] >> (8 - depth - place % 8);
+                    let number = usize::from(number) & ((1 << depth) - 1);
+                    palette.get(number * 4..)?
+                };
+                let is_clear = mask
+                    .and_then(|mask| mask.get(y * mask_line + x / 8))
+                    .is_some_and(|bits| bits & (0x80 >> (x % 8)) != 0);
+                let opacity = match depth {
+                    32 => *color.get(3)?,
+                    _ if is_clear => 0,
+                    _ => 255,
+                };
+                dots.extend([*color.get(2)?, *color.get(1)?, color[0], opacity]);
+            }
+        }
+        Some(Ok(Self { size, dots }))
+    }
+
+    fn read_png(png: &[u8]) -> Result<Self, String> {
+        let bytes = png
+            .strip_prefix(PNG_START)
+            .ok_or("it is neither a PNG nor an ICO file")?;
         let cut = || "the file is cut off or damaged".to_string();
         let mut at = 0;
         let mut header = None;
@@ -498,6 +594,56 @@ mod tests {
             let icon = disc(size);
             assert_eq!(Icon::read(&icon.png()), Ok(icon));
         }
+    }
+
+    /// An ICO file of pictures with their widths and depths.
+    fn ico(pictures: &[(u8, u16, Vec<u8>)]) -> Vec<u8> {
+        let mut file = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+        let mut at = 6 + 16 * pictures.len();
+        for (width, depth, picture) in pictures {
+            file.extend([*width, *width, 0, 0, 1, 0]);
+            file.extend(depth.to_le_bytes());
+            file.extend((picture.len() as u32).to_le_bytes());
+            file.extend((at as u32).to_le_bytes());
+            at += picture.len();
+        }
+        for (_, _, picture) in pictures {
+            file.extend(picture);
+        }
+        file
+    }
+
+    #[test]
+    fn the_largest_picture_of_an_ico_is_read() {
+        let (small, large) = (disc(32), disc(256));
+        let both = ico(&[(32, 32, small.bitmap()), (0, 32, large.png())]);
+        assert_eq!(Icon::read(&both), Ok(large));
+        let one = ico(&[(16, 32, disc(16).bitmap()), (32, 32, small.bitmap())]);
+        assert_eq!(Icon::read(&one), Ok(small));
+        for end in 0..one.len() - 200 {
+            assert!(Icon::read(&one[..end]).is_err(), "{end}");
+        }
+        assert!(Icon::read(&ico(&[])).is_err());
+    }
+
+    /// As old icons are: two colors by number, and a mask.
+    #[test]
+    fn an_ico_with_a_palette_is_read() {
+        let mut picture = Vec::new();
+        for number in [40u32, 16, 32, 1 | (4 << 16), 0, 0, 0, 0, 2, 0] {
+            picture.extend(number.to_le_bytes());
+        }
+        picture.extend([1, 2, 3, 0, 7, 8, 9, 0]);
+        // Each line: the first dot has the second color, the last one is clear.
+        for _ in 0..16 {
+            picture.extend([0x10, 0, 0, 0, 0, 0, 0, 0]);
+        }
+        for _ in 0..16 {
+            picture.extend([0, 1, 0, 0]);
+        }
+        let icon = Icon::read(&ico(&[(16, 4, picture)])).expect("it should be read");
+        assert_eq!(icon.dots[..8], [9, 8, 7, 255, 3, 2, 1, 255]);
+        assert_eq!(icon.dots[60..64], [3, 2, 1, 0]);
     }
 
     #[test]

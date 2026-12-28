@@ -1,0 +1,131 @@
+// Tables that show some of their rows, in groups and with totals, driven by the
+// program in place of the user.
+import std.gui
+import std.list
+import std.result.{attempt}
+import std.string.{parseInt}
+
+def steps(): Unit = { step(false); step(false) }
+
+val win = window("Views", 640, 420)
+val costs = table(win, ["What", "Kind", "Price", "Paid"], (row) => println("chosen #{row}"))
+alignRight(costs, 2)
+setRows(costs, [
+  ["Apples", "Food", "4", "true"]
+  ["Train", "Travel", "120", "false"]
+  ["Bread", "Food", "3", "false"]
+  ["Hotel", "Travel", "310", "true"]
+  ["Stamps", "", "7", "true"]
+  ["Red apples", "Food", "5", "false"]
+])
+onActivate(costs, (row) => println("activated #{row}"))
+setTotals(costs, (rows) => {
+  val sum = rows.map((row) => parseInt(cell(costs, row, 2))).sum()
+  println("total of #{rows}: #{sum}")
+  ["#{size(rows)} rows", "", "#{sum}"]
+})
+show(win)
+steps()
+
+// ---- words
+
+select(costs, 1)
+filterRows(costs, "APPLE")
+println("#{shownRows(costs)} #{selected(costs)}")
+steps()
+filterRows(costs, " food　ed ")
+println(shownRows(costs))
+steps()
+// A row that is not shown cannot be chosen.
+choose(costs, 1)
+steps()
+println(selected(costs))
+choose(costs, 5)
+steps()
+// The cells of a shown row change what is shown.
+setCell(costs, 5, 0, "Blue apples")
+steps()
+println("#{shownRows(costs)} #{selected(costs)} of #{rowCount(costs)}")
+filterRows(costs, "")
+filterRowsBy(costs, (row) => cell(costs, row, 3) == "true")
+steps()
+println(shownRows(costs))
+filterRows(costs, "o")
+sortRows(costs, 2, false)
+steps()
+println(shownRows(costs))
+filterRowsBy(costs, (row) => true)
+filterRows(costs, "")
+sortRows(costs, -1)
+steps()
+
+// ---- groups
+
+choose(costs, 2)
+steps()
+groupRows(costs, 1)
+steps()
+println("#{rowGroups(costs)} #{shownRows(costs)} #{selected(costs)}")
+// To the line of the group, close it, open it and go to its first row
+foreach(key in ["Left", "Left", "Right", "Right", "Right"]) {
+  pressKey(costs, key)
+  steps()
+  println("#{key}: #{selected(costs)}")
+}
+setGroupOpen(costs, "Travel", false)
+steps()
+println(shownRows(costs))
+// Choosing a row opens its group.
+select(costs, 3)
+steps()
+println(selected(costs))
+sortRows(costs, 1, false)
+steps()
+println("#{rowGroups(costs)} #{shownRows(costs)}")
+sortRows(costs, 2, false)
+filterRows(costs, "a")
+steps()
+println("#{rowGroups(costs)} #{shownRows(costs)}")
+filterRows(costs, "")
+setMultiSelect(costs)
+setCheckable(costs, (row, on) => println("checked #{row} #{on}"))
+setColumnChecks(costs, 3)
+setRowIcon(costs, 0, "folder")
+setEditable(costs, (row, column, text) => println("#{row} #{column} #{text}"))
+steps()
+pressKey(costs, "Ctrl+A")
+steps()
+println(selectedRows(costs))
+toggleRow(costs, 1)
+toggleCell(costs, 1, 3)
+steps()
+val added = addRow(costs, ["Ink", "Office", "9"])
+steps()
+println("#{added} #{rowGroups(costs)}")
+moveRow(costs, added, 0)
+removeRow(costs, 1)
+steps()
+println("#{rowGroups(costs)} #{shownRows(costs)}")
+groupRows(costs, -1)
+steps()
+println("#{rowGroups(costs)} #{shownRows(costs)}")
+println(attempt(() => setGroupOpen(costs, "Food")))
+setRows(costs, [])
+steps()
+
+// ---- a list, and what cannot be
+
+val names = listBox(win, ["Ada", "Grace", "Alan", "Barbara"], (at) => println("name #{at}"))
+filterRows(names, "a a")
+println(shownRows(names))
+setItems(names, ["Kurt", "Alonzo"])
+steps()
+println(shownRows(names))
+choose(names, 1)
+steps()
+val nodes = treeTable(win, ["Name"])
+println(attempt(() => filterRows(nodes, "a")))
+println(attempt(() => groupRows(costs, 9)))
+remove(costs)
+steps()
+println("done")

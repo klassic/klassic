@@ -259,6 +259,8 @@ println(handler(Request { method = "GET"; path = "/users/7"; query = ""; headers
   kind.
 - `embedded(path, Dir#embedded("public"))` serves files that are part of the program, like
   `files` those of a directory.
+- `favicon(FileInput#embedded("icon.png"))` gives the pages an icon: it answers
+  `/favicon.ico` with an ICO, PNG or SVG file.
 - `events(f)` is an answer that a page listens to with `new EventSource("/news")`:
   `app.get("/news", (r) => events((out) => out.send("hello")))`. `send` takes a `name` and
   an `id` as well, and `ping()` finds out whether anybody still listens. The function goes on

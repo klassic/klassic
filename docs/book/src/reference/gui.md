@@ -327,6 +327,19 @@ onActivate(people, (row) => println("open #{row}"))
   title. `setColumnOrder(table, [2, 0])` and `setColumnVisible(table, 1, false)` do
   so from the program; `columnOrder` and `columnVisible` tell how things are, to
   be kept for the next time. The numbers of the columns stay as they are.
+- `filterRows(table, words)` shows only the rows in which all of the words stand, in
+  any column. Given what a `searchField` holds, that is a search:
+  `searchField(win, "", (words) => filterRows(people, words))`.
+  `filterRowsBy(table, (row) => ...)` decides by the number of a row, and
+  `shownRows` lists the rows that are left. Both work on list boxes and `tiles`
+  too. The rows keep their numbers, and one that is not shown is not chosen.
+- `groupRows(table, column)` puts the rows under headings, one for each text in that
+  column, which the user opens and closes; `-1` takes them away. `rowGroups` lists
+  the headings, and `setGroupOpen(table, "Food", false)` closes one.
+- `setTotals(table, (rows) => ["Total", "...", "..."])` shows a line below the rows
+  that does not scroll with them. The function gets the rows that are shown and
+  answers a text for each column; it is called again whenever they change, and with
+  `refreshRows`.
 - `fitColumns` makes the columns as wide as what is in them, as a double click on
   the edge of a title does for one. `columnWidths` tells how wide they are, for
   `setColumnWidths` when the program runs again. A cell whose text does not fit
@@ -623,9 +636,26 @@ klassic build --icon notes.png notes.kl -o Notes
 
 `--windowed` makes a program that opens no console window on Windows, and an
 application, `Notes.app`, on macOS. `--icon` does that and gives it a square PNG
-picture as its icon. In a project, `windowed = true` and `icon = "notes.png"`
+picture, or an ICO file such as a favicon, as its icon. In a project, `windowed = true` and `icon = "notes.png"`
 in [`klassic.toml`](../getting-started/projects.md) say the same. See
 [Building Executables](../native/building.md#programs-with-windows).
+
+Pictures can be part of the program, so that no files have to go with it:
+
+```klassic,norun
+val logo = embeddedPicture(FileInput#embedded("logo.png"))
+image(win, logo, 48)
+setIcon(win, logo)
+```
+
+The answer of `embeddedPicture` goes wherever `std.gui` takes the path of a picture:
+`image`, `drawImage`, `setRowIcon`, `insertPicture`, `trayIcon`. It holds as long as
+the program runs, so do not store it in a file. Keep it in a `val`, since each call
+reads the picture again.
+
+`setIcon(window, picture)` changes the icon of a window while the program runs; it takes
+the names of `iconNames()` too, and `""` brings back the icon of `--icon`. On macOS,
+where windows have none, it changes the one in the Dock.
 
 ## Testing
 

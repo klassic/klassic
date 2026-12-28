@@ -251,6 +251,27 @@ private def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = 
   else (wide, tall)
 }
 
+// A picture that is part of the program, from the content of a file:
+// `embeddedPicture(FileInput#embedded("logo.png"))`. The answer goes wherever the
+// path of a picture does. Make it once, and keep it.
+def embeddedPicture(content: String): String = {
+  guiMakesEmbedded = true
+  guiStart()
+  val name = "#{guiEmbeddedName}#{guiEmbedded.size()}"
+  guiEmbedded.push(content)
+  val (wide, _) = backendPictureSize(name)
+  guiEmbedded[guiEmbedded.size() - 1] = ""
+  if(wide <= 0) {
+    __fail("gui: this content of #{String#byteLength(content)} bytes is no picture that the system can read")
+  }
+  name
+}
+
+private def guiIsEmbedded(path: String): Boolean = guiMakesEmbedded && startsWith(path, guiEmbeddedName)
+
+// The content of the picture made last, which is the one that is being read.
+private def guiEmbeddedContent(): String = guiEmbedded[guiEmbedded.size() - 1]
+
 // Where a picture lies in a square of `size`, whole and in the middle.
 private def guiSignFrame(path: String, size: Double): (Double, Double, Double, Double) = {
   val (wide, tall) = backendPictureSize(path)
@@ -390,12 +411,19 @@ def iconNames(): List<String> = Array#toList(guiIconNames)
 
 // Give a button or an item of a menu an icon before its text; a button without a
 // text shows the icon only. The one made with `trayIcon` is replaced. A page of a
-// `navigation` has its icon beside its title.
+// `navigation` has its icon beside its title. A window shows its icon in its title
+// and in the bar of the system, where macOS has one for the whole program; "" is
+// the icon that the program was built with.
 def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(guiIsTray(kind)) {
-    guiCheckTray(name)
+  if(kind == guiWindowKind) {
+    guiMakesWindowIcon = true
+    guiCheckSign(name)
+    guiTexts[id][tIcon] = name
+    backendWindowIcon(id)
+  } else if(guiIsTray(kind)) {
+    guiCheckSign(name)
     guiTexts[id][tIcon] = name
     backendTray(id)
   } else if(guiIsSidePage(id)) {
@@ -407,7 +435,7 @@ def setIcon(widget: Widget, name: String): Unit = {
     guiTexts[id][tIcon] = name
     guiShowDocs(guiDocsOfPage(id))
   } else if(kind != guiButtonKind && !guiIsImage(kind) && (!guiIsMenuItem(kind) || guiInts[id][pFlag] == 1)) {
-    __fail("gui: only a button, an icon, a page of a navigation or an item of a menu without a mark has an icon")
+    __fail("gui: only a window, a button, an icon, a page of a navigation or an item of a menu without a mark has an icon")
   } else {
     if(name != "") {
       guiIconPlace(name)
@@ -418,6 +446,15 @@ def setIcon(widget: Widget, name: String): Unit = {
       guiResized(id)
     }
   }
+}
+
+// Whether there is such a picture or icon.
+private def guiCheckSign(sign: String): Unit = if(guiIsFile(sign)) {
+  guiPictureSize(sign, 0, 0)
+  ()
+} else if(sign != "") {
+  guiIconPlace(sign)
+  ()
 }
 
 // An icon in a window.

@@ -82,6 +82,8 @@ fn widgets_answer_the_same_on_every_system() {
         "charts",
         "parts",
         "columns",
+        "views",
+        "embedded",
         "tab",
         "cells",
         "narrow",

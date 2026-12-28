@@ -261,7 +261,7 @@ private def guiMakeTargetClass(): Unit = {
   guiMethodFor(cls, "outlineView:viewForTableColumn:item:", "@@:@@@", __lasting("lllll>l", (self: Long, name: Long, view: Long, column: Long, item: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
     val node = guiNodeOf(item)
-    guiLabelView(id, view, "node", guiTitles[id][node], false, node, 0, guiSignOf(id, node, 0))
+    guiLabelView(id, view, "node", guiTitles[id][node], false, -1, node, 0, guiSignOf(id, node, 0))
   }))
   guiMethodFor(cls, "control:textView:doCommandBySelector:", "c@:@@:", __lasting("lllll>l", (self: Long, name: Long, control: Long, view: Long, command: Long) => guiEditorKey(guiMarkOf(self, guiMarkOffset), command)))
   guiMethodFor(cls, "textView:clickedOnLink:atIndex:", "c@:@@Q", __lasting("lllll>l", (self: Long, name: Long, view: Long, link: Long, place: Long) => {
@@ -666,7 +666,9 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
       guiPaintHolders(kid, surface)
     } else if(guiIsFramed(kind) && !guiIsSide(kid) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
-      guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
+      // The line with the totals of a table has a frame of its own.
+      val tall = if(guiStripOf(kid) < 0) numbers[pH] else numbers[pH] - guiSumsTall - 4
+      guiBoxed(numbers[pX], numbers[pY], numbers[pW], tall, 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
     } else if(guiIsBezel(kind) && numbers[pWrong] == 1 && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       guiBoxed(numbers[pX] - 1, numbers[pY] - 1, numbers[pW] + 2, numbers[pH] + 2, 7, -1, guiToneOf(toneDanger))
     }
@@ -686,12 +688,28 @@ private def guiLoad(path: String): Long = {
     at += 1
   }
   if(found == 0L) {
-    found = sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithContentsOfFile:"), guiString(path))
+    found = if(guiIsEmbedded(path)) guiReadEmbedded() else sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithContentsOfFile:"), guiString(path))
     if(found != 0L) {
       guiPictures.push((path, found))
     }
   }
   found
+}
+
+private def guiReadEmbedded(): Long = {
+  val content = guiEmbeddedContent()
+  val size = String#byteLength(content)
+  val bytes = calloc(1L, long(size) + 1L)
+  __pokeText(bytes, content, 0, size)
+  // The data frees the bytes when it goes.
+  val data = sendAA(objcClass("NSData"), selector("dataWithBytesNoCopy:length:"), bytes, long(size))
+  sendA(guiGet(objcClass("NSImage"), "alloc"), selector("initWithData:"), data)
+}
+
+// Windows have no icons here, but the Dock shows one for the program.
+private def backendWindowIcon(id: Int): Unit = {
+  val sign = guiTexts[id][tIcon]
+  guiSet(guiApplication, "setApplicationIconImage:", if(sign == "") 0L else if(guiIsFile(sign)) guiLoad(sign) else guiIconImage(sign, 128))
 }
 
 // The size in dots of the picture, not that in the unit of its resolution.
@@ -1923,6 +1941,19 @@ private def backendColumnWidth(id: Int, column: Int): Int = {
   guiUp(width) + 8
 }
 
+// Where a column begins, from the left edge of the table.
+private def backendColumnLeft(id: Int, column: Int): Int = {
+  val pool = poolPush()
+  val view = guiHandle(id)
+  val place = sendAAForFrame(view, selector("rectOfColumn:"), guiPlaceOfColumn(view, column), 0L)
+  val seen = sendForFrame(view, selector("visibleRect"))
+  poolPop(pool)
+  guiNearest(place.x - seen.x)
+}
+
+// How far the text of a cell is from the left or the right edge of its column.
+private def backendCellEdge(right: Boolean): Int = if(right) 5 else 9
+
 private def backendRows(id: Int): Unit = if(guiMakesRows()) {
   val pool = poolPush()
   val view = guiHandle(id)
@@ -2394,7 +2425,7 @@ private def backendRow(id: Int, line: Int): Unit = if(guiIsTiles(id)) guiTilesAg
 // A cell with `text`: one that has gone out of view, or a new one. A new one is
 // wide, and shrinks to its column: were it narrower than what stands before its
 // text, the text would be moved.
-private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, row: Int, column: Int, sign: (String, Int)): Long = {
+private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, line: Int, row: Int, column: Int, sign: (String, Int)): Long = {
   val identifier = guiString(name)
   val old = sendAA(view, selector("makeViewWithIdentifier:owner:"), identifier, 0L)
   val cell = if(old != 0L) old else {
@@ -2435,12 +2466,15 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
     guiSetDouble(layer, "setCornerRadius:", 4.0)
   }
   val bounds = sendForFrame(cell, selector("bounds"))
-  val inward = if(guiIsOutline(id)) guiShowArrow(id, cell, row, column, bounds.height) else 0.0
-  val room = inward + double(guiBefore(id, column))
+  val inward = if(guiFolds(id)) guiShowArrow(id, cell, line, column, bounds.height) else 0.0
+  val room = inward + double(guiBeforeIn(id, line, column))
   if(column == 0 && guiCheckable[id]) {
     guiShowTick(id, cell, 7001L, text, guiIsTicked(id, row), guiInts[id][pEnabled] == 1, inward, bounds.height)
+    if(guiMakesGroups) {
+      guiSet(sendA(cell, selector("viewWithTag:"), 7001L), "setHidden:", guiOneLong(guiIsHead(id, line)))
+    }
   }
-  val kind = guiCellKind(id, column)
+  val kind = guiKindIn(id, line, column)
   if(guiMakesKinds && kind == guiTickCells) {
     guiShowTick(id, cell, 7002L, guiHeads[id][column], guiCellTicked(id, row, column), guiInts[id][pEnabled] == 1 && guiInts[id][pStyle] == 1, double(guiNearest((bounds.width - 18.0) / 2.0)), bounds.height)
   } else if(guiMakesKinds && kind == guiBarCells) {
@@ -2449,14 +2483,23 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   // 3 to the right is the middle of a list of icons.
   guiShowSign(id, cell, sign, if(guiIsNarrow(id)) 3.0 else if(column == 0 && guiCheckable[id]) inward + double(guiTickRoom) else inward, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
-  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = if(bounds.width > room) bounds.width - room else 1.0; height = size.height })
+  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = if(column == 0 && guiIsHead(id, line)) 1000.0 else if(bounds.width - room > 1.0) bounds.width - room else 1.0; height = size.height })
+  if(guiMakesGroups) {
+    // A cell gets its size later. The width of the text goes along with it, but
+    // not that of a name, which must not end at the edge of the cell either.
+    // NSViewWidthSizable, NSViewMinYMargin | NSViewMaxYMargin
+    val isName = column == 0 && guiIsHead(id, line)
+    guiSet(words, "setAutoresizingMask:", if(isName) 40L else 42L)
+    if(guiKnows(cell, "setClipsToBounds:")) {
+      guiSet(cell, "setClipsToBounds:", guiOneLong(!isName))
+    }
+  }
   cell
 }
 
 // The arrow of a node, as the system makes them; answers how far what follows it
 // goes in.
-private def guiShowArrow(id: Int, cell: Long, node: Int, column: Int, height: Double): Double = if(column != 0) 0.0 else {
-  val line = guiLineOf(id, node)
+private def guiShowArrow(id: Int, cell: Long, line: Int, column: Int, height: Double): Double = if(column != 0) 0.0 else {
   val arrow = guiArrowOf(id, line)
   mutable button = sendA(cell, selector("viewWithTag:"), 7003L)
   if(button == 0L) {
@@ -2568,8 +2611,8 @@ private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, 
 
 private def guiCellView(id: Int, table: Long, column: Long, line: Int): Long = {
   val at = guiColumnNumber(column)
-  val kind = guiCellKind(id, at)
-  guiLabelView(id, table, (if(kind == guiTickCells) "tick" else if(kind == guiBarCells) "bar" else "cell") + "#{at}", guiCellWords(id, line, at), kind == guiBarCells || at < guiEnds[id].size() && guiEnds[id][at], guiRowAt(id, line), at, guiCellSign(id, line, at))
+  val kind = guiKindIn(id, line, at)
+  guiLabelView(id, table, (if(kind == guiTickCells) "tick" else if(kind == guiBarCells) "bar" else "cell") + "#{at}", guiCellWords(id, line, at), kind == guiBarCells || at < guiEnds[id].size() && guiEnds[id][at], line, guiRowAt(id, line), at, guiCellSign(id, line, at))
 }
 
 private def backendChoose(id: Int): Unit = {
@@ -2664,13 +2707,15 @@ private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   val place = guiPlaceOfColumn(view, column)
   guiSet(view, "scrollColumnToVisible:", place)
   val spot = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
+  // Beside the arrow and the check box
+  val room = double(guiIndent(id, line, column) + (if(column == 0 && guiCheckable[id]) guiTickRoom else 0))
   val field = guiNew("NSTextField")
   guiSet(guiGet(field, "cell"), "setUsesSingleLineMode:", 1L)
   guiSet(guiGet(field, "cell"), "setScrollable:", 1L)
   guiSet(field, "setFont:", guiFontFor(id))
   guiSet(field, "setAlignment:", if(guiEnds[id][column]) 2L else 0L)
   guiSet(field, "setStringValue:", guiString(guiCell(id, line, column)))
-  sendR(field, selector("setFrame:"), GuiFrame { x = spot.x - 3.0; y = spot.y + (spot.height - 22.0) / 2.0; width = spot.width + 6.0; height = 22.0 })
+  sendR(field, selector("setFrame:"), GuiFrame { x = spot.x + room - 3.0; y = spot.y + (spot.height - 22.0) / 2.0; width = spot.width - room + 6.0; height = 22.0 })
   guiSet(view, "addSubview:", field)
   guiInts[id][pCellRow] = line
   guiInts[id][pCellColumn] = column
@@ -3606,7 +3651,7 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
         guiRaise(id, aMain)
       }
     }
-    else if(guiMakesOutline && name == selector("fold:")) guiTurnArrow(id, int(sendA(guiHandle(id), selector("rowForView:"), sender)))
+    else if(guiMakesArrows() && name == selector("fold:")) guiTurnArrow(id, int(sendA(guiHandle(id), selector("rowForView:"), sender)))
     else if(name == selector("check:")) {
       val line = int(sendA(guiHandle(id), selector("rowForView:"), sender))
       if(line >= 0 && guiMakesKinds && guiGet(sender, "tag") == 7002L) guiFlip(id, guiRowAt(id, line), guiNumberAt(guiHandle(id), int(sendA(guiHandle(id), selector("columnForView:"), sender))))

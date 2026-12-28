@@ -22,3 +22,11 @@ val tag = ask("/a.css").header("ETag").getOrElse("")
 println(shown(ask("/a.css", %["if-none-match": tag])))
 println(shown(ask("/a.css", %["range": "bytes=0-1"])))
 println(shown(ask("/a.css", %["range": "bytes=99-"])))
+
+// The icon of the pages, whose kind is told from its content.
+foreach(icon in [bytes, "\u{0}\u{0}\u{1}\u{0}", "\u{1}PNG\r\n", "<svg/>"]) {
+  val site = router().favicon(icon).handler()
+  val answer = site(Request { method = "GET"; path = "/favicon.ico"; query = ""; headers = %[]; body = "" })
+  val again = site(Request { method = "GET"; path = "/favicon.ico"; query = ""; headers = %["if-none-match": answer.header("ETag").getOrElse("")]; body = "" })
+  println("#{answer.status} #{answer.header("Content-Type")} #{answer.body == icon} #{again.status}")
+}

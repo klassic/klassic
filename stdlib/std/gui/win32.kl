@@ -170,12 +170,14 @@ extern "gdiplus.dll" def gdipAddLine(path: Long, x: Float, y: Float, toX: Float,
 extern "gdiplus.dll" def gdipAddCurve(path: Long, x: Float, y: Float, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float): Int = "GdipAddPathBezier"
 extern "gdiplus.dll" def gdipFillPath(graphics: Long, brush: Long, path: Long): Int = "GdipFillPath"
 extern "gdiplus.dll" def gdipDrawPath(graphics: Long, pen: Long, path: Long): Int = "GdipDrawPath"
+extern "gdiplus.dll" def gdipReadPicture(stream: Long, picture: Long): Int = "GdipCreateBitmapFromStream"
 extern "gdiplus.dll" def gdipLoadPicture(path: Long, picture: Long): Int = "GdipCreateBitmapFromFile"
 extern "gdiplus.dll" def gdipGetImageWidth(picture: Long, width: Long): Int = "GdipGetImageWidth"
 extern "gdiplus.dll" def gdipGetImageHeight(picture: Long, height: Long): Int = "GdipGetImageHeight"
 extern "gdiplus.dll" def gdipDrawImage(graphics: Long, picture: Long, x: Float, y: Float, width: Float, height: Float): Int = "GdipDrawImageRect"
 extern "ole32.dll" def coInitialize(reserved: Long, how: Int): Int = "CoInitializeEx"
 extern "ole32.dll" def coCreateInstance(kind: Long, outer: Long, context: Int, wanted: Long, object: Long): Int = "CoCreateInstance"
+extern "shlwapi.dll" def streamOf(bytes: Long, size: Int): Long = "SHCreateMemStream"
 extern "shlwapi.dll" def openStream(path: Long, how: Int, attributes: Int, make: Int, like: Long, out: Long): Int = "SHCreateStreamOnFileEx"
 extern "ole32.dll" def coTaskMemFree(block: Long): Unit = "CoTaskMemFree"
 
@@ -1797,15 +1799,30 @@ private def guiLoad(path: String): Long = {
   if(found == 0L) {
     val before = guiStackTop
     val out = guiRoom(8L)
-    val wide = guiWide(path)
-    if(gdipLoadPicture(wide, out) == 0) {
+    val read = if(guiIsEmbedded(path)) guiReadEmbedded(out) else {
+      val wide = guiWide(path)
+      val answer = gdipLoadPicture(wide, out)
+      guiFree(wide)
+      answer
+    }
+    if(read == 0) {
       found = __peekWord(out)
       guiPictures.push((path, found))
     }
-    guiFree(wide)
     guiStackTop = before
   }
   found
+}
+
+// The stream stays, since the picture reads from it later.
+private def guiReadEmbedded(out: Long): Int = {
+  val content = guiEmbeddedContent()
+  val size = String#byteLength(content)
+  val bytes = guiAllocate(long(size) + 1L)
+  __pokeText(bytes, content, 0, size)
+  val stream = streamOf(bytes, size)
+  guiFree(bytes)
+  gdipReadPicture(stream, out)
 }
 
 private def backendPictureSize(path: String): (Int, Int) = {
@@ -2337,6 +2354,21 @@ private def backendColumns(id: Int): Unit = {
 // LVM_GETCOLUMNWIDTH
 private def backendColumnWidth(id: Int, column: Int): Int = guiUndots(int(sendMessage(guiHandle(id), 4125, long(column), 0L)))
 
+// Where a column begins, from the left edge of the table. The titles go along when
+// the rows are scrolled to the side.
+private def backendColumnLeft(id: Int, column: Int): Int = {
+  val before = guiStackTop
+  val spot = guiRoom(8L)
+  guiSetInt32(spot, guiTitlePlace(id, column)._1)
+  mapWindowPoints(guiLongs[id][hMore], guiHandle(id), spot, 1)
+  val left = guiUndots(guiInt32(spot)) + 1
+  guiStackTop = before
+  left
+}
+
+// How far the text of a cell is from the left or the right edge of its column.
+private def backendCellEdge(right: Boolean): Int = 12
+
 private def guiAskedWidth(id: Int, column: Int): Int = if(!guiIsTable(guiKind(id))) -1 else if(guiIsHidden(id, column)) 0 else guiWidths[id][column]
 
 // A column without a width is one that is not shown.
@@ -2661,22 +2693,24 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = if(guiIsTiles(id)
       guiFill(dc, x, top, if(column == seen[seen.size() - 1]) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
     }
     val begin = x + guiDots(guiIndent(id, line, column))
+    // The name of a group goes on over the columns beside it.
+    val until = if(guiIsHead(id, line)) right else x + width
     val arrow = if(column == 0) guiArrowOf(id, line) else -1
     if(arrow >= 0) {
       val size = guiDots(14)
       guiWithGraphics(dc, (graphics) => guiDrawSignAs(graphics, id, if(arrow == 1) "down" else "right", -1, x + guiDots(9 + guiArrowPlace(id, line)), top + (height - size) / 2, size))
     }
-    if(column == 0 && guiCheckable[id]) {
+    if(column == 0 && guiCheckable[id] && !guiIsHead(id, line)) {
       guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, begin + guiDots(12), top + (height - guiDots(18)) / 2))
     }
     if(sign != "") {
       guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, begin + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
     }
-    val from = begin + guiDots(12 + guiBefore(id, column))
-    val kind = guiCellKind(id, column)
+    val from = begin + guiDots(12 + guiBeforeIn(id, line, column))
+    val kind = guiKindIn(id, line, column)
     if(kind == 0) {
       if(!guiIsNarrow(id)) {
-        guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, if(end) guiAtRight else guiAtLeft)
+        guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, until - guiDots(12), top + height, if(end && !guiIsHead(id, line)) guiAtRight else guiAtLeft)
       }
     } else if(kind == guiTickCells) {
       guiWithGraphics(dc, (graphics) => guiDrawMark(graphics, id, guiCellTicked(id, row, column), guiTickLeft(x, width), top + (height - guiDots(18)) / 2))
@@ -2978,7 +3012,7 @@ private def guiBoxAt(id: Int, x: Int, y: Int): Int = if(!guiCheckable[id] || gui
 }
 
 // The line whose arrow is at (x, y), or -1.
-private def guiArrowAt(id: Int, x: Int, y: Int): Int = if(!guiIsOutline(id) || guiIsHidden(id, 0)) -1 else {
+private def guiArrowAt(id: Int, x: Int, y: Int): Int = if(!guiFolds(id) || guiIsHidden(id, 0)) -1 else {
   val before = guiStackTop
   val line = guiLineAt(id, x, y)._1
   val rectangle = guiRoom(16L)
@@ -3038,8 +3072,8 @@ private def guiCellFrame(id: Int, line: Int, column: Int): (Int, Int, Int, Int) 
   // LVM_GETITEMRECT with LVIR_BOUNDS
   val rectangle = guiRoom(16L)
   guiSend(view, 4110, long(line), rectangle)
-  // Beside the check box
-  val room = if(column == 0 && guiCheckable[id]) guiDots(guiTickRoom + 6) else 0
+  // Beside the arrow and the check box
+  val room = guiDots(guiIndent(id, line, column) + (if(column == 0 && guiCheckable[id]) guiTickRoom + 6 else 0))
   val left = guiInt32(rectangle) + guiTitlePlace(id, column)._1 + room
   val top = guiInt32(rectangle + 4L)
   val height = guiInt32(rectangle + 12L) - top
@@ -3243,6 +3277,20 @@ private def backendTrayEnd(id: Int): Unit = if(guiInts[id][pNotice] == 1) {
 }
 
 private def backendTrayShown(id: Int): Boolean = guiInts[id][pNotice] == 1
+
+// WM_SETICON for the title and for the bar of the system
+private def backendWindowIcon(id: Int): Unit = {
+  guiUseScreen(id)
+  val sign = guiTexts[id][tIcon]
+  foreach(which in [0 1]) {
+    val icon = if(sign == "") 0L else guiSignIcon(sign, guiDots(16 + 16 * which), guiToneOf(toneAccent))
+    val old = sendMessage(guiHandle(id), 128, long(which), icon)
+    if(old != 0L) {
+      destroyIcon(old)
+      ()
+    }
+  }
+}
 
 private def guiSignIcon(sign: String, size: Int, rgb: Int): Long = {
   val before = guiStackTop
@@ -5672,6 +5720,9 @@ private def guiWindowSays(id: Int, window: Long, message: Int, first: Long, seco
     numbers[pDpi] = guiLow(first)
     guiDpi = numbers[pDpi]
     guiRestyleAll(id)
+    if(guiMakesWindowIcon) {
+      backendWindowIcon(id)
+    }
     setWindowPos(window, 0L, guiInt32(second), guiInt32(second + 4L), guiInt32(second + 8L) - guiInt32(second), guiInt32(second + 12L) - guiInt32(second + 4L), 4 + 16)
     guiStain(id)
     0L
@@ -6195,7 +6246,7 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     guiTreeWakes = false
     guiKeysMoved(id, window, message == 7)
     answer
-  } else if(guiMakesOutline && (message == 513 || message == 515) && guiArrowAt(id, guiLow(second), guiHigh(second)) >= 0) {
+  } else if(guiMakesArrows() && (message == 513 || message == 515) && guiArrowAt(id, guiLow(second), guiHigh(second)) >= 0) {
     val line = guiArrowAt(id, guiLow(second), guiHigh(second))
     guiKeysSeen = false
     guiCloseEditor(id, true)
