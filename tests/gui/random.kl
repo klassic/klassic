@@ -37,6 +37,21 @@ def busyDocuments(into: Widget): Widget = {
   made
 }
 
+def busySchedule(into: Widget): Widget = {
+  val made = schedule(into, "2026-12-26", 1 + any(7), (number) => hear())
+  onMoveAppointment(made, (number) => hear())
+  onNewAppointment(made, (date, from, to) => { addAppointment(made, word(), date, from, to); () })
+  foreach(n in several(9)) addAppointment(made, word(), "2026-12-26", "0#{any(9)}:30", "1#{any(9)}:15", looks[any(4)])
+  made
+}
+
+def busyBoard(into: Widget): Widget = {
+  val made = board(into, ["one", word(), "three"], (card) => hear())
+  onMoveCard(made, (card) => hear())
+  foreach(n in several(9)) addCard(made, any(3), word(), word(), if(coin()) "" else looks[any(4)])
+  made
+}
+
 val holders: List<(Widget) => Widget> = [
   (into) => row(into)
   (into) => column(into)
@@ -83,6 +98,18 @@ val widgets: List<(Widget) => Widget> = [
   (into) => image(into, "tests/gui/checks.png", 40, 40)
   (into) => canvas(into, 60, 40)
   (into) => link(into, word(), () => hear())
+  (into) => spinner(into)
+  (into) => gauge(into, any(140))
+  (into) => rating(into, any(7), (count) => hear())
+  (into) => badge(into, word(), looks[any(4)])
+  (into) => avatar(into, word(), 10 + any(80))
+  (into) => breadcrumbs(into, ["C:", word()], (place) => hear())
+  (into) => steps(into, ["one", word()], 1, (place) => hear())
+  (into) => statistic(into, word(), word())
+  (into) => sparkline(into, numbers())
+  (into) => tagField(into, labels(), (words) => hear())
+  (into) => busySchedule(into)
+  (into) => busyBoard(into)
 ]
 val changes: List<(Widget) => Unit> = [
   (w) => setText(w, word())
@@ -146,6 +173,16 @@ val changes: List<(Widget) => Unit> = [
   (w) => setRowIcon(w, any(8), "star")
   (w) => setSeries(w, labels(), [("x", numbers())])
   (w) => pressAt(w, any(300), any(200))
+  (w) => dragAt(w, any(300), any(200), any(400), any(300))
+  (w) => setValues(w, numbers())
+  (w) => setChange(w, word(), looks[any(4)])
+  (w) => setTags(w, labels())
+  (w) => { addAppointment(w, word(), "2026-12-27", "10:00", "10:15"); () }
+  (w) => setAppointment(w, any(5), word(), "2026-12-28", "10:00", "24:00")
+  (w) => removeAppointment(w, any(5))
+  (w) => { addCard(w, any(4), word(), word()); () }
+  (w) => moveCard(w, any(6), any(4), any(5) - 1)
+  (w) => removeCard(w, any(6))
   (w) => fillOval(w, any(50), any(50), any(50), any(50), "accent")
   (w) => insertText(w, word())
   (w) => appendText(w, word())

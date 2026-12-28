@@ -52,6 +52,9 @@ private def guiCanvasOf(canvas: Widget): Int = {
   if(guiIsChart(id)) {
     __fail("gui: a chart draws itself and has the mouse for itself")
   }
+  if(guiIsFigure(id)) {
+    __fail("gui: this widget draws itself, see `canvas`")
+  }
   id
 }
 
@@ -78,6 +81,8 @@ private def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
   if(guiAlive(id)) {
     if(guiIsChart(id)) {
       guiDrawChart(id)
+    } else if(guiIsFigure(id)) {
+      guiDrawFigure(id)
     }
     backendRedraw(id)
   }
@@ -544,12 +549,27 @@ def onKey(canvas: Widget, handler: (KeyEvent) => Unit): Unit = {
 // Call `handler` with the place of each press of the mouse on a canvas.
 def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = onMouse(canvas, (event) => if(event.action == "press") handler(event.x, event.y))
 
-// What the user would do: press the mouse on a canvas or a chart.
+// The canvas that the user presses on: also a chart, or the days of a calendar.
+private def guiPressed(widget: Widget): Int = guiCheckKind(Widget { id = guiPart(guiCheck(widget)) }, guiCanvasKind, "a canvas")
+
+// What the user would do: press the mouse on a canvas, or on a widget that draws itself.
 def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
-  val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
+  val id = guiPressed(canvas)
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
     guiMouse(id, "release", x, y, "left", 1, 0, 0)
+  }
+}
+
+// What the user would do: press the mouse at one place of a canvas, a schedule or a
+// board and let it go at another.
+def dragAt(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int): Unit = {
+  val id = guiPressed(canvas)
+  if(guiHasMouse(id)) {
+    guiMouse(id, "press", x, y, "left", 1, 0, 0)
+    guiMouse(id, "drag", (x + toX) / 2, (y + toY) / 2, "left", 1, 0, 0)
+    guiMouse(id, "drag", toX, toY, "left", 1, 0, 0)
+    guiMouse(id, "release", toX, toY, "left", 1, 0, 0)
   }
 }
 

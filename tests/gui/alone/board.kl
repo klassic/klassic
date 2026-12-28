@@ -1,0 +1,13 @@
+// Only a board.
+import std.gui
+
+val win = window("Board", 500, 400)
+val work = board(win, ["To do", "Done"], (card) => println("chosen #{card}"))
+addCard(work, 0, "Write", "with a detail")
+show(win)
+step(false)
+pressAt(work, 60, 60)
+step(false)
+pressKey(work, "Shift+Right")
+step(false)
+println("#{cards(work, 0)} #{cards(work, 1)}")

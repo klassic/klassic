@@ -1,0 +1,44 @@
+-- values
+100 2
+30 5
+3 of 10
+-- the mouse
+rated 2
+rated 0
+0
+went to 0
+0
+2
+back at 0
+0
+-- the keyboard
+rated 1
+rated 5
+rated 4
+rated 2
+rated 5
+rated 0
+went to 1
+back at 1
+back at 0
+1 0
+-- tags
+[gui, code]
+[a, b]
+true
+[]
+-- what is wrong
+a value of a badge: gui: this widget has no value
+choosing in a badge: gui: nothing can be chosen in this widget
+a step: gui: there is no item 3
+no steps: gui: there is no item 0
+a look: gui: a look is "info", "success", "warning" or "danger", not "loud"
+drawing: gui: this widget draws itself, see `canvas`
+the mouse: gui: this widget draws itself, see `canvas`
+numbers: gui: this widget is not a sparkline or a statistic
+a change: gui: this widget is not a statistic
+no tags: gui: this widget is not a tag field
+a small spinner: gui: the size of a spinner is at least 12
+no stars: gui: a rating has at least one star
+no crumbs: ok
+0

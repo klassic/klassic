@@ -32,6 +32,7 @@ programs:
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
 | `gui_budget.kl` | a year on one sheet: groups, totals, and names that stay in view while the months are scrolled |
+| `gui_dashboard.kl` | a project at a glance: numbers, a week with appointments and a board with cards |
 | `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened, a search in both |
 | `gui_notes.kl` | a list and an editor that saves by itself |
 | `gui_editor.kl` | a word processor: texts in tabs, colors and sizes, buttons that follow the cursor |
@@ -177,13 +178,25 @@ is then shown beside the mouse.
 | `icon(parent, name, size)`, `image(parent, path, width, height)` | a picture |
 | `columnChart(parent, labels, series, stacked)`, `barChart`, `lineChart`, `pieChart` | [charts](#charts) |
 | `canvas(parent, width, height)` | a surface to draw on |
+| `spinner(parent, size)` | a ring that turns while something goes on |
+| `gauge(parent, value, size)` | a ring that is filled up to a value, 0 to 100 |
+| `rating(parent, value, onChange, stars)` | stars to give |
+| `badge(parent, text, look)` | a word on a colored ground: `"info"`, `"success"`, `"warning"` or `"danger"`; without a text a dot |
+| `avatar(parent, name, size)` | a circle with the first letters of a name |
+| `breadcrumbs(parent, items, onSelect)` | the way to where the user is, each part of which can be pressed |
+| `steps(parent, items, chosen, onSelect)` | the steps of something, and how far it is; the user can go back |
+| `statistic(parent, title, text)` | a number that matters, with `setChange` and `setValues` |
+| `sparkline(parent, values)` | a small line without axes |
+| `tagField(parent, tags, onChange)` | words that the user adds and takes away |
+| `schedule(parent, date, days, onSelect)` | [days with appointments](#schedules-and-boards) |
+| `board(parent, columns, onSelect)` | [columns with cards](#schedules-and-boards) |
 
 Reading and changing them:
 
 | Functions | For |
 | --- | --- |
 | `text`, `setText` | whatever has a text; `setTitle` for a window |
-| `value`, `setValue` | sliders, number boxes, progress bars |
+| `value`, `setValue` | sliders, number boxes, progress bars, gauges, ratings |
 | `isChecked`, `setChecked` | check boxes, switches, menu items with a mark, buttons that stay pressed, expanders that are open |
 | `selected`, `select`, `setItems` | lists, drop-downs, radio groups, segments, tabs, navigations, tables, trees: a place counted from 0, or -1 |
 | `date`, `setDate`, `time`, `setTime` | calendars, date pickers and time pickers |
@@ -194,7 +207,10 @@ Reading and changing them:
 | `setReadOnly`, `setLimit`, `setAllowed`, `onEnter` | fields |
 | `selection`, `setSelection`, `selectAll`, `insertText`, `undo`, `redo` | fields: what is marked, and changes |
 | `appendText` | text areas: words at the end, as for a log |
-| `setBusy` | a progress bar for work of unknown length |
+| `setBusy` | a progress bar for work of unknown length; `setBusy(spinner, false)` stops a spinner |
+| `setChange(statistic, "+3%", look)` | how a number has changed: up is green and down is red, unless a look is given |
+| `setValues` | the line of a statistic or a sparkline |
+| `tags`, `setTags` | a field for tags |
 | `onFocus`, `setTooltip`, `setAccessibleName` | every widget; the handler of `onFocus` learns whether the focus came or went |
 
 `selection(field)` is the places of the first marked character and of the one
@@ -421,6 +437,43 @@ The handler decides what happens. It gets the row and the place where it was
 dropped: the row it comes before, the number of all rows if it was dropped behind
 the last one, and on a tree the node it was dropped on, or `-1` beside all of
 them. `moveRow` keeps what is chosen, and icons, check marks and looks go along.
+
+## Schedules and boards
+
+`schedule(parent, date, days, onSelect)` shows a week, or as many days as it is told,
+with the hours from top to bottom. Appointments at the same time stand side by side:
+
+```klassic,norun
+val plan = schedule(page)
+val meeting = addAppointment(plan, "Design review", "2026-12-28", "10:00", "11:30", "success")
+onMoveAppointment(plan, (number) => save(appointment(plan, number)))
+onNewAppointment(plan, (date, from, to) => { addAppointment(plan, "New", date, from, to); () })
+```
+
+The user drags an appointment to another time or day, and its lower edge to make it
+longer or shorter; `onMoveAppointment` hears of both. Dragging over free hours, or a
+double click there, calls the handler of `onNewAppointment`, which adds what the
+program wants. With the keyboard the arrow keys go through the appointments, with
+Shift they move the chosen one, and Page Up and Page Down turn to other days.
+
+`addAppointment` answers a number, which stays the same whatever is added or removed.
+`appointment(plan, number)` answers an `Appointment` with `title`, `date`, `from`, `to`
+and `color`; `setAppointment` and `removeAppointment` change them, and `appointments`
+lists the numbers in the order of the times. `date` and `setDate` are the first day that
+is shown. A color is a tone such as `"warning"` or is written `"#8E44AD"`.
+
+`board(parent, columns, onSelect)` has cards that the user drags from column to column,
+or moves with Shift and the arrow keys:
+
+```klassic,norun
+val work = board(page, ["To do", "Doing", "Done"])
+val card = addCard(work, 0, "Write the release notes", "Ada, until Friday", "warning")
+onMoveCard(work, (card) => println("#{cardTitle(work, card)} is in column #{cardColumn(work, card)}"))
+```
+
+`cards(work, column)` lists the cards of a column from the top. `setCard`, `moveCard` and
+`removeCard` change them. For both widgets, `selected`, `select` and `onActivate`, which
+hears a double click or Enter, work with these numbers.
 
 ## Menus and keys
 
@@ -671,7 +724,7 @@ where windows have none, it changes the one in the Dock.
 
 A program can do what its user would: `click(widget)`, `choose(list, place)`,
 `toggleRow(list, row)`, `toggleCell(table, row, column)`, `pressKey(window, "Ctrl+S")`, `pressAt(canvas, x, y)`,
-`dragRow(source, row, target, place)`. The handlers run at the next
+`dragAt(canvas, x, y, toX, toY)`, `dragRow(source, row, target, place)`. The handlers run at the next
 `step(false)`, which handles what has happened and returns.
 `scriptDialogs(Some(answer))` answers every dialog from then on without showing
 it, and `scriptDialogs(None)` cancels them. `printPages` writes the file that is

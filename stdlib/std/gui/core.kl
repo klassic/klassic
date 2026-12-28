@@ -7,7 +7,7 @@
 // closed window is an error.
 //
 // The files core, layout, looks, windows, fields, widgets, data, rows, columns,
-// moving, drawing, dialogs, calendar, parts, printing and the one for the target system, in this order, are one
+// views, moving, drawing, charts, figures, dialogs, calendar, schedule, board, documents, colors, tray, parts, printing and the one for the target system, in this order, are one
 // module. What a system has to provide is named `backend...`; everything else is
 // the same on all of them.
 
@@ -302,6 +302,10 @@ private mutable guiMakesNodeSifts = false
 private mutable guiMakesGroups = false
 private mutable guiMakesTotals = false
 private mutable guiMakesFrozen = false
+private mutable guiMakesFigures = false
+private mutable guiMakesTags = false
+private mutable guiMakesSchedule = false
+private mutable guiMakesBoard = false
 // The room that columns which stay at the left have to leave to the others
 private val guiLeastBeside = 80
 // How high the line with the totals of a table is

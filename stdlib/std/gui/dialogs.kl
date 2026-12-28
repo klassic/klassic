@@ -178,11 +178,7 @@ def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window,
 // well when the user closes it, after `seconds` unless that is 0, or with `remove`.
 def messageBar(window: Widget, text: String, look: String = "info", action: String = "", onAction: () => Unit = guiNothing, seconds: Int = 0): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
-  val tone = if(look == "info") toneLink
-    else if(look == "success") toneSuccess
-    else if(look == "warning") toneWarning
-    else if(look == "danger") toneDanger
-    else __fail("gui: a message is \"info\", \"success\", \"warning\" or \"danger\", not \"#{look}\"")
+  val tone = guiLookTone(look)
   val id = guiAdd(guiAToolbar(), owner)
   guiInts[id][pFill] = guiTone + toneSoft + tone
   guiInts[id][pGap] = 8

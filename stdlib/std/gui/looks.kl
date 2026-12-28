@@ -106,6 +106,13 @@ private def guiRgb(color: String): Int = {
   }
 }
 
+// The tone of a message or a badge.
+private def guiLookTone(look: String): Int = if(look == "info") toneLink
+  else if(look == "success") toneSuccess
+  else if(look == "warning") toneWarning
+  else if(look == "danger") toneDanger
+  else __fail("gui: a look is \"info\", \"success\", \"warning\" or \"danger\", not \"#{look}\"")
+
 // What shows behind widget `id`: the color of what holds it.
 private def guiBehind(id: Int): Int = {
   val parent = guiInts[id][pParent]

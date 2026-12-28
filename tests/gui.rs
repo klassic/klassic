@@ -24,7 +24,14 @@ fn gui_programs_build_for_every_target() {
         ] {
             threads.spawn(move || {
                 for example in [
-                    "counter", "notes", "gallery", "editor", "sketch", "expenses", "files",
+                    "counter",
+                    "notes",
+                    "gallery",
+                    "editor",
+                    "sketch",
+                    "expenses",
+                    "files",
+                    "dashboard",
                 ] {
                     build(&format!("examples/gui_{example}.kl"), target);
                 }
@@ -93,6 +100,9 @@ fn widgets_answer_the_same_on_every_system() {
         "treetable",
         "documents",
         "calendar",
+        "figures",
+        "schedule",
+        "board",
         "random",
         "random_windows",
     ];

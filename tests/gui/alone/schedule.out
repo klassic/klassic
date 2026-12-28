@@ -1,0 +1,2 @@
+chosen 0
+Appointment { title = Meeting; date = 2026-12-30; from = 09:15; to = 10:15; color = accent }

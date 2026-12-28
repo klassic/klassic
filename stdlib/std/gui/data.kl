@@ -410,14 +410,14 @@ private def guiFillItems(id: Int, items: List<String>): Unit = {
 private def guiChooser(widget: Widget): Int = {
   val id = guiPart(guiCheck(widget))
   val kind = guiKind(id)
-  if(!guiIsDocs(id) && !guiIsList(kind) && !guiIsDrop(kind) && !guiIsTable(kind) && !guiIsTabs(kind) && !guiIsRadioGroup(kind) && !guiIsTree(kind) && !guiHasList(id)) {
+  if(!guiIsDocs(id) && !guiIsList(kind) && !guiIsDrop(kind) && !guiIsTable(kind) && !guiIsTabs(kind) && !guiIsRadioGroup(kind) && !guiIsTree(kind) && !guiHasList(id) && !guiHasFigureParts(id) && !guiHasFigureItems(id)) {
     __fail("gui: nothing can be chosen in this widget")
   }
   id
 }
 
 // Replace the lines of a list box. None of them is chosen afterwards.
-def setItems(list: Widget, items: List<String>): Unit = {
+def setItems(list: Widget, items: List<String>): Unit = if(guiHasFigureParts(guiCheck(list))) guiFillParts(list.id, items) else {
   val id = guiChooser(list)
   if(!guiIsList(guiKind(id)) && !guiIsDrop(guiKind(id)) && !guiHasList(id)) {
     __fail("gui: this widget is not a list box or a drop-down")
@@ -447,7 +447,7 @@ def selected(list: Widget): Int = {
 // Choose a line; -1 chooses none.
 def select(list: Widget, place: Int): Unit = guiTake(guiChooser(list), place)
 
-private def guiTake(id: Int, place: Int): Unit = {
+private def guiTake(id: Int, place: Int): Unit = if(guiHasFigureParts(id)) guiTakePart(id, place) else if(guiScheduleAt(id) >= 0) guiTakeItem(id, place) else if(guiBoardAt(id) >= 0) guiTakeCard(id, place) else {
   guiTidy()
   val kind = guiKind(id)
   if(guiIsRadioGroup(kind)) {
