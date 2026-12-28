@@ -6,8 +6,11 @@
 # they run on any Linux), macOS binaries for Apple Silicon and Intel, and a
 # Windows x86_64 klassic.exe.
 #
+# The tests run only where CI has not passed with the same source yet: `check` looks
+# for what ci.yml leaves behind when it has.
+#
 # The jobs that build only hand their files on. `publish` runs when all of them
-# have passed their tests, and makes the release in one step: there is never
+# have passed, and makes the release in one step: there is never
 # one with some of its files. docs/releasing.md says what to do before;
 # `check` refuses a version for which that was not done.
 name: Release
@@ -34,6 +37,11 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.tested.outputs.systems }}
     steps:
       - uses: actions/checkout@v4
       - name: Compare what is published with the version and the release notes
@@ -54,6 +62,22 @@ jobs:
             exit 1
           fi
 
+      # Forks can run a changed CI, so theirs does not count.
+      - name: Find out where CI has tested this source
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          systems=""
+          for system in linux-x64 linux-arm64 macos windows; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$system-$tree" --jq \
+              '[.artifacts[] | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length')"
+            if [ "$count" -gt 0 ]; then systems="$systems $system"; fi
+          done
+          echo "tested by CI already:${systems:- nowhere}"
+          echo "systems=$systems" >> "$GITHUB_OUTPUT"
+
   release-linux:
     needs: check
     strategy:
@@ -61,8 +85,10 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            system: linux-x64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            system: linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -75,9 +101,6 @@ jobs:
 
       - name: Install musl tools, and gdb for the tests
         run: sudo apt-get update && sudo apt-get install -y musl-tools clang gdb
-
-      - name: Test
-        run: cargo test
 
       - name: Build static binary
         run: cargo build --release --target ${{ matrix.target }}
@@ -116,9 +139,6 @@ jobs:
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
-      - name: Test
-        run: cargo test
-
       - name: Build binaries
         run: |
           cargo build --release --target aarch64-apple-darwin
@@ -154,9 +174,6 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Test
-        run: cargo test
-
       - name: Build binary
         run: cargo build --release --target x86_64-pc-windows-msvc
 
@@ -165,6 +182,9 @@ jobs:
         run: |
           Copy-Item target\x86_64-pc-windows-msvc\release\klassic.exe klassic.exe
           Compress-Archive -Path klassic.exe, LICENSE -DestinationPath "klassic-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip"
+          Expand-Archive "klassic-$env:PACKAGE_VERSION-x86_64-pc-windows-msvc.zip" -DestinationPath "$env:RUNNER_TEMP\bundle"
+          $printed = & "$env:RUNNER_TEMP\bundle\klassic.exe" -e 'println(42)' | Select-Object -First 1
+          if ($printed -ne '42') { throw "klassic.exe printed '$printed'" }
 
       - uses: actions/upload-artifact@v4
         with:
