@@ -23,8 +23,8 @@ pub(crate) fn reject_duplicates(expr: &Expr, first: usize) -> Result<(), Diagnos
             _ => None,
         }
     }
-    fn visit(expr: &mut Expr, first: usize, errors: &mut Vec<Diagnostic>) {
-        if let Expr::Block { expressions, .. } = &*expr {
+    fn visit(expr: &Expr, first: usize, errors: &mut Vec<Diagnostic>) {
+        if let Expr::Block { expressions, .. } = expr {
             let mut seen = HashMap::default();
             for (kind, name, span) in expressions.iter().filter_map(declared) {
                 if span.start >= first && seen.insert((kind, name), span).is_some() {
@@ -35,10 +35,10 @@ pub(crate) fn reject_duplicates(expr: &Expr, first: usize) -> Result<(), Diagnos
                 }
             }
         }
-        expr.for_each_child_mut(&mut |child| visit(child, first, errors));
+        expr.for_each_child(&mut |child| visit(child, first, errors));
     }
     let mut errors = Vec::new();
-    visit(&mut expr.clone(), first, &mut errors);
+    visit(expr, first, &mut errors);
     errors.sort_by_key(|error| error.span.map(|span| span.start));
     let mut errors = errors.into_iter();
     match errors.next() {

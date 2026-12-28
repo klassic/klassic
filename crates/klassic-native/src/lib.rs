@@ -636,6 +636,7 @@ mod function_values;
 mod gc_layout;
 mod gc_options;
 mod gc_shape;
+mod indexed;
 mod inspect;
 mod json_forms;
 mod late_bindings;
@@ -1183,12 +1184,15 @@ fn resolve_names(
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
     let mut modules = parse_modules(user_modules, view);
-    warnings.extend(deprecation::deprecation_warnings(
-        &expr,
-        prelude_offset,
-        &modules,
-    ));
-    warnings.extend(lints::warnings(&expr, source, view, &modules));
+    // With modules to take, the program has been looked at before.
+    if taken.is_empty() {
+        warnings.extend(deprecation::deprecation_warnings(
+            &expr,
+            prelude_offset,
+            &modules,
+        ));
+        warnings.extend(lints::warnings(&expr, source, view, &modules));
+    }
     everyday::import_taken(&mut expr, &mut modules, taken, prelude_offset);
     // A look at a program is of use also when a file is missing.
     let refuses = clashes == Clashes::Refused;
@@ -1241,6 +1245,8 @@ fn compile_internal(
     mut measure: Option<Measure>,
 ) -> Compilation {
     let mut taken = Vec::new();
+    // They are about what is written, so that the first look finds them all.
+    let mut first_found = None;
     loop {
         let (source, view) = bundle(program, &taken);
         let mut found = Vec::new();
@@ -1251,11 +1257,12 @@ fn compile_internal(
         });
         if let Err(error) = &mut result {
             if everyday::take_missing(error, program, &mut taken) {
+                first_found.get_or_insert(found);
                 continue;
             }
             everyday::explain(error, program, &taken);
         }
-        warnings.extend(found);
+        warnings.extend(first_found.unwrap_or(found));
         return result;
     }
 }

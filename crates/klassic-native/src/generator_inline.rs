@@ -61,7 +61,7 @@ struct Inliner {
 struct Callee {
     params: Vec<String>,
     declared: Declared,
-    body: Expr,
+    body: Rc<Expr>,
 }
 
 fn size(expr: &Expr) -> usize {
@@ -135,7 +135,7 @@ impl<M: Machine> Emitter<M> {
         name: &str,
         arguments: usize,
         span: Span,
-    ) -> Option<(Vec<String>, Expr)> {
+    ) -> Option<(Vec<String>, Rc<Expr>)> {
         if self.written_out.iter().any(|known| known == name)
             || self.lookup(name).is_some()
             || self.lookup_lambda(name).is_some()
@@ -191,7 +191,7 @@ impl<M: Machine> Emitter<M> {
         let Callee {
             params,
             declared,
-            mut body,
+            body,
         } = callee;
         let Some(result) = declared.result else {
             return Ok(None);
@@ -258,6 +258,7 @@ impl<M: Machine> Emitter<M> {
             block.push(crate::en_vardecl(&unique, argument.clone(), span));
             names.insert(param.clone(), unique);
         }
+        let mut body = Rc::unwrap_or_clone(body);
         make_names_unique(&mut body, &names, &mut inliner.taken);
         self.room_to_write_out -= size;
         self.inlined.push(declared);
@@ -288,8 +289,8 @@ impl<M: Machine> Emitter<M> {
             found: false,
         };
         let known = |name: &String| {
-            self.functions.iter().any(|(known, _)| known == name)
-                || self.generic_functions.iter().any(|f| f.name == *name)
+            self.functions.has(name)
+                || self.generic_functions.has(name)
                 || self.lookup_lambda(name).is_some()
         };
         if !inliner.free.iter().any(known) {
@@ -333,7 +334,7 @@ impl<M: Machine> Emitter<M> {
         let Callee {
             mut params,
             mut declared,
-            mut body,
+            body,
         } = self.callee(name, arguments.len(), *span)?;
         // A lambda among the arguments stands in the body where it is called.
         let mut arguments = arguments.clone();
@@ -367,6 +368,7 @@ impl<M: Machine> Emitter<M> {
             }
         }
         inliner.room -= size;
+        let mut body = Rc::unwrap_or_clone(body);
 
         // An argument that is a variable or a literal can stand in the body
         // itself, unless another one changes the variable first.
@@ -489,8 +491,8 @@ impl<M: Machine> Emitter<M> {
         if is_closure_function(name) {
             return None;
         }
-        let mut concrete = self.functions.iter().filter(|(known, _)| known == name);
-        let mut generic = self.generic_functions.iter().filter(|f| f.name == name);
+        let mut concrete = self.functions.with(name);
+        let mut generic = self.generic_functions.with(name);
         match (concrete.next(), generic.next()) {
             (Some((_, info)), None) => {
                 let is_plain = concrete.next().is_none()

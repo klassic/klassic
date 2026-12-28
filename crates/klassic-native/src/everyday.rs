@@ -62,13 +62,13 @@ pub(crate) fn take_missing(
             None if file.name() == program.name => program.user,
             None => continue,
         };
-        if imports(text, module) {
-            continue;
-        }
         let importer = importer.map(|own| own.path.clone());
         let known = taken
             .iter_mut()
             .find(|known| known.importer == importer && known.module == module);
+        if known.is_none() && imports(text, module) {
+            continue;
+        }
         match known {
             Some(known) => {
                 if let Some(name) = name

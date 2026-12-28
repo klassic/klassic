@@ -1504,10 +1504,7 @@ impl<M: Machine> Emitter<M> {
         self.lookup(name).is_none()
             && self.lookup_lambda(name).is_none()
             && self.lookup_alias(name).is_none()
-            && !self.functions.iter().any(|(known, _)| known == name)
-            && !self
-                .generic_functions
-                .iter()
-                .any(|known| known.name == name)
+            && !self.functions.has(name)
+            && !self.generic_functions.has(name)
     }
 }

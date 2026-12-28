@@ -143,6 +143,43 @@ struct Binding {
     open: Vec<GenericVar>,
 }
 
+/// The names declared in one place.
+#[derive(Default)]
+struct Scope {
+    bindings: HashMap<String, Binding>,
+    /// Those whose type was open when they were declared. There are few of
+    /// them, and every function that is checked asks for them.
+    open: HashSet<String>,
+}
+
+impl Scope {
+    fn insert(&mut self, name: String, binding: Binding) {
+        if !binding.open.is_empty() {
+            self.open.insert(name.clone());
+        } else if !self.open.is_empty() {
+            self.open.remove(&name);
+        }
+        self.bindings.insert(name, binding);
+    }
+
+    fn remove(&mut self, name: &str) -> Option<Binding> {
+        self.open.remove(name);
+        self.bindings.remove(name)
+    }
+
+    fn open_vars(&self) -> impl Iterator<Item = &GenericVar> {
+        let open = self.open.iter().filter_map(|name| self.bindings.get(name));
+        open.flat_map(|binding| &binding.open)
+    }
+}
+
+impl std::ops::Deref for Scope {
+    type Target = HashMap<String, Binding>;
+    fn deref(&self) -> &Self::Target {
+        &self.bindings
+    }
+}
+
 fn open_vars(ty: &Type, constraints: &[Constraint], generalized: &[GenericVar]) -> Vec<GenericVar> {
     let mut vars = free_vars(ty);
     vars.extend(free_vars_in_constraints(constraints));
@@ -249,7 +286,7 @@ struct ProofSignature {
 
 #[derive(Default)]
 struct TypeChecker {
-    scopes: Vec<HashMap<String, Binding>>,
+    scopes: Vec<Scope>,
     /// The variables that the program itself declares, wherever that is.
     own_variables: HashSet<String>,
     proof_scopes: Vec<HashMap<String, ProofSignature>>,
@@ -592,7 +629,7 @@ pub fn builtin_names() -> HashSet<String> {
     checker
         .scopes
         .into_iter()
-        .flatten()
+        .flat_map(|scope| scope.bindings)
         .filter(|(_, binding)| binding.builtin)
         .map(|(name, _)| name)
         .collect()
@@ -916,7 +953,7 @@ pub fn clear_user_typeclass_infos() {
 
 impl TypeChecker {
     fn push_scope(&mut self) {
-        self.scopes.push(HashMap::default());
+        self.scopes.push(Scope::default());
         self.proof_scopes.push(HashMap::default());
     }
 
@@ -1475,9 +1512,7 @@ impl TypeChecker {
     fn free_vars_in_env(&self) -> HashSet<GenericVar> {
         let mut named = HashSet::default();
         for scope in &self.scopes {
-            for binding in scope.values() {
-                named.extend(binding.open.iter().cloned());
-            }
+            named.extend(scope.open_vars().cloned());
         }
         // `'a` in a function is one type, whether a parameter has it or not.
         for ty in self.signature_variables.values() {
@@ -4258,8 +4293,11 @@ impl TypeChecker {
     fn assign_declared_binding(&mut self, name: &str, ty: Type) {
         let resolved = self.resolve(&ty);
         for scope in self.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.get_mut(name) {
+            if let Some(binding) = scope.bindings.get_mut(name) {
                 binding.open = open_vars(&resolved, &[], &[]);
+                if !binding.open.is_empty() {
+                    scope.open.insert(name.to_owned());
+                }
                 binding.ty = resolved;
                 binding.generalized_vars.clear();
                 binding.constraints.clear();
@@ -5416,7 +5454,7 @@ impl TypeChecker {
         self.declare(method.name.clone(), false, ty, generalized, constraints);
         self.class_methods.insert(self.next_binding);
         if overloaded && let Some(own) = self.scopes.pop() {
-            self.overloaded_methods.extend(own);
+            self.overloaded_methods.extend(own.bindings);
         }
     }
 
@@ -7937,10 +7975,11 @@ fn parse_type_annotation_with_named_vars(
 
 /// The `T` of an annotation `T?`. The `?` of `(A) => B?` belongs to `B`.
 pub fn nullable_annotation(text: &str) -> Option<&str> {
+    // First what is quick to tell: most types cannot be null.
+    let inner = text.strip_suffix('?')?.trim();
     if split_function_type(text).is_some() {
         return None;
     }
-    let inner = text.strip_suffix('?')?.trim();
     let grouped = inner
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'));
