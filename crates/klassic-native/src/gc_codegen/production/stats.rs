@@ -276,6 +276,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("assist_total_ns", pace::ASSIST_TOTAL),
         ("assist_max_ns", pace::ASSIST_MAX),
         ("assist_overruns", pace::OVERRUNS),
+        ("assist_overrun_total_ns", pace::OVERRUN_TOTAL),
         ("retired_phases", pace::RETIRES),
         ("retire_latency_total_ns", pace::RETIRE_TOTAL),
         ("retire_latency_ns", pace::RETIRE_MAX),
