@@ -760,8 +760,8 @@ fn method_call_on_stdlib_function_says_what_it_is() {
             "`std.list` defines a function `rangeInclusive`, not a method",
         ),
         (
-            "[1 2 3].take(2)",
-            "no method or field `take` on List<Int> -- `import std.list` brings one",
+            "\"ab\".toBytes()",
+            "no method or field `toBytes` on String -- `import std.bytes` brings one",
         ),
         (
             "1.take(2)",

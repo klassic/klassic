@@ -556,7 +556,18 @@ impl TypeChecker {
                     | Type::Record(..)
                     | Type::StructuralRecord(_)
             );
-        certain.then(|| format!("this is never null, its type is {}", display_type(&ty)))
+        let instead = match &ty {
+            Type::Enum(name, _) if name == "Option" => {
+                "; test it with `x.isSome()`, `x.getOrElse(other)` or `x match { case Some(v) => ...; case None => ... }`"
+            }
+            _ => "",
+        };
+        certain.then(|| {
+            format!(
+                "this is never null, its type is {}{instead}",
+                display_type(&ty)
+            )
+        })
     }
 
     /// Declare what `pattern` binds in a match on `scrutinee`, whose type is

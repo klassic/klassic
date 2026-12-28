@@ -673,9 +673,23 @@ enum Measure<'a> {
     Coverage(&'a mut Vec<Probe>),
     Profile(&'a mut Vec<ProfiledPlace>),
 }
-pub use inspect::{Problem, find_problems, notes_for};
+
+impl Measure<'_> {
+    /// The same for another attempt to compile the program.
+    fn again(&mut self) -> Measure<'_> {
+        match self {
+            Measure::Coverage(probes) => Measure::Coverage(probes),
+            Measure::Profile(places) => Measure::Profile(places),
+        }
+    }
+}
+
+pub use everyday::EVERYDAY_MODULES;
+use everyday::TakenModule;
+pub use inspect::{Problem, find_problems, notes_for, notes_in_editor};
 use source_view::UserSourceView;
 mod elf;
+mod everyday;
 mod x64_asm;
 mod x64_machine;
 mod x64_runtime;
@@ -699,9 +713,13 @@ pub fn compile_source_for_target(
     text: &str,
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
-    let source = SourceFile::new(name, text);
-    let user_view = UserSourceView::new(source.clone(), 0);
-    compile_and_warn(source, user_view, &[], config, None).map(|(bytes, _)| bytes)
+    let program = ProgramTexts {
+        name,
+        prelude: "",
+        user: text,
+        modules: &[],
+    };
+    compile_and_warn(program, config, None).map(|(bytes, _)| bytes)
 }
 
 /// How to tell that the collector has moved an object, for debuggers: where
@@ -744,9 +762,14 @@ pub fn compile_source_with_prelude_for_target(
 /// The program, its modules, and what they import from the standard library.
 /// The imports are read from the lines, since nothing is parsed yet: one found
 /// in a comment only adds functions that nothing reaches.
-fn texts_of_program<'a>(user_text: &'a str, user_modules: &'a [UserModuleSource]) -> Vec<&'a str> {
-    let mut texts = vec![user_text];
-    texts.extend(user_modules.iter().map(|module| module.source.as_str()));
+fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec<&'a str> {
+    let mut texts = vec![program.user];
+    texts.extend(program.modules.iter().map(|module| module.source.as_str()));
+    texts.extend(
+        taken
+            .iter()
+            .filter_map(|taken| stdlib_module_source(taken.module)),
+    );
     let mut seen = HashSet::default();
     let mut next = 0;
     while next < texts.len() {
@@ -775,13 +798,27 @@ fn texts_of_program<'a>(user_text: &'a str, user_modules: &'a [UserModuleSource]
     texts
 }
 
+/// What is compiled, as it was written.
+#[derive(Clone, Copy)]
+struct ProgramTexts<'a> {
+    name: &'a str,
+    prelude: &'a str,
+    user: &'a str,
+    modules: &'a [UserModuleSource],
+}
+
 /// The text the compiler works on, and where the user's program is in it.
-fn bundle(
-    name: &str,
-    prelude_text: &str,
-    user_text: &str,
-    user_modules: &[UserModuleSource],
-) -> (SourceFile, UserSourceView) {
+fn bundle(program: ProgramTexts<'_>, taken: &[TakenModule]) -> (SourceFile, UserSourceView) {
+    let ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        ..
+    } = program;
+    if prelude_text.is_empty() {
+        let source = SourceFile::new(name, user_text);
+        return (source.clone(), UserSourceView::new(source, 0));
+    }
     let mut bundled = String::with_capacity(prelude_text.len() + user_text.len() + 1);
     bundled.push_str(prelude_text);
     if !prelude_text.ends_with('\n') {
@@ -789,7 +826,7 @@ fn bundle(
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    let texts = texts_of_program(user_text, user_modules);
+    let texts = texts_of_program(program, taken);
     if texts.iter().any(|text| builtin_helpers::uses_math(text)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
@@ -824,8 +861,13 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
-    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
-    compile_and_warn(source, user_view, user_modules, config, None).map(|(bytes, _)| bytes)
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
+    compile_and_warn(program, config, None).map(|(bytes, _)| bytes)
 }
 
 /// Like `compile_source_with_prelude_and_modules_for_target`, but returns the
@@ -838,8 +880,13 @@ pub fn compile_program(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> (Result<Vec<u8>, NativeCompileError>, Vec<NativeCompileError>) {
-    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
-    let (result, warnings) = compile_with_warnings(source, user_view, user_modules, config, None);
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
+    let (result, warnings) = compile_with_warnings(program, config, None);
     (result.map(|(bytes, _)| bytes), warnings)
 }
 
@@ -853,16 +900,15 @@ pub fn compile_with_coverage(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, Vec<Probe>), NativeCompileError> {
-    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
     let mut probes = Vec::new();
-    compile_and_warn(
-        source,
-        user_view,
-        user_modules,
-        config,
-        Some(Measure::Coverage(&mut probes)),
-    )
-    .map(|(bytes, _)| (bytes, probes))
+    compile_and_warn(program, config, Some(Measure::Coverage(&mut probes)))
+        .map(|(bytes, _)| (bytes, probes))
 }
 
 /// The same for a program that notes where it is: see `PROFILE_VARIABLE`.
@@ -875,11 +921,15 @@ pub fn compile_with_profile(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, Vec<ProfiledPlace>), NativeCompileError> {
-    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
     let mut places = Vec::new();
     let measure = Some(Measure::Profile(&mut places));
-    compile_and_warn(source, user_view, user_modules, config, measure)
-        .map(|(bytes, _)| (bytes, places))
+    compile_and_warn(program, config, measure).map(|(bytes, _)| (bytes, places))
 }
 
 /// Like `compile_source_with_prelude_and_modules_for_target`, but also
@@ -895,8 +945,13 @@ pub fn compile_source_with_prelude_and_modules_typed(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
-    let (source, user_view) = bundle(name, prelude_text, user_text, user_modules);
-    compile_and_warn(source, user_view, user_modules, config, None)
+    let program = ProgramTexts {
+        name,
+        prelude: prelude_text,
+        user: user_text,
+        modules: user_modules,
+    };
+    compile_and_warn(program, config, None)
         .map(|(bytes, ty)| (bytes, ty.unwrap_or_else(|| "Unit".to_owned())))
 }
 
@@ -975,14 +1030,11 @@ fn print_final_value(expr: Expr, user_offset: usize) -> Expr {
 /// `compile_internal`, with the warnings on standard error.
 #[allow(clippy::result_large_err)]
 fn compile_and_warn(
-    source: SourceFile,
-    user_view: UserSourceView,
-    user_modules: &[UserModuleSource],
+    program: ProgramTexts<'_>,
     config: NativeCompilerConfig,
     measure: Option<Measure>,
 ) -> Compilation {
-    let (result, warnings) =
-        compile_with_warnings(source, user_view, user_modules, config, measure);
+    let (result, warnings) = compile_with_warnings(program, config, measure);
     for warning in warnings {
         eprintln!("{warning}");
     }
@@ -995,21 +1047,12 @@ type Compilation = Result<(Vec<u8>, Option<String>), NativeCompileError>;
 /// `compile_internal`, where the warnings are errors if the options say so.
 #[allow(clippy::result_large_err)]
 fn compile_with_warnings(
-    source: SourceFile,
-    user_view: UserSourceView,
-    user_modules: &[UserModuleSource],
+    program: ProgramTexts<'_>,
     config: NativeCompilerConfig,
     measure: Option<Measure>,
 ) -> (Compilation, Vec<NativeCompileError>) {
     let mut warnings = Vec::new();
-    let result = compile_internal(
-        source,
-        user_view,
-        user_modules,
-        config,
-        &mut warnings,
-        measure,
-    );
+    let result = compile_internal(program, config, &mut warnings, measure);
     if config.deny_warnings && result.is_ok() && !warnings.is_empty() {
         let mut denied = warnings.remove(0);
         denied.diagnostic.severity = klassic_span::Severity::Error;
@@ -1105,11 +1148,12 @@ fn resolve_program(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
+    taken: &[TakenModule],
     target: NativeTarget,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let clashes = Clashes::Refused;
-    let expr = resolve_names(source, view, user_modules, target, clashes, warnings)?;
+    let expr = resolve_names(source, view, user_modules, taken, target, clashes, warnings)?;
     arguments::arrange_arguments(expr).and_then(arrange_method_calls)
 }
 
@@ -1126,6 +1170,7 @@ fn resolve_names(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
+    taken: &[TakenModule],
     target: NativeTarget,
     clashes: Clashes,
     warnings: &mut Vec<Diagnostic>,
@@ -1144,6 +1189,7 @@ fn resolve_names(
         &modules,
     ));
     warnings.extend(lints::warnings(&expr, source, view, &modules));
+    everyday::import_taken(&mut expr, &mut modules, taken, prelude_offset);
     // A look at a program is of use also when a file is missing.
     let refuses = clashes == Clashes::Refused;
     let directory = embedded::directory_of(view.source.name());
@@ -1185,18 +1231,33 @@ fn is_library_place(view: &UserSourceView, span: Span) -> bool {
         .is_none_or(|(source, _)| source.name().starts_with("<stdlib"))
 }
 
+/// Compile the program. If it uses names of the everyday modules without an
+/// import, it is compiled again with them: see `everyday.rs`.
 #[allow(clippy::result_large_err)]
 fn compile_internal(
-    source: SourceFile,
-    user_view: UserSourceView,
-    user_modules: &[UserModuleSource],
+    program: ProgramTexts<'_>,
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
-    measure: Option<Measure>,
+    mut measure: Option<Measure>,
 ) -> Compilation {
-    klassic_types::as_new_program(|| {
-        compile_new_program(source, user_view, user_modules, config, warnings, measure)
-    })
+    let mut taken = Vec::new();
+    loop {
+        let (source, view) = bundle(program, &taken);
+        let mut found = Vec::new();
+        let mut result = klassic_types::as_new_program(|| {
+            let measure = measure.as_mut().map(Measure::again);
+            let modules = program.modules;
+            compile_new_program(source, view, modules, &taken, config, &mut found, measure)
+        });
+        if let Err(error) = &mut result {
+            if everyday::take_missing(error, program, &mut taken) {
+                continue;
+            }
+            everyday::explain(error, program, &taken);
+        }
+        warnings.extend(found);
+        return result;
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -1204,6 +1265,7 @@ fn compile_new_program(
     source: SourceFile,
     mut user_view: UserSourceView,
     user_modules: &[UserModuleSource],
+    taken: &[TakenModule],
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     measure: Option<Measure>,
@@ -1257,6 +1319,7 @@ fn compile_new_program(
         &source,
         &mut user_view,
         user_modules,
+        taken,
         config.target,
         &mut found,
     );

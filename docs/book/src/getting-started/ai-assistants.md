@@ -66,6 +66,12 @@ Look functions up with `klassic doc --search "words"` and `klassic doc --brief
 std.list`. After each edit run `klassic check --fix FILE`, then `klassic test`.
 ```
 
+## Without Klassic at hand
+
+An assistant that can read web pages but not run `klassic` finds the language on one page at
+[llms.txt](https://klassic.github.io/klassic/llms.txt), with links to the declarations of
+each module of the library. They describe the newest state of the sources.
+
 ## The commands behind it
 
 They are of use to people and scripts as well.

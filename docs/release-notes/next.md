@@ -12,3 +12,13 @@ Also new:
 - `klassic build --icon` takes ICO files too, and on Linux the windows of the program
   have the icon.
 - `favicon` of a router of `std.web` gives the pages an icon.
+- The names of `std.list`, `std.string`, `std.map`, `std.set`, `std.array`, `std.option`,
+  `std.result`, `std.math` and `std.format` need no import: `range(0, 9).sum()` works in every
+  program. What a program declares or imports itself comes first, so nothing changes for
+  programs that compiled before.
+- `"42".toIntOrNull()`, `toLongOrNull` and `toDoubleOrNull` answer null for text that is no number.
+- Messages say more to those who do not know the library: an unknown name lists what an
+  imported module has, a record of the library names its page of `klassic doc`, and mistakes
+  that only follow from another one are left out.
+- https://klassic.github.io/klassic/llms.txt has the language and the library as plain text, for
+  AI assistants that cannot run `klassic`.

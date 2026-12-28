@@ -9,6 +9,7 @@ page shows the English paragraph and says so. Code blocks are never translated,
 so that the examples are the tested ones in every language.
 
     tools/book.py build [--output DIR]      all languages into docs/book/book
+    tools/book.py assistants KLASSIC        llms.txt and the library as plain text
     tools/book.py check                     errors in the translations
     tools/book.py status                    how much of each language is there
     tools/book.py missing ja [CHAPTER ...]  what is to be translated
@@ -201,6 +202,35 @@ def build(output):
             path.write_text(finish(path.read_text(), code, entry, page, names, notice))
 
 
+def assistants(klassic, output):
+    """Plain text for AI assistants that can read the site but not run `klassic`."""
+
+    def ask(*arguments):
+        return subprocess.run(
+            [klassic, *arguments], check=True, capture_output=True, text=True, encoding="utf-8"
+        ).stdout
+
+    library = output / "library"
+    library.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for line in ask("doc").splitlines():
+        module, about = line.split(": ", 1)
+        (library / f"{module}.txt").write_text(ask("doc", "--brief", module))
+        lines.append(f"- [{module}]({SITE}library/{module}.txt): {about}")
+    (output / "llms.txt").write_text(
+        "# Klassic\n\n"
+        "> A statically typed language that compiles to native executables. This file is all\n"
+        "> that is needed to write it: the language on one page, then the standard library.\n\n"
+        "Before you use a module, read its file in the list at the end: names and types are\n"
+        "there, one declaration on a line. If you can run commands, install `klassic`\n"
+        f"({SITE}getting-started/install.html); it answers all of this itself.\n\n"
+        + ask("guide").partition("\n")[2].strip()
+        + "\n\n## The standard library\n\n"
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
 def finish(text, code, entry, page, names, notice):
     """Puts the choice of language and, where due, a notice into a page."""
     up = "../" * (len(page.parts) - (code == "en"))
@@ -344,6 +374,9 @@ def main():
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build").add_argument("--output", type=pathlib.Path, default=BOOK / "book")
+    plain = commands.add_parser("assistants")
+    plain.add_argument("klassic", help="the compiler to ask")
+    plain.add_argument("--output", type=pathlib.Path, default=BOOK / "book")
     for name in ("check", "status", "prune"):
         commands.add_parser(name)
     listing = commands.add_parser("missing")
@@ -356,6 +389,8 @@ def main():
     match options.command:
         case "build":
             build(options.output.resolve())
+        case "assistants":
+            assistants(options.klassic, options.output.resolve())
         case "check":
             return check()
         case "status":

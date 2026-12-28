@@ -7,7 +7,8 @@ in scope. It is bundled into the compiler, so there is no import to
 write.
 
 The prelude is deliberately small. It holds only what nearly every
-program needs; everything else is in a `std.*` module that you import
+program needs; everything else is in a `std.*` module. The everyday ones among
+them need no import, the others do
 (see [Standard Library Modules](./stdlib-modules.md)).
 
 ## Option and Result

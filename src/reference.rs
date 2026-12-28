@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use klassic_native::notes_for;
+use klassic_native::{EVERYDAY_MODULES, notes_for};
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::Span;
 use klassic_types::{BuiltinDoc, builtin_doc, builtin_method_doc, builtin_names};
@@ -232,6 +232,9 @@ pub fn brief(page: &Page) -> String {
         text.push_str("Methods can be called as functions: `m.get(k)` is `Map#get(m, k)`.\n");
     } else {
         let _ = writeln!(text, "import {}", page.module);
+        if EVERYDAY_MODULES.contains(&page.module.as_str()) {
+            text.push_str("It needs no import: its names are known in every program.\n");
+        }
     }
     for (section, entries) in page.sections() {
         if let Section::Methods(receiver) = section {

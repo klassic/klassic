@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use klassic_native::{NativeCompilerConfig, Problem, UserModuleSource, find_problems, notes_for};
+use klassic_native::{
+    NativeCompilerConfig, Problem, UserModuleSource, find_problems, notes_in_editor,
+};
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Severity, SourceFile, Span};
 use klassic_syntax::format::format_source;
@@ -782,7 +784,7 @@ fn hover(context: &Context, document: &Document, params: &Json) -> Option<Json> 
         Meaning::Open | Meaning::Nothing => None,
     };
     let modules = document.modules(context.texts);
-    let notes = notes_for(STDLIB_PRELUDE, document.text(), &modules, None).types;
+    let notes = notes_in_editor(STDLIB_PRELUDE, document.text(), &modules, None).types;
     let mut shown = match declared {
         Some(declared)
             if declared.name.is_type()
@@ -1070,7 +1072,7 @@ fn signature(context: &Context, document: &Document, params: &Json) -> Option<Js
         }
         Meaning::Open | Meaning::Nothing => {
             let modules = document.modules(context.texts);
-            let notes = notes_for(STDLIB_PRELUDE, source.text(), &modules, None).types;
+            let notes = notes_in_editor(STDLIB_PRELUDE, source.text(), &modules, None).types;
             let ty = type_of(&names, word, None, &notes)?;
             (format!("{}: {ty}", word.text), String::new(), Vec::new())
         }
@@ -1198,7 +1200,7 @@ fn inlay_hints(context: &Context, document: &Document, params: &Json) -> Option<
     let end = document.offset_at(params.at(&["range", "end"]))?;
     let names = names_of(&document.source).ok()?;
     let modules = document.modules(context.texts);
-    let notes = notes_for(STDLIB_PRELUDE, document.text(), &modules, None).types;
+    let notes = notes_in_editor(STDLIB_PRELUDE, document.text(), &modules, None).types;
     let text = document.text();
     let mut hints = Vec::new();
     for name in &names.names {
@@ -1352,7 +1354,7 @@ fn completion(context: &Context, document: &Document, params: &Json) -> Option<J
         if let Some(import) = module {
             return Some(exported_items(&import.path, &modules).into());
         }
-        let members = notes_for(STDLIB_PRELUDE, source.text(), &modules, Some(end)).members;
+        let members = notes_in_editor(STDLIB_PRELUDE, source.text(), &modules, Some(end)).members;
         let items = members.iter().filter(|member| !member.name.contains("__"));
         return Some(
             items

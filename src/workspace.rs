@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use klassic_native::{NativeCompilerConfig, UserModuleSource, find_problems, notes_for};
+use klassic_native::{
+    EVERYDAY_MODULES, NativeCompilerConfig, UserModuleSource, find_problems, notes_in_editor,
+};
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{Severity, SourceFile, Span};
-use klassic_syntax::names::{ImportedModule, LabelOwner, Name, NameKind, Names, Role, Word};
+use klassic_syntax::names::{LabelOwner, Name, NameKind, Names, Role, Word};
 use klassic_syntax::names::{is_name, names_of};
 use klassic_syntax::separate_name;
 use klassic_types::usual_type_name;
@@ -43,7 +45,7 @@ pub struct Unit {
 impl Unit {
     fn receivers(&self) -> &HashMap<usize, Option<String>> {
         self.receivers.get_or_init(|| {
-            notes_for(STDLIB_PRELUDE, self.source.text(), &self.sources, None)
+            notes_in_editor(STDLIB_PRELUDE, self.source.text(), &self.sources, None)
                 .receivers
                 .into_iter()
                 .map(|receiver| (receiver.end, receiver.ty))
@@ -164,6 +166,9 @@ impl<'a> Workspace<'a> {
             let file = FileKey::Disk(real_path(&module.file));
             modules.push((module.module.path.clone(), file));
             sources.push(module.module);
+        }
+        for everyday in EVERYDAY_MODULES {
+            self.add_library(everyday, &mut modules);
         }
         Some(Unit {
             file: FileKey::Disk(path.to_path_buf()),
@@ -316,7 +321,7 @@ impl<'a> Workspace<'a> {
                 let text =
                     &unit.source.text()[import.span.start..word.span.start.max(import.span.start)];
                 let is_member = import.span.end >= word.span.end && text.contains(".{");
-                self.exported(unit, import, &word.text, |_| true)
+                self.exported(unit, &import.path, &word.text, |_| true)
                     .filter(|_| is_member)
             })),
             Role::Value | Role::Type => {
@@ -348,7 +353,7 @@ impl<'a> Workspace<'a> {
                         .find(|import| import.alias.as_ref() == Some(before))
                 {
                     let is_value = |name: &Name| !name.is_type();
-                    return known(self.exported(unit, import, &word.text, is_value));
+                    return known(self.exported(unit, &import.path, &word.text, is_value));
                 }
                 match unit.receivers().get(&word.span.end) {
                     Some(Some(ty)) => known(self.member(unit, ty, &word.text)),
@@ -434,11 +439,22 @@ impl<'a> Workspace<'a> {
             {
                 return None;
             }
-            self.exported(unit, import, name, of_kind)
+            self.exported(unit, &import.path, name, of_kind)
         });
+        // The names of everyday modules need no import.
+        let everyday = || {
+            let modules = EVERYDAY_MODULES.iter();
+            let mut left = modules.filter(|module| {
+                unit.names
+                    .imports
+                    .iter()
+                    .all(|import| import.path != **module)
+            });
+            left.find_map(|module| self.exported(unit, module, name, of_kind))
+        };
         // Types, constructors and type classes come along with every module,
         // whatever its import lists.
-        direct.or_else(|| {
+        direct.or_else(everyday).or_else(|| {
             unit.modules.iter().find_map(|(_, file)| {
                 let module = self.at(file)?;
                 let names = &module.names.names;
@@ -462,15 +478,15 @@ impl<'a> Workspace<'a> {
         })
     }
 
-    /// What the module of `import` declares as `name` for others.
+    /// What the module `import` declares as `name` for others.
     fn exported(
         &self,
         unit: &Rc<Unit>,
-        import: &ImportedModule,
+        import: &str,
         name: &str,
         wanted: impl Fn(&Name) -> bool,
     ) -> Option<Declared> {
-        let (_, file) = unit.modules.iter().find(|(path, _)| *path == import.path)?;
+        let (_, file) = unit.modules.iter().find(|(path, _)| path == import)?;
         let module = self.at(file)?;
         if module.names.private.iter().any(|private| private == name) {
             return None;

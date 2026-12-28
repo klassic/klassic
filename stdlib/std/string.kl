@@ -84,6 +84,10 @@ extension (this: String) {
   def toLongOr(d) = parseLongOr(this, d)
   // Safe floating-point parse — returns `d` on failure.
   def toDoubleOr(d) = String#parseDoubleOr(this, d)
+  // The number, or null when the string is not one.
+  def toIntOrNull(): Int? = if(String#isInt(this)) String#parseInt(trim(this)) else null
+  def toLongOrNull(): Long? = if(String#isLong(this)) String#parseLong(trim(this)) else null
+  def toDoubleOrNull(): Double? = if(String#isDouble(this)) String#parseDouble(trim(this)) else null
   // Predicate: true iff the string is a valid decimal integer.
   def isInteger() = String#isInt(this)
   def isLong() = String#isLong(this)

@@ -2615,9 +2615,10 @@ fn what_foreach_and_indexes_take() {
             ..Case::DEFAULT
         },
         Case {
-            source: "println(range(0, 2))",
+            // Everyday modules need no import, but one that is there counts.
+            source: "import std.list.{sum}\nprintln(range(0, 2))",
             expect: Expect::Error(
-                ":1:9: undefined variable `range` -- `import std.list` brings one",
+                ":2:9: undefined variable `range` -- `import std.list` brings one",
             ),
             ..Case::DEFAULT
         },
@@ -2907,8 +2908,33 @@ fn mistakes_are_found_wherever_they_are() {
             ":2:3: type mismatch: expected Int, found String",
         ),
         (
-            "val a: Array<String> = Array#empty()\na.join(\",\")".to_string(),
-            ":2:1: no method or field `join` on Array<String> -- `import std.array` brings one",
+            "parseDate(\"2024-02-28\")".to_string(),
+            ":1:1: undefined variable `parseDate` -- `import std.date` brings one",
+        ),
+        (
+            "extension <a>(this: List<a>) { def sum(): Int = 1 }\nrange(0, 3).sum()".to_string(),
+            ":1:32: `List` has a method `sum` already, from the module `std.list`; the program \
+             uses other names of it, which need no import",
+        ),
+        // One mistake is reported once, not at what follows from it as well.
+        (
+            "def f(s: String): Result<Int, String> = {\n  val n = s.nope()\n  Ok(n)\n}\n\
+             f(\"1\").map((a) => a + 1).getOrElse(0)"
+                .to_string(),
+            ":2:11: no method or field `nope` on String",
+        ),
+        (
+            "import std.sqlite\nwithDatabase(1)".to_string(),
+            ":2:1: undefined variable `withDatabase`; `std.sqlite` has `openSqlite`, `decodeRows`",
+        ),
+        (
+            "run(\"a\", [])".to_string(),
+            ":1:1: undefined variable `run`; there is `Process#run`",
+        ),
+        (
+            "foreach([a, b] in [[1, 2]]) println(a)".to_string(),
+            ":1:9: a list cannot be taken apart here, since its length is not known: write \
+             `xs match { case [a, b] => ...; case _ => ... }` or `xs[0]`",
         ),
         // The value type is one that arithmetic treats apart.
         (
