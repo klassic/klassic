@@ -172,6 +172,9 @@ impl Lints<'_> {
     /// The names an import brings are looked for as words in the text, since
     /// types and patterns name them too.
     fn imports(&mut self, items: &[&Expr], modules: &[ParsedModule]) {
+        if !items.iter().any(|item| matches!(item, Expr::Import { .. })) {
+            return;
+        }
         let mut text = self.source.text()[self.start..].to_string();
         for item in items {
             if let Expr::Import { span, .. } = item {

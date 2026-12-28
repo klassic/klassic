@@ -1072,7 +1072,16 @@ fn compile_with_warnings(
 /// The name the REPL gives its program, made of everything entered so far.
 pub const REPL_SOURCE: &str = "<repl>";
 
+/// What an attempt to compile a program found in its text and those of its
+/// modules, for the next one.
+struct Parsed {
+    text: String,
+    program: Expr,
+    modules: Vec<ParsedModule>,
+}
+
 /// A module of the user as it was parsed.
+#[derive(Clone)]
 struct ParsedModule {
     path: String,
     /// Where its spans start.
@@ -1086,10 +1095,12 @@ const PARSER_STACK_BYTES: usize = 256 * 1024 * 1024;
 /// Texts shorter than this together are parsed before a thread has started.
 const WORTH_THREADS: usize = 100_000;
 
-/// Parse the modules, on several threads if there is much to parse.
+/// Parse the modules, on several threads if there is much to parse, unless they
+/// are `known` from an attempt with the same texts.
 fn parse_modules(
     user_modules: &[UserModuleSource],
     view: &mut UserSourceView,
+    known: Option<Vec<ParsedModule>>,
 ) -> Vec<ParsedModule> {
     let files: Vec<(SourceFile, usize)> = user_modules
         .iter()
@@ -1099,6 +1110,9 @@ fn parse_modules(
             (file, base)
         })
         .collect();
+    if let Some(known) = known {
+        return known;
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let parse_some = || {
         let mut parsed = Vec::new();
@@ -1158,7 +1172,7 @@ fn resolve_program(
         source,
         view,
         user_modules,
-        attempt.taken,
+        (attempt.taken, &mut *attempt.parsed),
         target,
         clashes,
         warnings,
@@ -1182,19 +1196,31 @@ fn resolve_names(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
-    taken: &[TakenModule],
+    (taken, parsed): (&[TakenModule], &mut Option<Parsed>),
     target: NativeTarget,
     clashes: Clashes,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let prelude_offset = view.prelude_byte_offset;
-    let mut expr = parse_source(source)?;
+    let known = parsed.take().filter(|parsed| parsed.text == source.text());
+    let (mut expr, known) = match known {
+        Some(known) => (known.program, Some(known.modules)),
+        None => (parse_source(source)?, None),
+    };
     require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
-    let mut modules = parse_modules(user_modules, view);
+    let mut modules = parse_modules(user_modules, view, known);
+    // The next attempt has the same text, as a rule.
+    if taken.is_empty() {
+        *parsed = Some(Parsed {
+            text: source.text().to_owned(),
+            program: expr.clone(),
+            modules: modules.clone(),
+        });
+    }
     // With modules to take, the program has been looked at before.
     if taken.is_empty() {
         warnings.extend(deprecation::deprecation_warnings(
@@ -1249,6 +1275,7 @@ fn is_library_place(view: &UserSourceView, span: Span) -> bool {
 /// One of the times a program is compiled until it is known what to say.
 struct Attempt<'a> {
     taken: &'a [TakenModule],
+    parsed: &'a mut Option<Parsed>,
     /// Whether functions without calls to arrange may be passed over at first:
     /// see `arrange_method_calls`.
     skims: bool,
@@ -1269,11 +1296,13 @@ fn compile_internal(
     // They are about what is written, so that the first look finds them all.
     let mut first_found = None;
     let mut skims = true;
+    let mut parsed = None;
     loop {
         let (source, view) = bundle(program, &taken);
         let mut found = Vec::new();
         let mut attempt = Attempt {
             taken: &taken,
+            parsed: &mut parsed,
             skims,
             skimmed: false,
         };
@@ -1442,7 +1471,7 @@ fn compile_new_program(
         NativeTarget::WindowsX86_64 => generator::emit_program::<x64_machine::X64Windows>,
         NativeTarget::LinuxX86_64 => generator::emit_program::<x64_machine::X64Linux>,
     };
-    let bytes = emit(&expr, config, program, profile)
+    let bytes = emit(expr, config, program, profile)
         .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
     Ok((bytes, final_type))
 }

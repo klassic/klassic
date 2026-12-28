@@ -95,7 +95,12 @@ of it goes into checking types. What keeps it short:
   only a pass that changed the program makes a new one.
 - The generator goes through a program twice, first to find out which references
   need a place in the frame (`Known`). `klassic check` leaves out the second time.
-  What both need to know about the whole program is found out once (`Facts`).
+  What both need to know about the whole program is found out once (`Facts`). The
+  code of the first time is a draft (`is_draft`), written without texts and places.
+- What is asked for millions of times has a place by number, not a hash: the types that
+  type variables stand for (`Substitutions`), and in `root_lifetimes.rs` the blocks of
+  all functions and the ways between them (`Flow`). What a name means (`Binding`) and
+  the text of a file are shared, not copied.
 - `src/allocator.rs` hands out small objects from lists by size.
 - The modules of a large program are parsed on several threads, and `klassic
   check` and `klassic test` compile several files at once (`src/in_order.rs`,
@@ -458,7 +463,8 @@ The most frequent mistake was a missing import, so nine everyday modules need no
 (`everyday.rs` in `klassic-native`). The names are not simply in scope, which would
 cost every program the time to check them and let a new function in a module change
 what an old program means. Instead a program that fails is compiled again with the
-imports that its error messages ask for. The editor's look at a program
+imports that its error messages ask for; what was parsed is kept for that (`Parsed`).
+The editor's look at a program
 (`notes_in_editor`) offers all of them.
 
 `tools/book.py assistants` writes `llms.txt` and the declarations of each module for the

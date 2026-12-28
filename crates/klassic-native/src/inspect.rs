@@ -111,7 +111,7 @@ fn notes_with(
         &source,
         &mut view,
         user_modules,
-        taken,
+        (taken, &mut None),
         target,
         Clashes::Ignored,
         &mut Vec::new(),

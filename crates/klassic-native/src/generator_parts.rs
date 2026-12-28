@@ -63,7 +63,7 @@ fn has_records(expr: &Expr) -> bool {
     matches!(
         expr,
         Expr::FieldAccess { .. } | Expr::RecordConstructor { .. } | Expr::RecordLiteral { .. }
-    ) || children(expr).into_iter().any(has_records)
+    ) || children(expr).any(has_records)
 }
 
 fn part_of(prefix: &str, field: &str) -> String {
@@ -557,7 +557,7 @@ impl<M: Machine> Splitter<'_, M> {
             }
             _ => true,
         };
-        fails || children(expr).into_iter().any(|child| self.can_fail(child))
+        fails || children(expr).any(|child| self.can_fail(child))
     }
 
     fn body(&mut self, expr: &Expr) -> Option<Box<Expr>> {

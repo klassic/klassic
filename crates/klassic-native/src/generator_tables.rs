@@ -128,9 +128,7 @@ fn mentions_both(expr: &Expr, map: &str, key: &str) -> bool {
         }
         _ => false,
     };
-    here || crate::expr_walk::children(expr)
-        .into_iter()
-        .any(|child| mentions_both(child, map, key))
+    here || crate::expr_walk::children(expr).any(|child| mentions_both(child, map, key))
 }
 
 impl<M: Machine> Emitter<M> {

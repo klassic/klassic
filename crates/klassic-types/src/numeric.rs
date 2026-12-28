@@ -244,15 +244,20 @@ impl TypeChecker {
 
     /// Whether `pred` holds for `ty` or a type a value of it can contain.
     pub(super) fn mentions(&self, ty: &Type, pred: fn(&Type) -> bool) -> bool {
-        self.mentions_within(ty, pred, &mut Vec::new())
+        if is_settled(ty) {
+            self.mentions_within(ty, pred, &mut Vec::new())
+        } else {
+            self.mentions_within(&self.resolve(ty), pred, &mut Vec::new())
+        }
     }
 
+    /// The same for a type that is resolved already, but for the declared types
+    /// in `seen`.
     fn mentions_within(&self, ty: &Type, pred: fn(&Type) -> bool, seen: &mut Vec<String>) -> bool {
-        let ty = self.resolve(ty);
-        if pred(&ty) {
+        if pred(ty) {
             return true;
         }
-        match &ty {
+        match ty {
             Type::List(inner)
             | Type::Set(inner)
             | Type::Nullable(inner)
@@ -298,7 +303,7 @@ impl TypeChecker {
                 };
                 fields
                     .iter()
-                    .any(|field| self.mentions_within(field, pred, seen))
+                    .any(|field| self.mentions_within(&self.resolve(field), pred, seen))
             }
             _ => false,
         }

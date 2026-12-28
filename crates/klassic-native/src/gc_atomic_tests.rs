@@ -644,7 +644,7 @@ fn finish_code(g: X64Runtime) -> Vec<u8> {
             panic!("leaf primitive has external relocation")
         };
         let delta =
-            i32::try_from(object.text_labels[target.0] as i64 - (relocation.pos + 4) as i64)
+            i32::try_from(object.text_labels[target.place()] as i64 - (relocation.pos + 4) as i64)
                 .unwrap();
         object.text[relocation.pos..relocation.pos + 4].copy_from_slice(&delta.to_le_bytes());
     }
@@ -684,7 +684,7 @@ pub(crate) fn append_windows_metadata_header(header: &mut String) {
     let mut imports = [false; 2];
     for relocation in &object.relocs {
         let target = match relocation.target {
-            RelocTarget::Text(label) => object.text_labels[label.0],
+            RelocTarget::Text(label) => object.text_labels[label.place()],
             RelocTarget::Import(symbol) => {
                 let index = match symbol {
                     I::VirtualAlloc => 0,
@@ -706,15 +706,18 @@ pub(crate) fn append_windows_metadata_header(header: &mut String) {
     }
     header.push_str("};\n");
     for (name, offset) in [
-        ("MAP", object.text_labels[map.0]),
-        ("UNMAP", object.text_labels[unmap.0]),
-        ("ROOTS_PREPARE", object.text_labels[roots_prepare.0]),
-        ("ROOTS_DISPOSE", object.text_labels[roots_dispose.0]),
+        ("MAP", object.text_labels[map.place()]),
+        ("UNMAP", object.text_labels[unmap.place()]),
+        ("ROOTS_PREPARE", object.text_labels[roots_prepare.place()]),
+        ("ROOTS_DISPOSE", object.text_labels[roots_dispose.place()]),
         (
             "BUILTIN_REGISTRY_PREPARE",
-            object.text_labels[builtin_registry_prepare.0],
+            object.text_labels[builtin_registry_prepare.place()],
         ),
-        ("STARTUP_PREPARE", object.text_labels[startup_prepare.0]),
+        (
+            "STARTUP_PREPARE",
+            object.text_labels[startup_prepare.place()],
+        ),
         ("ALLOC_IMPORT", iat),
         ("FREE_IMPORT", iat + 8),
     ] {

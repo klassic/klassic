@@ -161,7 +161,14 @@ impl Cond {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Label(pub(crate) usize);
+pub(crate) struct Label(pub(crate) u32);
+
+impl Label {
+    /// Where it is in a list of all labels.
+    pub(crate) fn place(self) -> usize {
+        self.0 as usize
+    }
+}
 
 pub(crate) enum BranchKind {
     /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).

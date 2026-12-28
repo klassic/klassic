@@ -282,6 +282,9 @@ impl TypeChecker {
 
     /// The same for a place that is read, which is noted for the lowering.
     pub(super) fn present_here(&mut self, expr: &Expr, ty: Type) -> Type {
+        if self.flow.present.is_empty() {
+            return ty;
+        }
         let present = self.present_type(expr, ty.clone());
         if present != ty {
             self.numeric.mark_present(expr);
@@ -600,12 +603,12 @@ impl TypeChecker {
             return Ok(());
         };
         let builtin = self.lookup(name).is_none_or(|binding| binding.builtin);
-        let Type::Function(params, _) = self.resolve(callee_type) else {
-            return Ok(());
-        };
         if !builtin || TAKE_NULL.contains(&name.as_str()) {
             return Ok(());
         }
+        let Type::Function(params, _) = self.resolve(callee_type) else {
+            return Ok(());
+        };
         for (argument, param) in arguments.iter().zip(params) {
             if matches!(param, Type::Dynamic)
                 && let Some(ty) = self.node_type(argument)

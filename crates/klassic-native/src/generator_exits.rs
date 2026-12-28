@@ -46,9 +46,7 @@ fn leaves(expr: &Expr) -> bool {
                 found
             }
             Expr::Lambda { .. } | Expr::DefDecl { .. } => false,
-            other => crate::expr_walk::children(other)
-                .into_iter()
-                .any(|child| any(child, inside)),
+            other => crate::expr_walk::children(other).any(|child| any(child, inside)),
         }
     }
     any(expr, &mut Vec::new())

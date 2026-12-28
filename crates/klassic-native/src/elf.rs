@@ -272,7 +272,7 @@ fn write_dynamic_executable(mut object: ObjectFile, spec: &NativeTargetSpec) -> 
 fn patch_relocations(object: &mut ObjectFile, data_vaddr: u64, slots_vaddr: u64) {
     for reloc in &object.relocs {
         let target = match reloc.target {
-            RelocTarget::Text(label) => TEXT_VADDR + object.text_labels[label.0] as u64,
+            RelocTarget::Text(label) => TEXT_VADDR + object.text_labels[label.place()] as u64,
             RelocTarget::Data(label) => data_vaddr + object.data_labels[label.0] as u64,
             // `call_import` (the only source of an `Import`
             // target) is only ever emitted by Windows-gated

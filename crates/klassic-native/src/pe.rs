@@ -696,7 +696,7 @@ fn patch_relocations(
 ) {
     for reloc in &object.relocs {
         let target = match reloc.target {
-            RelocTarget::Text(label) => text_va + object.text_labels[label.0] as u64,
+            RelocTarget::Text(label) => text_va + object.text_labels[label.place()] as u64,
             RelocTarget::Data(label) => data_va + object.data_labels[label.0] as u64,
             RelocTarget::Import(symbol) => iat_va + (symbol.iat_index() as u64) * 8,
             RelocTarget::Foreign(index) => foreign_slots[index as usize],

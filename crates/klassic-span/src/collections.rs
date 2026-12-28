@@ -25,6 +25,18 @@ impl NameHasher {
     }
 }
 
+/// One to seven bytes as the low ones of a word. Most names end in some, so they
+/// are read in two pieces that may overlap, not copied one by one.
+fn up_to_seven(bytes: &[u8]) -> u64 {
+    let length = bytes.len();
+    if let (Some(first), Some(last)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        let last = u64::from(u32::from_le_bytes(*last));
+        return u64::from(u32::from_le_bytes(*first)) | last << (8 * (length - 4));
+    }
+    let byte = |at: usize| u64::from(bytes[at]) << (8 * at);
+    byte(0) | byte(length / 2) | byte(length - 1)
+}
+
 impl Hasher for NameHasher {
     fn write(&mut self, bytes: &[u8]) {
         let (words, rest) = bytes.as_chunks::<8>();
@@ -32,10 +44,8 @@ impl Hasher for NameHasher {
             self.add(u64::from_le_bytes(*word));
         }
         if !rest.is_empty() {
-            let mut last = [0; 8];
-            last[..rest.len()].copy_from_slice(rest);
             // The length keeps "a" apart from "a\0".
-            self.add(u64::from_le_bytes(last) ^ ((rest.len() as u64) << 56));
+            self.add(up_to_seven(rest) ^ ((rest.len() as u64) << 56));
         }
     }
 
@@ -72,6 +82,17 @@ mod tests {
         let first: HashSet<String> = names().collect();
         let second: HashSet<String> = names().collect();
         assert!(first.iter().eq(second.iter()));
+    }
+
+    #[test]
+    fn the_end_of_a_name_is_read_whole() {
+        for length in 1..8 {
+            let mut word = [0; 8];
+            for (at, byte) in word[..length].iter_mut().enumerate() {
+                *byte = 0x91 + at as u8;
+            }
+            assert_eq!(up_to_seven(&word[..length]), u64::from_le_bytes(word));
+        }
     }
 
     #[test]

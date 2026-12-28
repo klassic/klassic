@@ -28,10 +28,12 @@ Faster programs:
 
 Faster builds:
 
-- A program of 30,000 lines builds in less than half the time, and `klassic check` of it
-  takes half. Finding a function, a record or a case by its name no longer takes longer
-  the more of them there are, and the syntax tree takes much less memory.
-- A program that imports `std.http` builds in a third less time.
+- A program of 30,000 lines builds in a third of the time, and `klassic check` of it
+  takes well under half. Finding a function, a record or a case by its name no longer
+  takes longer the more of them there are, the syntax tree takes much less memory, and
+  what the type checker and the collector's analysis look up all the time is found by
+  number.
+- A program that imports `std.http` builds in almost half the time.
 
 Also new:
 

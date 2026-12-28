@@ -8,7 +8,7 @@ use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_syntax::Expr;
 
-use super::proof::collect_referenced_names;
+use super::proof::each_name;
 
 pub(super) struct CheckOrder {
     /// The positions of the expressions in the order to check them in.
@@ -29,12 +29,15 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
             *declared.entry(name).or_default() += 1;
         }
     }
-    let names: HashSet<String> = declared.keys().map(|name| name.to_string()).collect();
-    let used: Vec<HashSet<String>> = expressions
+    let used: Vec<HashSet<&str>> = expressions
         .iter()
         .map(|expression| {
             let mut used = HashSet::default();
-            collect_referenced_names(expression, &names, &mut used);
+            each_name(expression, &mut |name| {
+                if declared.contains_key(name) {
+                    used.insert(name);
+                }
+            });
             used
         })
         .collect();
@@ -67,7 +70,7 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
             }
             // From here on the name means something else.
             Expr::VarDecl { name, .. } | Expr::DefDecl { name, .. } => {
-                order.check_waiting(|other| used[other].contains(name));
+                order.check_waiting(|other| used[other].contains(name.as_str()));
             }
             Expr::Import { .. }
             | Expr::ModuleHeader { .. }
@@ -90,8 +93,8 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
         used_early.extend(
             used[position]
                 .iter()
-                .filter(|name| !checked.contains(name.as_str()) && own != Some(name.as_str()))
-                .cloned(),
+                .filter(|name| !checked.contains(*name) && own != Some(**name))
+                .map(|name| name.to_string()),
         );
         checked.extend(own);
     }
@@ -102,7 +105,7 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
 }
 
 struct Order<'a> {
-    used: &'a [HashSet<String>],
+    used: &'a [HashSet<&'a str>],
     /// The functions passed by and not checked yet.
     waiting: HashMap<&'a str, usize>,
     /// Their names by their positions.
@@ -131,7 +134,7 @@ impl Order<'_> {
     fn check_used_by(&mut self, position: usize) {
         let mut found: Vec<usize> = self.used[position]
             .iter()
-            .filter_map(|name| self.waiting.get(name.as_str()).copied())
+            .filter_map(|name| self.waiting.get(name).copied())
             .collect();
         found.sort_unstable();
         for position in found {

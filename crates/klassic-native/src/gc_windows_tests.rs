@@ -182,7 +182,7 @@ fn gc_windows_worker_pe_imports_and_relocations() {
         );
         let actual_rva = (text_rva as i64 + r.pos as i64 + 4 + displacement as i64) as usize;
         let expected_rva = match r.target {
-            RelocTarget::Text(t) => text_rva + object.text_labels[t.0],
+            RelocTarget::Text(t) => text_rva + object.text_labels[t.place()],
             RelocTarget::Import(symbol) => {
                 let slot = symbol.iat_index() * 8;
                 assert_eq!(
@@ -210,7 +210,7 @@ fn gc_windows_worker_emitted_code() {
     object.text.resize(iat + I::ALL.len() * 8, 0);
     for r in &object.relocs {
         let target = match r.target {
-            RelocTarget::Text(t) => object.text_labels[t.0],
+            RelocTarget::Text(t) => object.text_labels[t.place()],
             RelocTarget::Import(i) => iat + i.iat_index() * 8,
             RelocTarget::Foreign(_) => panic!("unexpected foreign import"),
             RelocTarget::Data(_) => panic!("fixture must not use absolute data"),
@@ -224,7 +224,12 @@ fn gc_windows_worker_emitted_code() {
     }
     header.push_str("};\n");
     for (name, label) in functions {
-        writeln!(header, "#define WIN_{name} {}", object.text_labels[label.0]).unwrap();
+        writeln!(
+            header,
+            "#define WIN_{name} {}",
+            object.text_labels[label.place()]
+        )
+        .unwrap();
     }
     header.push_str("static const struct {size_t offset; const char *name;} win_imports[] = {\n");
     for symbol in I::ALL {

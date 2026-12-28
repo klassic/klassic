@@ -8,6 +8,10 @@ use crate::{Lexer, Token, TokenKind};
 
 /// The places of `#Name` that stand for a record in `source`.
 pub fn old_records(source: &SourceFile) -> Vec<Span> {
+    let mut hashes = source.text().match_indices('#');
+    if !hashes.any(|(at, _)| source.text()[at + 1..].starts_with(char::is_uppercase)) {
+        return Vec::new();
+    }
     let tokens = Lexer::new(source).lex().unwrap_or_default();
     places(&tokens)
         .map(|at| tokens[at].span.merge(tokens[at + 1].span))

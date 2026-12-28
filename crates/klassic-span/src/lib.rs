@@ -37,24 +37,26 @@ fn is_wide(ch: char) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
     name: String,
-    text: String,
-    line_starts: Vec<usize>,
+    /// Shared by the copies: a program can be large, and many parts of the
+    /// compiler hold on to it.
+    text: Arc<String>,
+    line_starts: Arc<Vec<usize>>,
 }
 
 impl SourceFile {
     pub fn new(name: impl Into<String>, text: impl Into<String>) -> Self {
         let name = name.into();
-        let text = text.into();
+        let text: String = text.into();
         let mut line_starts = vec![0];
-        for (index, ch) in text.char_indices() {
-            if ch == '\n' {
+        for (index, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
                 line_starts.push(index + 1);
             }
         }
         Self {
             name,
-            text,
-            line_starts,
+            text: Arc::new(text),
+            line_starts: Arc::new(line_starts),
         }
     }
 

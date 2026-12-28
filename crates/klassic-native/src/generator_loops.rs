@@ -239,9 +239,7 @@ pub(super) fn foreach_by_index(
 ) -> Option<Expr> {
     fn changes_arrays(expr: &Expr) -> bool {
         matches!(expr, Expr::Identifier { name, .. } if name == "Array#set")
-            || crate::expr_walk::children(expr)
-                .into_iter()
-                .any(changes_arrays)
+            || crate::expr_walk::children(expr).any(changes_arrays)
     }
     if !matches!(array, Expr::Identifier { .. }) || changes_arrays(body) {
         return None;
@@ -327,10 +325,7 @@ fn steps(expr: &Expr, name: &str) -> Option<usize> {
     match expr {
         Expr::While { .. } | Expr::Foreach { .. } => (!assigns(expr, name)).then_some(0),
         Expr::Assign { name: assigned, .. } if assigned == name => is_step(expr, name).then_some(1),
-        _ => children(expr)
-            .into_iter()
-            .map(|child| steps(child, name))
-            .sum(),
+        _ => children(expr).map(|child| steps(child, name)).sum(),
     }
 }
 

@@ -933,6 +933,8 @@ impl UseOrder {
 /// are at one place.
 #[derive(Default)]
 struct Renames {
+    /// The places alone: most names in a program are at none of them.
+    places: HashSet<(usize, usize)>,
     everywhere: HashMap<(UseSite, String), String>,
     conflicting: HashSet<(UseSite, String)>,
     /// The copies for single uses at a place, see `UseOrder`.
@@ -946,6 +948,7 @@ impl Renames {
             usage.enclosing_def.clone(),
             (usage.span.start, usage.span.end),
         );
+        self.places.insert(site.1);
         let used = (site, usage.name.clone());
         if let Some(index) = index {
             self.ordered.entry(used).or_default().insert(index, copy);
@@ -972,9 +975,13 @@ impl Renames {
         self.everywhere.is_empty() && self.ordered.is_empty()
     }
 
-    /// What the next use of `name` at `site` is to be called.
-    fn next(&mut self, site: UseSite, name: &str) -> Option<String> {
-        let used = (site, name.to_owned());
+    /// What the next use of `name` at `span` in `enclosing` is to be called.
+    fn next(&mut self, enclosing: &Option<String>, span: Span, name: &str) -> Option<String> {
+        let place = (span.start, span.end);
+        if !self.places.contains(&place) {
+            return None;
+        }
+        let used = ((enclosing.clone(), place), name.to_owned());
         if let Some(copies) = self.ordered.get(&used) {
             let met = self.met.entry(used).or_default();
             *met += 1;
@@ -1568,8 +1575,7 @@ fn rename_sites(expr: &mut Expr, enclosing: &Option<String>, renames: &mut Renam
         }
         _ => {}
     }
-    let mut renamed =
-        |name: &str, span: Span| renames.next((enclosing.clone(), (span.start, span.end)), name);
+    let mut renamed = |name: &str, span: Span| renames.next(enclosing, span, name);
     walk(expr, &HashSet::default(), &mut |site, _locals| match site {
         Site::Reference { name, span } => {
             if let Some(new_name) = renamed(name, span)

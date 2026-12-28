@@ -22,7 +22,7 @@
 //! The code of the pop is the same for all of them, so they get cells together
 //! or not at all (`Pushed`).
 
-use klassic_span::collections::{HashMap, HashSet};
+use klassic_span::collections::HashSet;
 
 use crate::machine::Label;
 
@@ -64,7 +64,8 @@ pub(crate) enum Event {
 #[derive(Default)]
 pub(crate) struct FlowLog {
     pub(crate) on: bool,
-    events: Vec<(usize, Event)>,
+    /// There are hundreds of thousands, so both are kept small.
+    events: Vec<(u32, Event)>,
     /// How often a label was bound or code taken back so far, noted also when
     /// the log is not `on`.
     pub(crate) labels: usize,
@@ -74,13 +75,13 @@ impl FlowLog {
     pub(crate) fn note(&mut self, at: usize, event: Event) {
         self.labels += usize::from(matches!(event, Event::Bind(_)));
         if self.on {
-            self.events.push((at, event));
+            self.events.push((at as u32, event));
         }
     }
 
     /// The gap at `at` is a jump to `to`.
     pub(crate) fn fill_gap(&mut self, at: usize, to: Label) {
-        let gap = (at, Event::Gap);
+        let gap = (at as u32, Event::Gap);
         if let Some(event) = self.events.iter_mut().rev().find(|event| **event == gap) {
             event.1 = Event::Jump { to, always: true };
         }
@@ -89,6 +90,7 @@ impl FlowLog {
     /// The code from `end` on was taken back: a push at most, or something that
     /// has no events. What was noted at `end` before it stays.
     pub(crate) fn undo_to(&mut self, end: usize) {
+        let end = end as u32;
         self.labels += 1;
         while self.events.last().is_some_and(|(at, _)| *at > end) {
             self.events.pop();
@@ -101,23 +103,25 @@ impl FlowLog {
     /// For each of the `count` roots whether it needs a cell.
     pub(crate) fn roots_needing_cells(&self, count: u32, quiet: &HashSet<Label>) -> Vec<bool> {
         let events: Vec<Event> = self.events.iter().map(|(_, event)| *event).collect();
-        let mut starts: Vec<usize> = events
-            .iter()
-            .enumerate()
-            .filter(|(_, event)| matches!(event, Event::Begin(_)))
-            .map(|(at, _)| at)
-            .collect();
-        starts.push(events.len());
-        let functions: Vec<&[Event]> = starts.windows(2).map(|at| &events[at[0]..at[1]]).collect();
-        let stopping = stopping_functions(&functions, quiet);
+        let labels = events.iter().map(|event| match event {
+            Event::Begin(label)
+            | Event::Bind(label)
+            | Event::Call(label)
+            | Event::Jump { to: label, .. } => label.place() + 1,
+            _ => 0,
+        });
+        let labels = labels.max().unwrap_or(0);
+        let mut may_stop = vec![true; labels];
+        for label in quiet {
+            if let Some(may_stop) = may_stop.get_mut(label.place()) {
+                *may_stop = false;
+            }
+        }
+        let flow = Flow::of(&events, labels);
+        flow.find_quiet_functions(&mut may_stop);
         let mut needed = vec![false; count as usize];
         let mut pushed = Pushed::new(count);
-        for function in functions {
-            let function = Function::of(function, |callee| {
-                !quiet.contains(&callee) && stopping.get(&callee) != Some(&false)
-            });
-            function.find_needed(&mut needed, &mut pushed);
-        }
+        flow.find_needed(&may_stop, &mut needed, &mut pushed);
         for root in 0..count {
             let first = pushed.first(root);
             needed[first as usize] |= needed[root as usize];
@@ -155,52 +159,6 @@ impl Pushed {
         let (one, other) = (self.first(one), self.first(other));
         self.same_as[one.max(other) as usize] = one.min(other);
     }
-}
-
-/// For the entry of each function whether the collector may run before the
-/// function returns.
-fn stopping_functions(functions: &[&[Event]], quiet: &HashSet<Label>) -> HashMap<Label, bool> {
-    let entry = |function: &[Event]| match function[0] {
-        Event::Begin(label) => label,
-        _ => unreachable!("a function starts with its entry"),
-    };
-    let mut stopping: HashMap<Label, bool> = functions
-        .iter()
-        .map(|function| (entry(function), false))
-        .collect();
-    let mut callers: HashMap<Label, Vec<Label>> = HashMap::default();
-    let mut found = Vec::new();
-    for function in functions {
-        let own = entry(function);
-        let flow = Function::of(function, |_| true);
-        let returns = flow.blocks_that_return();
-        for (event, block) in function.iter().zip(&flow.block_of) {
-            let stops = match event {
-                Event::KeepAll => true,
-                _ if !returns[*block as usize] => false,
-                Event::Stop => true,
-                Event::Call(callee) if quiet.contains(callee) => false,
-                Event::Call(callee) if !stopping.contains_key(callee) => true,
-                // A jump to another function is a call in tail position.
-                Event::Call(callee) | Event::Jump { to: callee, .. } => {
-                    if stopping.contains_key(callee) {
-                        callers.entry(*callee).or_default().push(own);
-                    }
-                    false
-                }
-                _ => false,
-            };
-            if stops {
-                found.push(own);
-            }
-        }
-    }
-    while let Some(function) = found.pop() {
-        if stopping.insert(function, true) == Some(false) {
-            found.extend(callers.remove(&function).unwrap_or_default());
-        }
-    }
-    stopping
 }
 
 /// The roots on the machine stack somewhere: the node of the top one.
@@ -260,106 +218,317 @@ impl Stacks {
     }
 }
 
-struct Function<'a, F> {
-    events: &'a [Event],
-    /// The block each event is in, and where each block starts.
-    block_of: Vec<u32>,
-    starts: Vec<usize>,
-    /// For each block the events after which it may be entered.
-    entered_from: Vec<Vec<usize>>,
-    may_stop: F,
+/// Lists of numbers, one after the other in one piece of memory.
+struct Lists {
+    /// Where each list starts, and where the last one ends.
+    starts: Vec<u32>,
+    items: Vec<u32>,
 }
 
-impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
-    fn of(events: &'a [Event], may_stop: F) -> Self {
-        let mut block_of = Vec::with_capacity(events.len());
+impl Lists {
+    /// `count` lists of the second numbers of `pairs`, by the first ones and
+    /// otherwise in the order they are in.
+    fn of(count: usize, pairs: impl Iterator<Item = (u32, u32)> + Clone) -> Self {
+        let mut starts = vec![0; count + 1];
+        for (list, _) in pairs.clone() {
+            starts[list as usize + 1] += 1;
+        }
+        for list in 0..count {
+            starts[list + 1] += starts[list];
+        }
+        let mut next = starts.clone();
+        let mut items = vec![0; starts[count] as usize];
+        for (list, item) in pairs {
+            let place = &mut next[list as usize];
+            items[*place as usize] = item;
+            *place += 1;
+        }
+        Self { starts, items }
+    }
+
+    fn get(&self, list: usize) -> &[u32] {
+        &self.items[self.starts[list] as usize..self.starts[list + 1] as usize]
+    }
+}
+
+/// The blocks of all functions, numbered through, and the ways between them.
+/// There are millions of events in a large program, so all of it is in a few
+/// arrays that are walked from the start to the end.
+struct Flow<'a> {
+    events: &'a [Event],
+    /// Where each block starts, and the end of the last one.
+    starts: Vec<u32>,
+    /// The first block of each function, and the end of the last one.
+    functions: Vec<u32>,
+    /// For each block those that may be left for it.
+    entered_from: Lists,
+    /// The blocks with a jump out of their function.
+    left_from: Vec<u32>,
+    /// How many labels there may be.
+    labels: usize,
+}
+
+impl<'a> Flow<'a> {
+    fn of(events: &'a [Event], labels: usize) -> Self {
+        let first = events
+            .iter()
+            .position(|event| matches!(event, Event::Begin(_)))
+            .unwrap_or(events.len());
         let mut starts = Vec::new();
-        let mut labels = HashMap::default();
+        let mut functions = Vec::new();
         let mut ended = true;
-        for (at, event) in events.iter().enumerate() {
-            if ended || matches!(event, Event::Bind(_)) {
-                starts.push(at);
+        for (at, event) in events.iter().enumerate().skip(first) {
+            let begins = matches!(event, Event::Begin(_));
+            if begins {
+                functions.push(starts.len() as u32);
             }
-            let block = starts.len() - 1;
-            block_of.push(block as u32);
-            if let Event::Bind(label) = event {
-                labels.insert(*label, block);
+            if ended || begins || matches!(event, Event::Bind(_)) {
+                starts.push(at as u32);
             }
             ended = matches!(event, Event::Jump { .. } | Event::End | Event::Fail);
         }
-        let mut entered_from = vec![Vec::new(); starts.len()];
-        for (at, event) in events.iter().enumerate() {
-            if let Event::Jump { to, .. } = event
-                && let Some(block) = labels.get(to)
-            {
-                entered_from[*block].push(at);
+        functions.push(starts.len() as u32);
+        starts.push(events.len() as u32);
+
+        let mut ways = Vec::with_capacity(starts.len() * 2);
+        let mut left_from = Vec::new();
+        // The block of each label. One of an earlier function has a lower
+        // number than the blocks of this one.
+        let mut bound = vec![0; labels];
+        for blocks in functions.windows(2).map(|at| at[0]..at[1]) {
+            for block in blocks.clone() {
+                // Blocks begin at labels, so there is none further in.
+                if let Event::Bind(label) = events[starts[block as usize] as usize] {
+                    bound[label.place()] = block + 1;
+                }
             }
-            let goes_on = !matches!(
-                event,
-                Event::Jump { always: true, .. } | Event::End | Event::Fail
-            );
-            if goes_on
-                && let Some(next) = block_of.get(at + 1)
-                && *next != block_of[at]
-            {
-                entered_from[*next as usize].push(at);
+            for block in blocks.clone() {
+                let last = events[starts[block as usize + 1] as usize - 1];
+                if let Event::Jump { to, .. } = last {
+                    if bound[to.place()] > blocks.start {
+                        ways.push((bound[to.place()] - 1, block));
+                    } else {
+                        left_from.push(block);
+                    }
+                }
+                let goes_on = !matches!(
+                    last,
+                    Event::Jump { always: true, .. } | Event::End | Event::Fail
+                );
+                if goes_on && block + 1 < blocks.end {
+                    ways.push((block + 1, block));
+                }
             }
         }
+        let entered_from = Lists::of(starts.len() - 1, ways.iter().copied());
         Self {
             events,
-            block_of,
             starts,
+            functions,
             entered_from,
-            may_stop,
+            left_from,
+            labels,
         }
+    }
+
+    fn blocks(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    fn events_of(&self, block: usize) -> &'a [Event] {
+        &self.events[self.starts[block] as usize..self.starts[block + 1] as usize]
     }
 
     /// For each block whether the function may return from there. A jump out of
     /// the function counts as a return.
     fn blocks_that_return(&self) -> Vec<bool> {
-        let bound: HashSet<Label> = self
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Bind(label) => Some(*label),
-                _ => None,
-            })
-            .collect();
-        let mut returns = vec![false; self.starts.len()];
-        let mut found: Vec<u32> = Vec::new();
-        for (event, block) in self.events.iter().zip(&self.block_of) {
-            match event {
-                Event::End => found.push(*block),
-                Event::Jump { to, .. } if !bound.contains(to) => found.push(*block),
-                _ => {}
+        let mut returns = vec![false; self.blocks()];
+        let mut found = self.left_from.clone();
+        found.extend((0..self.blocks() as u32).filter(|block| {
+            let events = self.events_of(*block as usize);
+            matches!(events.last(), Some(Event::End))
+        }));
+        // Whatever follows the last event of a function is not known.
+        for end in &self.functions[1..] {
+            let last = self.events_of(*end as usize - 1).last();
+            if !matches!(last, Some(Event::Jump { .. } | Event::End | Event::Fail)) {
+                found.push(end - 1);
             }
-        }
-        // Whatever follows the last event is not known.
-        if !matches!(
-            self.events.last(),
-            Some(Event::Jump { .. } | Event::End | Event::Fail)
-        ) {
-            found.extend(self.block_of.last());
         }
         while let Some(block) = found.pop() {
             if !std::mem::replace(&mut returns[block as usize], true) {
-                let from = &self.entered_from[block as usize];
-                found.extend(from.iter().map(|at| self.block_of[*at]));
+                found.extend(self.entered_from.get(block as usize));
             }
         }
         returns
     }
 
-    /// Go through the function with the machine stack: join the roots that may
-    /// be popped by the same code, and find those that need cells. Answers
-    /// false when some pop finds nothing on the stack.
-    fn follow_pushes(&self, needed: &mut [bool], pushed: &mut Pushed) -> bool {
-        let mut leads_to = vec![Vec::new(); self.starts.len()];
-        for (block, from) in self.entered_from.iter().enumerate() {
-            for from in from {
-                leads_to[self.block_of[*from] as usize].push(block);
+    /// Take the entry of each function out of `may_stop` where the collector
+    /// cannot run before the function returns. Those of quiet routines are out
+    /// already.
+    fn find_quiet_functions(&self, may_stop: &mut [bool]) {
+        let quiet: Vec<bool> = may_stop.iter().map(|may_stop| !may_stop).collect();
+        let entry = |function: usize| match self.events_of(self.functions[function] as usize)[0] {
+            Event::Begin(label) => label.0,
+            _ => unreachable!("a function starts with its entry"),
+        };
+        let functions = self.functions.len() - 1;
+        let mut is_entry = vec![false; self.labels];
+        for function in 0..functions {
+            is_entry[entry(function) as usize] = true;
+        }
+        let returns = self.blocks_that_return();
+        let mut calls = Vec::new();
+        let mut found = Vec::new();
+        for function in 0..functions {
+            let own = entry(function);
+            let mut stops = false;
+            for block in self.functions[function]..self.functions[function + 1] {
+                let returns = returns[block as usize];
+                for event in self.events_of(block as usize) {
+                    match event {
+                        Event::KeepAll => stops = true,
+                        _ if !returns => {}
+                        Event::Stop => stops = true,
+                        Event::Call(callee) if quiet[callee.place()] => {}
+                        Event::Call(callee) if !is_entry[callee.place()] => stops = true,
+                        // A jump to another function is a call in tail position.
+                        Event::Call(callee) | Event::Jump { to: callee, .. }
+                            if is_entry[callee.place()] =>
+                        {
+                            calls.push((callee.0, own));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if stops {
+                found.push(own);
             }
         }
+        let callers = Lists::of(self.labels, calls.iter().copied());
+        let mut stopping = vec![false; self.labels];
+        while let Some(function) = found.pop() {
+            if !std::mem::replace(&mut stopping[function as usize], true) {
+                found.extend(callers.get(function as usize));
+            }
+        }
+        for label in 0..self.labels {
+            may_stop[label] &= stopping[label] || !is_entry[label];
+        }
+    }
+
+    fn find_needed(&self, may_stop: &[bool], needed: &mut [bool], pushed: &mut Pushed) {
+        let left_for = (0..self.blocks()).flat_map(|block| {
+            let from = self.entered_from.get(block).iter();
+            from.map(move |from| (*from, block as u32))
+        });
+        let leads_to = Lists::of(self.blocks(), left_for);
+        let mut stacks = vec![None; self.blocks()];
+        let writes = Writes::of(self, may_stop);
+        // The root for which each block was last looked through.
+        let mut seen = vec![u32::MAX; self.blocks()];
+        let mut last_write = vec![0; needed.len()];
+        let mut reads = Vec::new();
+        for blocks in self.functions.windows(2) {
+            let blocks = blocks[0] as usize..blocks[1] as usize;
+            let follows = self.follow_pushes(
+                blocks.clone(),
+                &leads_to,
+                may_stop,
+                &mut stacks,
+                needed,
+                pushed,
+            );
+            let events =
+                &self.events[self.starts[blocks.start] as usize..self.starts[blocks.end] as usize];
+            if !follows || events.contains(&Event::KeepAll) {
+                for event in events {
+                    if let Event::Open(root)
+                    | Event::Read(root)
+                    | Event::Push(root)
+                    | Event::Pop(root)
+                    | Event::Keep(root) = event
+                    {
+                        needed[*root as usize] = true;
+                    }
+                }
+                continue;
+            }
+            // Reads that nothing in their own block decides about.
+            reads.clear();
+            for block in blocks.clone() {
+                // Places are counted from 1.
+                let start = self.starts[block] as usize + 1;
+                let mut last_stop = 0;
+                for (at, event) in (start..).zip(self.events_of(block)) {
+                    match event {
+                        Event::Stop => last_stop = at,
+                        Event::Call(callee) if may_stop[callee.place()] => last_stop = at,
+                        Event::Open(root) | Event::Write(root) => last_write[*root as usize] = at,
+                        Event::Keep(root) => needed[*root as usize] = true,
+                        Event::Read(root) if needed[*root as usize] => {}
+                        Event::Read(root) if last_write[*root as usize] >= start.max(last_stop) => {
+                        }
+                        Event::Read(root) if last_stop > 0 => needed[*root as usize] = true,
+                        Event::Read(root) => reads.push((*root, block as u32)),
+                        _ => {}
+                    }
+                }
+            }
+            // Those of one root share what was seen, so they come one after
+            // the other.
+            reads.sort_unstable();
+            reads.dedup();
+            for (root, block) in &reads {
+                if !needed[*root as usize]
+                    && self.is_stopped_before(*root, *block, blocks.start, &writes, &mut seen)
+                {
+                    needed[*root as usize] = true;
+                }
+            }
+        }
+    }
+
+    /// Whether the collector may run between a write of `root` and the start
+    /// of `block`, in the function that begins with the block `first`.
+    fn is_stopped_before(
+        &self,
+        root: u32,
+        block: u32,
+        first: usize,
+        writes: &Writes,
+        seen: &mut [u32],
+    ) -> bool {
+        let mut open = vec![block];
+        while let Some(block) = open.pop() {
+            if block as usize == first {
+                // Nothing is known about where it comes from.
+                return true;
+            }
+            for from in self.entered_from.get(block as usize) {
+                if std::mem::replace(&mut seen[*from as usize], root) == root
+                    || writes.last.get(*from as usize).contains(&root)
+                {
+                    continue;
+                }
+                if writes.stops[*from as usize] {
+                    return true;
+                }
+                open.push(*from);
+            }
+        }
+        false
+    }
+
+    /// Go through a function with the machine stack: join the roots that may
+    /// be popped by the same code, and find those that need cells. Answers
+    /// false when some pop finds nothing on the stack.
+    fn follow_pushes(
+        &self,
+        blocks: std::ops::Range<usize>,
+        leads_to: &Lists,
+        may_stop: &[bool],
         // The stack where each block starts, once a way there is known. Ways
         // may bring stacks of different heights to a label if one of them has
         // set the stack pointer back; what they share is below.
@@ -367,16 +536,20 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
         // The collector may have run since a root was pushed if it may have run
         // since a later one was. So the height up to which that is the case
         // tells it for all of them.
-        let mut stacks: Vec<Option<(Stack, u32)>> = vec![None; self.starts.len()];
+        stacks: &mut [Option<(Stack, u32)>],
+        needed: &mut [bool],
+        pushed: &mut Pushed,
+    ) -> bool {
         let mut nodes = Stacks::default();
-        let mut open = vec![0];
-        stacks[0] = Some((EMPTY, 0));
+        let mut open = vec![blocks.start as u32];
+        stacks[blocks.start] = Some((EMPTY, 0));
         while let Some(block) = open.pop() {
+            let block = block as usize;
             let (mut stack, mut stopped) = stacks[block].expect("a block that is reached");
             for event in self.events_of(block) {
                 match event {
                     Event::Stop => stopped = nodes.height(stack),
-                    Event::Call(callee) if (self.may_stop)(*callee) => {
+                    Event::Call(callee) if may_stop[callee.place()] => {
                         stopped = nodes.height(stack);
                     }
                     Event::Push(root) => stack = nodes.push(stack, *root),
@@ -392,20 +565,20 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
                     _ => {}
                 }
             }
-            for next in &leads_to[block] {
-                let known = stacks[*next];
+            for next in leads_to.get(block) {
+                let known = stacks[*next as usize];
                 let joined = known.map_or((stack, stopped), |(known, before)| {
                     let shared = nodes.join(known, stack, pushed);
                     (shared, before.max(stopped).min(nodes.height(shared)))
                 });
                 if known != Some(joined) {
-                    stacks[*next] = Some(joined);
+                    stacks[*next as usize] = Some(joined);
                     open.push(*next);
                 }
             }
         }
         // Nothing is known about where the others come from.
-        for block in (0..stacks.len()).filter(|block| stacks[*block].is_none()) {
+        for block in blocks.filter(|block| stacks[*block].is_none()) {
             for event in self.events_of(block) {
                 if let Event::Push(root) | Event::Pop(root) = event {
                     needed[*root as usize] = true;
@@ -414,74 +587,38 @@ impl<'a, F: Fn(Label) -> bool> Function<'a, F> {
         }
         true
     }
+}
 
-    fn events_of(&self, block: usize) -> &'a [Event] {
-        let end = self.starts.get(block + 1).copied();
-        &self.events[self.starts[block]..end.unwrap_or(self.events.len())]
-    }
+/// What a way through a whole block means for the roots.
+struct Writes {
+    /// For each block the roots written behind its last stop.
+    last: Lists,
+    /// For each block whether it has a stop.
+    stops: Vec<bool>,
+}
 
-    fn find_needed(&self, needed: &mut [bool], pushed: &mut Pushed) {
-        let keep_all = !self.follow_pushes(needed, pushed) || self.events.contains(&Event::KeepAll);
-        // The root for which each block was last looked through.
-        let mut seen = vec![u32::MAX; self.starts.len()];
-        // Reads of one root share what was seen, so they come one after the
-        // other.
-        let mut reads: Vec<(u32, usize)> = Vec::new();
-        for (at, event) in self.events.iter().enumerate() {
-            match event {
-                Event::Open(root) | Event::Read(root) | Event::Push(root) | Event::Pop(root)
-                    if keep_all =>
-                {
-                    needed[*root as usize] = true;
-                }
-                Event::Keep(root) => needed[*root as usize] = true,
-                Event::Read(root) => reads.push((*root, at)),
-                _ => {}
-            }
-        }
-        reads.sort_unstable();
-        for (root, read) in reads {
-            if !needed[root as usize] && self.is_stopped_before(root, read, &mut seen) {
-                needed[root as usize] = true;
-            }
-        }
-    }
-
-    /// Whether the collector may run between a write of `root` and the read at
-    /// `read`.
-    fn is_stopped_before(&self, root: u32, read: usize, seen: &mut [u32]) -> bool {
-        let mut open = vec![read];
-        while let Some(end) = open.pop() {
-            let block = self.block_of[end] as usize;
-            let start = self.starts[block];
-            let mut written = false;
-            for event in self.events[start..=end].iter().rev() {
+impl Writes {
+    fn of(flow: &Flow<'_>, may_stop: &[bool]) -> Self {
+        let mut stops = vec![false; flow.blocks()];
+        let mut writes: Vec<(u32, u32)> = Vec::new();
+        for (block, stops) in stops.iter_mut().enumerate() {
+            let first = writes.len();
+            for event in flow.events_of(block) {
                 match event {
-                    Event::Stop => return true,
-                    Event::Call(callee) if (self.may_stop)(*callee) => return true,
-                    Event::Open(it) | Event::Write(it) if *it == root => {
-                        written = true;
-                        break;
+                    Event::Open(root) | Event::Write(root) => writes.push((block as u32, *root)),
+                    Event::Call(callee) if !may_stop[callee.place()] => {}
+                    Event::Stop | Event::Call(_) => {
+                        *stops = true;
+                        writes.truncate(first);
                     }
                     _ => {}
                 }
             }
-            if written {
-                continue;
-            }
-            if block == 0 {
-                // Nothing is known about where it comes from.
-                return true;
-            }
-            for from in &self.entered_from[block] {
-                let block = self.block_of[*from] as usize;
-                if seen[block] != root {
-                    seen[block] = root;
-                    open.push(*from);
-                }
-            }
         }
-        false
+        Self {
+            last: Lists::of(flow.blocks(), writes.iter().copied()),
+            stops,
+        }
     }
 }
 

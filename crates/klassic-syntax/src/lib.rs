@@ -769,6 +769,10 @@ pub fn written_name(name: &str) -> &str {
 
 /// A text with each name in it as the program writes it.
 pub fn with_written_names(text: &str) -> String {
+    // Most names have nothing to change, and one character is found fastest.
+    if !text.contains('_') {
+        return text.to_owned();
+    }
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(MODULE_ENDING) {
@@ -1061,7 +1065,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
-        let mut tokens: Vec<Token> = Vec::new();
+        // Room for most texts, so that it is not moved again and again. What is
+        // not used costs nothing.
+        let mut tokens: Vec<Token> = Vec::with_capacity(self.input.len() / 2);
         loop {
             let mut token = self.next_token()?;
             // Behind a `.` or a `def` a keyword is a name like any other:

@@ -664,7 +664,7 @@ mod tests {
         }
         let mut offsets = String::from("main\t0\n");
         for (name, label) in names.iter().zip(labels) {
-            offsets.push_str(&format!("{name}\t{}\n", a.labels[label.0].unwrap()));
+            offsets.push_str(&format!("{name}\t{}\n", a.labels[label.place()].unwrap()));
         }
         use crate::gc_atomic_tests::Operation;
         for (name, operation) in [
