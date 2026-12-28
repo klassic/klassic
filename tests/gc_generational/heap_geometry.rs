@@ -194,6 +194,7 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
             "enum Tree { case Leaf; case Node(left: Tree, right: Tree, value: Int) }\n\
              def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1), depth)\n\
              def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, r, v) => v + sum(l) + sum(r) }\n\
+             val more = range(0, 64).map((n) => make(15))\n\
              val kept = make(20)\n\
              val arrays: Array<Array<Tree>> = Array#empty()\n\
              mutable total = 0\n\
@@ -205,11 +206,11 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
                i += 1\n\
              }\n\
              foreach(a in arrays) { total += sum(a[0]) + sum(a[19999]) }\n\
-             println(\"#{total} #{sum(kept)}\")\n",
+             println(\"#{total} #{sum(kept)} #{more.size()}\")\n",
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"6199560 2097130\n");
+        assert_eq!(run.stdout, b"6199560 2097130 64\n");
         gc_stats(&stderr)["young_extensions"]
     };
     // How far the trace is by then depends on how the threads ran.
