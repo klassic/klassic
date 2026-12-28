@@ -177,19 +177,27 @@ impl NodeInfo {
         }
     }
 
-    /// Like `record`, at an address where another expression may have been.
-    fn record_new(&mut self, expr: &Expr, ty: &Type) {
+    /// Forget what is known about `expr`, which is checked again, or about
+    /// what was at its address before.
+    pub(super) fn forget(&mut self, expr: &Expr) {
+        self.forget_one(expr);
+        expr.for_each_child(&mut |child| self.forget(child));
+    }
+
+    fn forget_one(&mut self, expr: &Expr) {
         let key = key(expr);
+        self.types.remove(&key);
         self.adapted.remove(&key);
         self.literals.remove(&key);
-        for marked in [
-            &mut self.builtins,
-            &mut self.class_methods,
-            &mut self.present,
-        ] {
-            marked.remove(&key);
-        }
-        self.types.insert(key, ty.clone());
+        self.builtins.remove(&key);
+        self.class_methods.remove(&key);
+        self.present.remove(&key);
+    }
+
+    /// Like `record`, at an address where another expression may have been.
+    pub(super) fn record_new(&mut self, expr: &Expr, ty: &Type) {
+        self.forget_one(expr);
+        self.types.insert(key(expr), ty.clone());
     }
 
     pub(super) fn mark_builtin(&mut self, expr: &Expr) {
@@ -218,6 +226,19 @@ impl NodeInfo {
 }
 
 impl TypeChecker {
+    /// What the lowering reads about `expr`, to compare two checks.
+    #[cfg(debug_assertions)]
+    pub(super) fn facts_at(&self, expr: &Expr) -> (Option<String>, bool, [bool; 3]) {
+        let (nodes, key) = (&self.numeric, key(expr));
+        (
+            self.node_type(expr)
+                .map(|ty| concrete_annotation(&ty).unwrap_or_else(|| "open".to_owned())),
+            nodes.adapted.contains_key(&key),
+            [&nodes.builtins, &nodes.class_methods, &nodes.present]
+                .map(|marked| marked.contains(&key)),
+        )
+    }
+
     pub(super) fn install_numeric_conversions(&mut self) {
         for (name, ty) in CONVERSIONS {
             self.declare_mono(
@@ -1351,6 +1372,9 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
     methods
 }
 
+/// Expressions by their places in the program.
+type Placed = Vec<(usize, Expr)>;
+
 /// Whether `resolve_dispatch` would change `expr`, which `checker` has checked.
 pub(super) fn has_dispatch(expr: &Expr, checker: &mut TypeChecker) -> bool {
     let methods = dispatch_candidates(expr, checker);
@@ -1367,10 +1391,13 @@ pub(super) fn has_dispatch(expr: &Expr, checker: &mut TypeChecker) -> bool {
 /// adding a copy of each method used that way. The backends dispatch on the
 /// kind of the value they see, which cannot tell an `Int64` from an `Int32`.
 /// `checker` has checked `expr`.
-pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) {
+///
+/// Answers what `CheckedProgram::check_changed` takes: the expressions of the
+/// program that changed, taken out of it, and the functions to add.
+pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) -> (Placed, Placed) {
     let methods = dispatch_candidates(expr, checker);
     let Expr::Block { expressions, .. } = expr else {
-        return;
+        return Default::default();
     };
     let mut existing: HashSet<String> = expressions
         .iter()
@@ -1384,19 +1411,23 @@ pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) {
         methods,
         used: Vec::new(),
     };
-    for expression in expressions.iter_mut() {
+    let mut changed = Vec::new();
+    for (index, expression) in expressions.iter_mut().enumerate() {
+        let used = dispatch.used.len();
         dispatch.visit(expression);
-    }
-    let mut added = dispatch.used;
-    // Insert from the back so the earlier indexes stay valid.
-    added.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
-    for (index, function) in added {
-        if let Expr::DefDecl { name, .. } = &function
-            && existing.insert(name.clone())
-        {
-            expressions.insert(index + 1, function);
+        if dispatch.used.len() > used {
+            let span = expression.span();
+            let new = std::mem::replace(expression, Expr::Unit { span });
+            changed.push((index, new));
         }
     }
+    let mut added = dispatch.used;
+    added.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+    added.retain(|(_, function)| {
+        matches!(function, Expr::DefDecl { name, .. } if existing.insert(name.clone()))
+    });
+    added.reverse();
+    (changed, added)
 }
 
 struct Candidate {

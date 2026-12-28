@@ -288,8 +288,10 @@ impl TypeChecker {
 
     /// Notice a method whose type is not known before something uses it.
     pub(super) fn note_open_method(&mut self, ty: &Type, generalized: &[GenericVar]) {
+        let open = free_vars(ty).iter().any(|var| !generalized.contains(var));
+        self.has_open_method |= open;
         if let Some(calls) = &mut self.method_calls {
-            calls.tangled |= free_vars(ty).iter().any(|var| !generalized.contains(var));
+            calls.tangled |= open;
         }
     }
 

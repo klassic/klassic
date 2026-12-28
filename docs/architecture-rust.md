@@ -93,6 +93,10 @@ of it goes into checking types. What keeps it short:
 - `CheckedProgram` (`klassic-types/src/checked.rs`) is a program with what its
   check found out. The passes after the check ask it instead of checking again;
   only a pass that changed the program makes a new one.
+  After copying generic functions and resolving methods, only what changed is checked
+  (`check_changed`): a function that is the same and uses names of the same types keeps
+  what was found out about it (`again.rs` in `klassic-types`). A debug build checks
+  everything as well and compares the two.
 - The generator goes through a program twice, first to find out which references
   need a place in the frame (`Known`). `klassic check` leaves out the second time.
   What both need to know about the whole program is found out once (`Facts`). The

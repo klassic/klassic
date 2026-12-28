@@ -439,11 +439,33 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
         }
         let uses = checked.uses(defaults);
         with_operators |= !checked.reached_operators().is_empty();
-        let specialized = copy_for_sized_types(checked.expr(), &uses, with_operators, next_id)
-            .or_else(|| specialize_round(checked.expr(), &uses, &mut copies, next_id));
-        let copied = specialized.is_some();
-        let checked = match specialized {
-            Some(mut specialized) => {
+        let mut copied = true;
+        let sized = copy_for_sized_types(checked.expr(), &uses, with_operators, next_id);
+        let checked = match sized {
+            None => match specialize_round(checked.expr(), &uses, &mut copies, next_id) {
+                Some(copies) if with_operators => {
+                    let specialized = copies.put_into(checked.expr().clone());
+                    Err((checked, specialized))
+                }
+                Some(copies) => {
+                    original.get_or_insert_with(|| checked.expr().clone());
+                    match checked.check_changed(copies.changed, copies.added) {
+                        Ok(checked) => Ok(checked),
+                        Err(failed) => {
+                            return Program::Unchecked(original.unwrap_or(failed.0));
+                        }
+                    }
+                }
+                None => {
+                    copied = false;
+                    Ok(checked)
+                }
+            },
+            Some(specialized) => Err((checked, specialized)),
+        };
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err((checked, mut specialized)) => {
                 original.get_or_insert(checked.into_expr());
                 // The operators in a copy can stand for methods, now that it has types.
                 let arranged = if with_operators {
@@ -462,7 +484,6 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
                     }
                 }
             }
-            None => checked,
         };
         // Extension and type class methods become plain functions, which the
         // next round can copy, once their receiver's type is concrete.
@@ -471,7 +492,10 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
             Ok(checked) => return Program::Checked(checked),
             Err(dispatch) => {
                 original = original.or(dispatch.before);
-                Program::Unchecked(dispatch.after)
+                match dispatch.after {
+                    Ok(checked) => Program::Checked(checked),
+                    Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0)),
+                }
             }
         };
     }
@@ -607,8 +631,8 @@ fn specialize_round(
     uses: &ProgramUses,
     specializations: &mut Copies,
     next_id: &mut usize,
-) -> Option<Expr> {
-    let Expr::Block { expressions, span } = expr else {
+) -> Option<Specialized> {
+    let Expr::Block { expressions, .. } = expr else {
         return None;
     };
     let definitions = || {
@@ -809,15 +833,20 @@ fn specialize_round(
             Expr::DefDecl { .. } | Expr::ExtensionDeclaration { .. }
         )
     });
-    let mut out = Vec::with_capacity(expressions.len() + new_defs.len() + method_copies.len());
+    let mut out = Specialized::default();
     for (index, expression) in expressions.iter().enumerate() {
         let enclosing = match expression {
             Expr::DefDecl { name, .. } => Some(name.clone()),
             _ => None,
         };
-        let mut rewritten = expression.clone();
-        rename_sites(&mut rewritten, &enclosing, &mut renames);
-        out.push(rewritten);
+        if renames.concerns(&enclosing) {
+            let mut rewritten = expression.clone();
+            let before = renames.done;
+            rename_sites(&mut rewritten, &enclosing, &mut renames);
+            if renames.done > before {
+                out.changed.push((index, rewritten));
+            }
+        }
         if let Some(name) = &enclosing
             && let Some(copies) = new_defs.remove(name)
         {
@@ -829,17 +858,44 @@ fn specialize_round(
                     _ => None,
                 };
                 rename_sites(&mut copy, &copy_name, &mut renames);
-                out.push(copy);
+                out.added.push((index, copy));
             }
         }
         if Some(index) == last_definition {
-            out.append(&mut method_copies);
+            let copies = method_copies.drain(..);
+            out.added.extend(copies.map(|copy| (index, copy)));
         }
     }
-    Some(Expr::Block {
-        expressions: out,
-        span: *span,
-    })
+    Some(out)
+}
+
+/// What a round of `specialize_round` does to the expressions of a program, by
+/// their places, in ascending order.
+#[derive(Default)]
+struct Specialized {
+    /// What some expressions become.
+    changed: Vec<(usize, Expr)>,
+    /// Functions that go behind some.
+    added: Vec<(usize, Expr)>,
+}
+
+impl Specialized {
+    fn put_into(self, mut program: Expr) -> Expr {
+        if let Expr::Block { expressions, .. } = &mut program {
+            for (index, expression) in self.changed {
+                expressions[index] = expression;
+            }
+            let mut added = self.added.into_iter().peekable();
+            let before = std::mem::take(expressions);
+            for (index, expression) in before.into_iter().enumerate() {
+                expressions.push(expression);
+                while let Some((_, copy)) = added.next_if(|(behind, _)| *behind == index) {
+                    expressions.push(copy);
+                }
+            }
+        }
+        program
+    }
 }
 
 /// Where a function or method is used: the top-level `def` around it and the
@@ -935,6 +991,10 @@ impl UseOrder {
 struct Renames {
     /// The places alone: most names in a program are at none of them.
     places: HashSet<(usize, usize)>,
+    /// The functions they are in.
+    functions: HashSet<Option<String>>,
+    /// How many names were changed.
+    done: usize,
     everywhere: HashMap<(UseSite, String), String>,
     conflicting: HashSet<(UseSite, String)>,
     /// The copies for single uses at a place, see `UseOrder`.
@@ -949,6 +1009,7 @@ impl Renames {
             (usage.span.start, usage.span.end),
         );
         self.places.insert(site.1);
+        self.functions.insert(site.0.clone());
         let used = (site, usage.name.clone());
         if let Some(index) = index {
             self.ordered.entry(used).or_default().insert(index, copy);
@@ -975,6 +1036,11 @@ impl Renames {
         self.everywhere.is_empty() && self.ordered.is_empty()
     }
 
+    /// Whether something in the function `enclosing` may be called differently.
+    fn concerns(&self, enclosing: &Option<String>) -> bool {
+        self.functions.contains(enclosing)
+    }
+
     /// What the next use of `name` at `span` in `enclosing` is to be called.
     fn next(&mut self, enclosing: &Option<String>, span: Span, name: &str) -> Option<String> {
         let place = (span.start, span.end);
@@ -985,9 +1051,13 @@ impl Renames {
         if let Some(copies) = self.ordered.get(&used) {
             let met = self.met.entry(used).or_default();
             *met += 1;
-            return copies.get(&(*met - 1)).cloned();
+            let copy = copies.get(&(*met - 1)).cloned();
+            self.done += usize::from(copy.is_some());
+            return copy;
         }
-        self.everywhere.get(&used).cloned()
+        let copy = self.everywhere.get(&used).cloned();
+        self.done += usize::from(copy.is_some());
+        copy
     }
 }
 

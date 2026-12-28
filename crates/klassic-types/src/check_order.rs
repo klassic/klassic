@@ -10,19 +10,23 @@ use klassic_syntax::Expr;
 
 use super::proof::each_name;
 
-pub(super) struct CheckOrder {
+pub(super) struct CheckOrder<'a> {
     /// The positions of the expressions in the order to check them in.
     pub(super) positions: Vec<usize>,
     /// The functions that something checked before them uses: those that call
     /// each other, for example.
     pub(super) used_early: HashSet<String>,
+    /// The names declared here that each expression uses.
+    pub(super) used: Vec<HashSet<&'a str>>,
+    /// Those declared more than once, or with another meaning before.
+    pub(super) ambiguous: HashSet<&'a str>,
 }
 
 /// The order to check `expressions` in. Types come first, so that they can be
 /// used above their declaration. Everything else that is not a function keeps
 /// its place. `is_bound` says whether a name means something before any
 /// of them is declared.
-pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> CheckOrder {
+pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool) -> CheckOrder<'_> {
     let mut declared: HashMap<&str, usize> = HashMap::default();
     for expression in expressions {
         if let Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } = expression {
@@ -98,9 +102,17 @@ pub(super) fn check_order(expressions: &[Expr], is_bound: impl Fn(&str) -> bool)
         );
         checked.extend(own);
     }
+    let mut ambiguous = HashSet::default();
+    for (name, count) in declared {
+        if count > 1 || is_bound(name) {
+            ambiguous.insert(name);
+        }
+    }
     CheckOrder {
         positions,
         used_early,
+        used,
+        ambiguous,
     }
 }
 

@@ -409,6 +409,10 @@ struct TypeChecker {
     reached_operators: HashSet<String>,
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
+    /// Whether a method has a type that something else decides.
+    has_open_method: bool,
+    /// What an earlier check found out about functions that are still the same.
+    earlier: Option<Box<again::Earlier>>,
     installing_builtins: bool,
     /// What `program_notes` looks for, when it runs.
     notes: Option<notes::Notes>,
@@ -675,6 +679,7 @@ pub fn builtin_names() -> HashSet<String> {
         .collect()
 }
 
+mod again;
 mod builtin_docs;
 pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
 mod check_order;
@@ -2169,7 +2174,7 @@ impl TypeChecker {
                 let mut last = Type::Unit;
                 let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
                 let mut announced = false;
-                for position in order.positions {
+                for &position in &order.positions {
                     let expression = &expressions[position];
                     // Once the types are known, so are the methods whose types
                     // are written, wherever they are declared.
@@ -2181,6 +2186,9 @@ impl TypeChecker {
                     {
                         announced = true;
                         self.announce_all_methods(expressions);
+                    }
+                    if self.earlier.is_some() && self.is_known(position, expression, &order) {
+                        continue;
                     }
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
