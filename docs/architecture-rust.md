@@ -39,7 +39,9 @@ takes the same path:
    like a builtin. `arguments.rs` puts named arguments in order and fills in
    default values; for methods, `arrange_method_calls` in `klassic-types` does
    it by the type of the receiver, and turns operators that stand for extension
-   methods into calls of them (`operators.rs`).
+   methods into calls of them (`operators.rs`). That needs a type check of its
+   own, which passes over closed functions with nothing to arrange; if a mistake
+   turns up later, the program is compiled again without passing over any.
    For `klassic test --coverage`, `coverage.rs` then puts a probe in front of
    every statement and body a user wrote, as ordinary code.
 4. The checker runs on the whole program. `check_order.rs` has it check a

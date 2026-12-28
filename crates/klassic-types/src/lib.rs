@@ -3293,7 +3293,11 @@ impl TypeChecker {
                 let constraints_before = self.inferred_constraints.len();
                 let outside = self.promised.len();
                 self.promised.extend(resolved_constraints.iter().cloned());
-                let body_type = self.infer_returning_body(body, &return_type, &named);
+                let body_type = if self.skims(expr, &param_types, &return_type) {
+                    Ok(return_type.clone())
+                } else {
+                    self.infer_returning_body(body, &return_type, &named)
+                };
                 self.promised.truncate(outside);
                 let body_type = body_type?;
                 self.pop_scope();
@@ -6629,7 +6633,11 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
-            let body_type = self.infer_returning_body(body, &return_type, &named)?;
+            let body_type = if self.skims(method, &param_types, &return_type) {
+                return_type.clone()
+            } else {
+                self.infer_returning_body(body, &return_type, &named)?
+            };
             self.pop_scope();
 
             let body_type = self.fit(body, body_type, &return_type)?;
@@ -6648,6 +6656,7 @@ impl TypeChecker {
                     *span,
                 )?;
             self.note_method(*span, &final_type, type_params, &named);
+            self.note_open_method(&final_type, &generalized_vars);
             let stored = StoredType {
                 ty: final_type,
                 generalized_vars,
