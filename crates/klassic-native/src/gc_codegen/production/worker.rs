@@ -314,6 +314,12 @@ fn free_and_needed<E: PortableAsm>(a: &mut E) {
 fn pay_assist<E: PortableAsm>(a: &mut E) {
     let some = a.create_text_label();
     let bounded = a.create_text_label();
+    // In a full collection the survivors need every free page of Young that they
+    // can get: Old may have no room for more.
+    let full = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(super::RT_FULL));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, full);
     free_and_needed(a);
     a.push_reg(R::V0);
     a.mov_reg_reg(R::V0, R::V1);
@@ -331,6 +337,7 @@ fn pay_assist<E: PortableAsm>(a: &mut E) {
     super::threads::ALLOCATED.load(a, R::V1);
     a.add_reg_reg(R::V0, R::V1);
     super::threads::PAID.store(a, R::V0);
+    a.bind_text_label(full);
 }
 
 /// Jump to `target` while this mutator allocates what `pay_assist` allowed.

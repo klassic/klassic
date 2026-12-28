@@ -159,9 +159,14 @@ pub(super) fn backlog_pages<E: PortableAsm>(a: &mut E) {
     let chain_b = a.create_text_label();
     let seen = a.create_text_label();
     // Chain A above what the last pass saw, but no more than have copies.
+    // A full collection counts fresh pages too: they take the room of its
+    // survivors, so allocation has to help.
     a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
     a.load_ptr(R::V1, R::V3, d(SEEN_A));
     a.sub_reg_reg(R::V0, R::V1);
+    a.load_ptr(R::V1, R::V3, d(super::RT_FULL));
+    a.test_reg_reg(R::V1, R::V1);
+    a.jcc_label(C::NotEqual, copies);
     a.load_ptr(R::V1, R::V3, d(COPY_PAGES));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Less, copies);

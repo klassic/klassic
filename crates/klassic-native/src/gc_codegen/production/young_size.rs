@@ -23,7 +23,9 @@
 //! so what a smaller semispace leaves alone is the upper part of the range.
 //! With a soft max or an uncommit policy (`bounds.rs`) the size is fixed:
 //! those have rules of their own for the memory in use.
-use super::{HeapGeometry, Labels, RT_MARK_TRIGGER_PAGES, Runtime, d, director, store_rt_imm, young_lane};
+use super::{
+    HeapGeometry, Labels, RT_MARK_TRIGGER_PAGES, Runtime, d, director, store_rt_imm, young_lane,
+};
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -148,11 +150,7 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
 /// top are complete, and all pages of the smaller space can count as bound
 /// from the bottom. The slots above it name free pages since the last flip
 /// (`collect::plan_young_destination`). Clobbers the caller-saved registers.
-pub(super) fn extend<E: PortableAsm>(
-    a: &mut E,
-    l: &Labels<E::TextLabel>,
-    retry: E::TextLabel,
-) {
+pub(super) fn extend<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, retry: E::TextLabel) {
     let g = &l.geo;
     if !varies(g) || l.worker.is_none() {
         return;

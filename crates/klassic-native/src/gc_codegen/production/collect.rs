@@ -437,6 +437,7 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::old_lab::at_old_only_flip(a);
     super::sparse_old::open(a, l, false);
     a.load_ptr(R::V0, R::V3, d(super::sparse_old::LIMIT));
     a.test_reg_reg(R::V0, R::V0);

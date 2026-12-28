@@ -200,6 +200,7 @@ pub(super) struct Runtime {
     /// which the running full collection stops taking new ones.
     pub(super) old_lab_tail_bytes: u64,
     pub(super) old_lab_tail_limit: u64,
+    pub(super) old_lab_used_from: u64,
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
     pub(super) old_neutralized: u64,
