@@ -9,7 +9,7 @@
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::Span;
-use klassic_syntax::{Expr, TypeAnnotation};
+use klassic_syntax::{DefDetails, Expr, TypeAnnotation};
 
 use crate::expr_walk::{free_names, make_names_unique};
 
@@ -77,7 +77,7 @@ pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
     for (index, expression) in expressions.iter().enumerate() {
         match expression {
             Expr::TheoremDeclaration { name, .. } | Expr::AxiomDeclaration { name, .. } => {
-                proofs.insert(name.clone(), index);
+                proofs.insert((**name).clone(), index);
             }
             _ => {}
         }
@@ -116,14 +116,16 @@ pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
         };
         let function = Expr::DefDecl {
             name,
-            type_params: Vec::new(),
-            constraints: Vec::new(),
-            params: params.clone(),
-            param_annotations: param_annotations.clone(),
-            return_annotation: None,
+            details: Box::new(DefDetails {
+                type_params: Vec::new(),
+                constraints: Vec::new(),
+                params: params.clone().into(),
+                param_annotations: param_annotations.clone().into(),
+                return_annotation: None,
+                deprecated: None,
+                test: false,
+            }),
             body: proposition.clone(),
-            deprecated: None,
-            test: false,
             span: *span,
         };
         pending.extend(free_names(&function));
@@ -167,15 +169,14 @@ fn function_makers(expressions: &[Expr]) -> HashMap<String, Maker> {
         .filter_map(|expression| match expression {
             Expr::DefDecl {
                 name,
-                params,
-                param_annotations,
+                details,
                 body,
                 ..
             } if returns_lambda(body) && !recursive(name) => Some((
                 name.clone(),
                 Maker {
-                    params: params.clone(),
-                    param_annotations: param_annotations.clone(),
+                    params: details.params.clone(),
+                    param_annotations: details.param_annotations.clone(),
                     body: body.as_ref().clone(),
                 },
             )),
@@ -312,8 +313,8 @@ impl Expander {
                 body,
                 ..
             } => (
-                params.clone(),
-                param_annotations.clone(),
+                params.to_vec(),
+                param_annotations.to_vec(),
                 body.as_ref().clone(),
             ),
             _ => return,
@@ -339,8 +340,8 @@ impl Expander {
     ) -> Expr {
         // The parameters get fresh names along with everything else.
         let mut function = Expr::Lambda {
-            params: params.to_vec(),
-            param_annotations: vec![None; params.len()],
+            params: params.to_vec().into(),
+            param_annotations: vec![None; params.len()].into(),
             body: Box::new(body),
             span,
         };
@@ -388,7 +389,7 @@ impl Expander {
                 expressions.push(Expr::VarDecl {
                     mutable: false,
                     name: param,
-                    annotation,
+                    annotation: annotation.map(Box::new),
                     value: Box::new(argument),
                     span,
                 });

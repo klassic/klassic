@@ -65,8 +65,8 @@ impl Adder<'_> {
     fn visit(&mut self, expr: &mut Expr) {
         match expr {
             // The tests are not what is tested.
-            Expr::DefDecl { test: true, .. }
-            | Expr::TheoremDeclaration { .. }
+            Expr::DefDecl { details, .. } if details.test => {}
+            Expr::TheoremDeclaration { .. }
             | Expr::AxiomDeclaration { .. }
             | Expr::TypeClassDeclaration { .. } => {}
             Expr::Block { expressions, .. } => {

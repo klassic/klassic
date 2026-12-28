@@ -158,9 +158,9 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
 
 /// Whether `each` is a function of the library that needs the class.
 fn needs_forms(each: &Expr, names: &Names, view: &UserSourceView) -> bool {
-    matches!(each, Expr::DefDecl { constraints, span, .. }
+    matches!(each, Expr::DefDecl { details, span, .. }
         if is_library_place(view, *span)
-            && constraints.iter().any(|each| each.class_name == names.class))
+            && details.constraints.iter().any(|each| each.class_name == names.class))
 }
 
 /// The functions and extension methods of the library that need the class:
@@ -199,7 +199,7 @@ fn without_forms(expr: Expr, view: &UserSourceView, names: &Names) -> Expr {
     };
     expressions.retain_mut(|each| match each {
         Expr::TypeClassDeclaration { name, .. } => *name != names.class,
-        Expr::InstanceDeclaration { class_name, .. } => *class_name != names.class,
+        Expr::InstanceDeclaration { class_name, .. } => **class_name != names.class,
         Expr::ExtensionDeclaration { methods, .. } => {
             methods.retain(|method| !needs_forms(method, names, view));
             true
@@ -347,7 +347,7 @@ fn with_forms<'a>(
                 class_name,
                 for_type_annotation,
                 ..
-            } if *class_name == names.class => {
+            } if **class_name == names.class => {
                 let name = for_type_annotation.text.trim().trim_start_matches('#');
                 name.split('<').next().map(str::trim)
             }

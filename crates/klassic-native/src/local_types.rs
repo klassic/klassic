@@ -120,7 +120,8 @@ impl Names {
                     .iter_mut()
                     .for_each(|field| text(&mut field.declared));
             }
-            Expr::RecordConstructor { name, .. } | Expr::TypeAlias { name, .. } => ty(name),
+            Expr::RecordConstructor { name, .. } => ty(name),
+            Expr::TypeAlias { name, .. } => ty(name),
             Expr::EnumDeclaration { name, variants, .. } => {
                 ty(name);
                 variants

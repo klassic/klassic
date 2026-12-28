@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use klassic_native::notes_for;
 use klassic_runtime::STDLIB_MODULES;
 use klassic_span::{SourceFile, Span};
-use klassic_syntax::{Expr, is_default_name, parse_source};
+use klassic_syntax::{DefDetails, Expr, is_default_name, parse_source};
 use klassic_types::TypeNote;
 
 use crate::project::source_files;
@@ -323,14 +323,20 @@ fn introduction_of(text: &str, items: &[Expr], header: Span) -> String {
 fn function(section: Section, item: &Expr, text: &str, notes: &[TypeNote]) -> Option<Entry> {
     let Expr::DefDecl {
         name,
+        details,
+        body,
+        span,
+    } = item
+    else {
+        return None;
+    };
+    let DefDetails {
         param_annotations,
         return_annotation,
-        body,
         deprecated,
         test: false,
-        span,
         ..
-    } = item
+    } = &**details
     else {
         return None;
     };

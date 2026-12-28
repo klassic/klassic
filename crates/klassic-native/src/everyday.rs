@@ -228,10 +228,10 @@ pub(crate) fn import_taken(
         expressions.insert(
             at,
             Expr::Import {
-                path: taken.module.to_owned(),
+                path: taken.module.to_owned().into(),
                 alias: None,
-                members: Some(taken.names.clone()),
-                excludes: Vec::new(),
+                members: Some(taken.names.clone().into()),
+                excludes: Vec::new().into(),
                 span: Span::new(base, base),
             },
         );

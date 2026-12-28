@@ -355,7 +355,7 @@ impl<M: Machine> Emitter<M> {
                 name, arguments, ..
             } => {
                 if let ValueType::Record(record) = parts.ty
-                    && self.records[record as usize].name == *name
+                    && self.records[record as usize].name == **name
                 {
                     return self.store_parts(parts, 0, arguments.iter());
                 }

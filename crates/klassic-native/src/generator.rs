@@ -20,8 +20,8 @@ use std::rc::Rc;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{
-    ArithOp, BinaryOp, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind, StringPart,
-    UnaryOp, is_tuple_name, written_name,
+    ArithOp, BinaryOp, DefDetails, ExitKind, Expr, MatchArm, NarrowKind, Pattern, ShiftKind,
+    StringPart, UnaryOp, is_tuple_name, written_name,
 };
 use klassic_types::numeric::UNSUPPORTED_PREFIX;
 
@@ -981,8 +981,8 @@ fn collect_scoped_assignments<'a>(
                 scope.truncate(depth);
             }
         }
-        Expr::Lambda { params, .. } | Expr::DefDecl { params, .. }
-            if params.iter().any(|param| param == name) => {}
+        function @ (Expr::Lambda { .. } | Expr::DefDecl { .. })
+            if function.parameters().iter().any(|param| param == name) => {}
         other => {
             for child in crate::expr_walk::children(other) {
                 collect_scoped_assignments(child, name, scope, out);
@@ -4423,13 +4423,13 @@ impl<M: Machine> Emitter<M> {
                 // `#Pair(1.5, 2.5)` made of it.
                 let inferred = self
                     .generic_records
-                    .with(name)
+                    .with(name.as_str())
                     .any(|record| record.fields.len() == arguments.len());
                 let concrete = if inferred {
                     None
                 } else {
                     self.records
-                        .places(name)
+                        .places(name.as_str())
                         .find(|place| self.records[*place].usable)
                 };
                 let Some(index) = concrete else {
@@ -4440,7 +4440,7 @@ impl<M: Machine> Emitter<M> {
                         fields: declared, ..
                     }) = self
                         .generic_records
-                        .with(name)
+                        .with(name.as_str())
                         .find(|record| record.fields.len() == arguments.len())
                         .cloned()
                     {
@@ -4836,7 +4836,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 // An immediately applied lambda literal, `((x) => x + 1)(3)`.
                 if let Expr::Lambda { params, body, .. } = callee.as_ref() {
-                    let index = self.intern_lambda(params.clone(), body.as_ref().clone());
+                    let index = self.intern_lambda(params.clone().into(), body.as_ref().clone());
                     return self.emit_inline_lambda_call(index, arguments, *span);
                 }
                 // `outer(2)(3)` where `outer` is a lambda returning a
@@ -9692,8 +9692,8 @@ impl<M: Machine> Emitter<M> {
                 span,
             }),
             arguments: vec![Expr::Lambda {
-                params: vec![format!("{base}_{acc}"), format!("{base}_{elem}")],
-                param_annotations: vec![None, None],
+                params: vec![format!("{base}_{acc}"), format!("{base}_{elem}")].into(),
+                param_annotations: vec![None, None].into(),
                 body: Box::new(body),
                 span,
             }],
@@ -10419,8 +10419,8 @@ impl<M: Machine> Emitter<M> {
             {
                 let shown = crate::en_ident("$shown", span);
                 let show = Expr::Lambda {
-                    params: vec!["$shown".to_string()],
-                    param_annotations: vec![None],
+                    params: vec!["$shown".to_string()].into(),
+                    param_annotations: vec![None].into(),
                     body: Box::new(crate::en_call("toString", vec![shown], span)),
                     span,
                 };
@@ -11700,7 +11700,7 @@ impl<M: Machine> Emitter<M> {
             },
             Expr::RecordConstructor { name, .. } => self
                 .records
-                .places(name)
+                .places(name.as_str())
                 .find(|place| self.records[*place].usable)
                 .map(|index| ValueType::Record(index as u32)),
             // `p.x` on a record: the field's declared type, which is what
@@ -12316,12 +12316,12 @@ impl<M: Machine> Emitter<M> {
             } => {
                 if let Some(index) = self
                     .records
-                    .places(name)
+                    .places(name.as_str())
                     .find(|place| self.records[*place].usable)
                     .filter(|_| {
                         !self
                             .generic_records
-                            .with(name)
+                            .with(name.as_str())
                             .any(|record| record.fields.len() == arguments.len())
                     })
                 {
@@ -12329,7 +12329,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let declared = self
                     .generic_records
-                    .with(name)
+                    .with(name.as_str())
                     .find(|record| record.fields.len() == arguments.len())
                     .cloned()?;
                 let mut typed = Vec::with_capacity(arguments.len());
@@ -13257,7 +13257,8 @@ impl<M: Machine> Emitter<M> {
                                     &mut HashSet::default(),
                                 );
                             }
-                            let index = self.intern_lambda(lambda_params.clone(), lambda_body);
+                            let index =
+                                self.intern_lambda(lambda_params.clone().into(), lambda_body);
                             callee_lambdas.push((param.clone(), index));
                             continue;
                         }
@@ -13355,7 +13356,8 @@ impl<M: Machine> Emitter<M> {
                 ..
             } = argument
             {
-                let index = self.intern_lambda(lambda_args.clone(), lambda_body.as_ref().clone());
+                let index =
+                    self.intern_lambda(lambda_args.clone().into(), lambda_body.as_ref().clone());
                 lambda_params.push((param.clone(), index));
                 continue;
             }
@@ -14151,7 +14153,7 @@ impl<M: Machine> Emitter<M> {
                 captured.push((param.clone(), slot, ty));
             }
             return Ok(Some(self.intern_lambda_capturing(
-                inner_params,
+                inner_params.into(),
                 inner_body,
                 captured,
             )));
@@ -14191,7 +14193,7 @@ impl<M: Machine> Emitter<M> {
             captured.push((param.clone(), slot, ty));
         }
         Ok(Some(self.intern_lambda_capturing(
-            lambda_params,
+            lambda_params.into(),
             lambda_body,
             captured,
         )))
@@ -14291,7 +14293,7 @@ impl<M: Machine> Emitter<M> {
                     let Expr::Lambda { params, body, .. } = value else {
                         unreachable!("checked in the guard");
                     };
-                    let index = self.intern_lambda(params.clone(), body.as_ref().clone());
+                    let index = self.intern_lambda(params.clone().into(), body.as_ref().clone());
                     mapping.push((field.clone(), index));
                 }
                 Some(mapping)
@@ -14557,7 +14559,7 @@ impl<M: Machine> Emitter<M> {
     /// hands its own lambda parameter on, so both spellings turn up.
     fn lambda_argument(&self, expr: &Expr) -> Option<(Vec<String>, Expr)> {
         match expr {
-            Expr::Lambda { params, body, .. } => Some((params.clone(), (**body).clone())),
+            Expr::Lambda { params, body, .. } => Some((params.clone().into(), (**body).clone())),
             Expr::Identifier { name, span } => {
                 let known = self.lookup_lambda(name);
                 if known.is_none()
@@ -15588,7 +15590,7 @@ impl<M: Machine> Emitter<M> {
                 // is compiled at each call site, where the parameter types
                 // are known from the arguments.
                 if fixed && let Expr::Lambda { params, body, .. } = value.as_ref() {
-                    let index = self.intern_lambda(params.clone(), body.as_ref().clone());
+                    let index = self.intern_lambda(params.clone().into(), body.as_ref().clone());
                     self.bind_lambda(name, index);
                     return Ok(());
                 }
@@ -15894,7 +15896,7 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             // is interned when one is named.
             emitter.generic_records.push(GenericRecord {
                 name: name.clone(),
-                params: type_params.clone(),
+                params: type_params.clone().into(),
                 fields: fields
                     .iter()
                     .map(|field| {
@@ -15967,7 +15969,7 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             // Only an enum with no parameters has one shape for every value.
             emitter.canonical_enum_shapes.push(None);
             emitter.enum_is_generic.push(!type_params.is_empty());
-            emitter.enum_type_params.push(type_params.clone());
+            emitter.enum_type_params.push(type_params.clone().into());
         }
     }
     // Pass 2: field types; undecodable declarations are marked
@@ -16058,9 +16060,7 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
     for expression in flattened {
         let Expr::DefDecl {
             name,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
             ..
@@ -16068,6 +16068,12 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
         else {
             continue;
         };
+        let DefDetails {
+            params,
+            param_annotations,
+            return_annotation,
+            ..
+        } = &**details;
         let mut signature = Vec::with_capacity(params.len());
         for (param, annotation) in params.iter().zip(param_annotations.iter()) {
             let Some(annotation) = annotation else {
@@ -16358,7 +16364,7 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
                     path,
                     alias: Some(alias),
                     ..
-                } if crate::is_builtin_module(path) => Some((alias.clone(), path.clone())),
+                } if crate::is_builtin_module(path) => Some((alias.to_string(), path.to_string())),
                 _ => None,
             })
             .collect(),
@@ -16410,8 +16416,8 @@ fn rename_instance_methods(mut program: Expr) -> Expr {
 fn rename_parameters(mut program: Expr) -> Expr {
     fn binds_any(expr: &Expr, names: &HashSet<String>) -> bool {
         let here = match expr {
-            Expr::DefDecl { params, .. } | Expr::Lambda { params, .. } => {
-                params.iter().any(|param| names.contains(param))
+            Expr::DefDecl { .. } | Expr::Lambda { .. } => {
+                expr.parameters().iter().any(|param| names.contains(param))
             }
             Expr::VarDecl { name, .. } | Expr::Foreach { binding: name, .. } => {
                 names.contains(name)

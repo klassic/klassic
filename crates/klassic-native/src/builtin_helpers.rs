@@ -13,7 +13,7 @@
 //! user program cannot spell, by using a `klassicBuiltin` prefix instead.
 
 use klassic_span::Span;
-use klassic_syntax::{Expr, MatchArm, Pattern};
+use klassic_syntax::{DefDetails, Expr, MatchArm, Pattern};
 
 use crate::expr_walk::map_children;
 
@@ -511,8 +511,8 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
                     })
                     .collect();
                 Expr::Lambda {
-                    param_annotations: vec![None; arity],
-                    params,
+                    param_annotations: vec![None; arity].into(),
+                    params: params.into(),
                     body: Box::new(math_call(helper, arguments, span)),
                     span,
                 }
@@ -525,34 +525,42 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             body,
             span,
         } => Expr::Lambda {
-            body: Box::new(cx.rewrite_under(params.clone(), *body)),
+            body: Box::new(cx.rewrite_under(params.clone().into(), *body)),
             params,
             param_annotations,
             span,
         },
         Expr::DefDecl {
-            deprecated,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
-        } => Expr::DefDecl {
-            deprecated,
-            test,
-            name,
-            type_params,
-            constraints,
-            body: Box::new(cx.rewrite_under(params.clone(), *body)),
-            params,
-            param_annotations,
-            return_annotation,
-            span,
-        },
+        } => {
+            let DefDetails {
+                deprecated,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = *details;
+            let body = cx.rewrite_under(params.clone(), *body);
+            Expr::DefDecl {
+                name,
+                details: Box::new(DefDetails {
+                    deprecated,
+                    test,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                }),
+                body: Box::new(body),
+                span,
+            }
+        }
         Expr::Foreach {
             binding,
             iterable,

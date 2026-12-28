@@ -130,8 +130,14 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
         .iter()
         .filter_map(|expression| match expression {
             Expr::DefDecl {
-                name, params, body, ..
-            } => Some((name.as_str(), (params.as_slice(), body.as_ref()))),
+                name,
+                details,
+                body,
+                ..
+            } => {
+                let params = &details.params;
+                Some((name.as_str(), (params.as_slice(), body.as_ref())))
+            }
             _ => None,
         })
         .collect();
@@ -265,12 +271,14 @@ fn arrange(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
                 }
             }
         }
-        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
+        Expr::DefDecl { .. } | Expr::Lambda { .. } => {
             let mut scope = Scope::inside(scope);
-            for param in params {
+            for param in expr.parameters() {
                 scope.remove(param);
             }
-            arrange(body, &scope)?;
+            if let Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } = expr {
+                arrange(body, &scope)?;
+            }
         }
         Expr::Foreach {
             binding,

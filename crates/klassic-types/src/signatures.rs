@@ -3,7 +3,7 @@
 //! argument is missing.
 
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::{Expr, TypeAnnotation, with_written_names};
+use klassic_syntax::{DefDetails, Expr, TypeAnnotation, with_written_names};
 
 use crate::builtin_docs::{builtin_doc, builtin_method_doc, without_first};
 use crate::has_builtin_method;
@@ -76,7 +76,7 @@ fn called_at(expr: &Expr, span: Span) -> Option<Called> {
         },
         Expr::RecordConstructor {
             name, span: here, ..
-        } if *here == span => return Some(Called::Record(name.clone())),
+        } if *here == span => return Some(Called::Record((**name).clone())),
         _ => {}
     }
     let mut found = None;
@@ -138,15 +138,14 @@ fn declarations(expr: &Expr, called: &Called, count: usize, known: &mut Vec<Stri
 }
 
 fn function(declared: &Expr, count: usize) -> Option<String> {
-    let Expr::DefDecl {
-        name,
+    let Expr::DefDecl { name, details, .. } = declared else {
+        return None;
+    };
+    let DefDetails {
         params,
         param_annotations,
         ..
-    } = declared
-    else {
-        return None;
-    };
+    } = &**details;
     let annotated = params
         .iter()
         .zip(param_annotations)

@@ -130,10 +130,13 @@ fn declare_shared(name: &str, declaration: &Expr) -> Expr {
     } = declaration
         && let Expr::VarDecl { annotation, .. } = &mut declared
     {
-        *annotation = Some(TypeAnnotation {
-            text: format!("Array<{}>", of.text),
-            span: of.span,
-        });
+        *annotation = Some(
+            TypeAnnotation {
+                text: format!("Array<{}>", of.text),
+                span: of.span,
+            }
+            .into(),
+        );
     }
     declared
 }

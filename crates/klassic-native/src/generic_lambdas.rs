@@ -277,7 +277,7 @@ impl Copier<'_, '_> {
         };
         if !usage.result_unknown {
             let text = format!("({}) => {}", usage.params.join(", "), usage.result);
-            *annotation = Some(written(&text, *span));
+            *annotation = Some(written(&text, *span).into());
         }
         let mut instances = WrittenInstances::new(&[]);
         if let Expr::Lambda {

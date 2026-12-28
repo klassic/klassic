@@ -35,7 +35,7 @@ use klassic_runtime::{
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
-    Expr, MODULE_PREFIX, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending,
+    DefDetails, Expr, MODULE_PREFIX, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending,
     parse_source, parse_source_at, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
@@ -1506,10 +1506,10 @@ fn collect_inlinable_imports(expr: &Expr, user_paths: &[String], out: &mut Vec<I
             ..
         } if stdlib_module_is_inlinable(path) || user_paths.contains(path) => {
             out.push(InlineImport {
-                path: path.clone(),
-                alias: alias.clone(),
-                members: members.clone(),
-                excludes: excludes.clone(),
+                path: (**path).clone(),
+                alias: alias.as_deref().cloned(),
+                members: members.as_deref().cloned(),
+                excludes: excludes.clone().into(),
                 span: *span,
             });
         }
@@ -1580,7 +1580,7 @@ fn private_names(parsed: &Expr) -> Vec<String> {
         single => Some(single),
     };
     match header {
-        Some(Expr::ModuleHeader { private, .. }) => private.clone(),
+        Some(Expr::ModuleHeader { private, .. }) => private.clone().into(),
         _ => Vec::new(),
     }
 }
@@ -1978,17 +1978,20 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             }
         }
         Expr::DefDecl {
-            deprecated: _,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
         } => {
+            let DefDetails {
+                deprecated: _,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = *details;
             // A function of the module gets its new name, and its body goes on
             // finding it there; one of a block is among the locals.
             let mangled = match scope.own.get(&name) {
@@ -2000,14 +2003,16 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
-                deprecated: None,
-                test,
                 name: mangled,
-                type_params,
-                constraints,
-                params,
-                param_annotations,
-                return_annotation,
+                details: Box::new(DefDetails {
+                    deprecated: None,
+                    test,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                }),
                 body: Box::new(rename_scope_expr(*body, scope, &body_locals)),
                 span,
             }
@@ -2260,17 +2265,20 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
 fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_name: &str) -> Expr {
     match method {
         Expr::DefDecl {
-            deprecated: _,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
         } => {
+            let DefDetails {
+                deprecated: _,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = *details;
             let mut body_locals = Locals::inside(locals);
             if !this_name.is_empty() {
                 body_locals.insert(this_name.to_string());
@@ -2279,14 +2287,16 @@ fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_na
                 body_locals.insert(param.clone());
             }
             Expr::DefDecl {
-                deprecated: None,
-                test,
                 name,
-                type_params,
-                constraints,
-                params,
-                param_annotations,
-                return_annotation,
+                details: Box::new(DefDetails {
+                    deprecated: None,
+                    test,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                }),
                 body: Box::new(rename_scope_expr(*body, scope, &body_locals)),
                 span,
             }
@@ -2951,28 +2961,35 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         },
         Expr::DefDecl {
-            deprecated,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             span,
-        } => Expr::DefDecl {
-            deprecated,
-            test,
-            name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
-            body: Box::new(desugar_extensions_with(*body, registry)),
-            span,
-        },
+        } => {
+            let DefDetails {
+                deprecated,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = *details;
+            Expr::DefDecl {
+                name,
+                details: Box::new(DefDetails {
+                    deprecated,
+                    test,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                }),
+                body: Box::new(desugar_extensions_with(*body, registry)),
+                span,
+            }
+        }
         Expr::Lambda {
             params,
             param_annotations,
@@ -3164,20 +3181,23 @@ fn desugar_extension_method(
     registry: &HashMap<String, Vec<String>>,
 ) -> Option<Expr> {
     let Expr::DefDecl {
-        deprecated: _,
-        test: _,
         name,
-        type_params,
-        constraints,
-        params,
-        param_annotations,
-        return_annotation,
+        details,
         body,
         span,
     } = method
     else {
         return None;
     };
+    let DefDetails {
+        deprecated: _,
+        test: _,
+        type_params,
+        constraints,
+        params,
+        param_annotations,
+        return_annotation,
+    } = *details;
     let mangled = format!("__ext_{type_key}_{name}");
     let mut new_params = Vec::with_capacity(params.len() + 1);
     new_params.push(this_name.to_string());
@@ -3186,14 +3206,16 @@ fn desugar_extension_method(
     new_annotations.push(Some(receiver_type.clone()));
     new_annotations.extend(param_annotations);
     Some(Expr::DefDecl {
-        deprecated: None,
-        test: false,
         name: mangled,
-        type_params,
-        constraints,
-        params: new_params,
-        param_annotations: new_annotations,
-        return_annotation,
+        details: Box::new(DefDetails {
+            deprecated: None,
+            test: false,
+            type_params,
+            constraints,
+            params: new_params,
+            param_annotations: new_annotations,
+            return_annotation,
+        }),
         body: Box::new(desugar_extensions_with(*body, registry)),
         span,
     })
@@ -3255,9 +3277,9 @@ fn expr_references_any_name_with_shadowing(
             }
             names.contains(name) && !shadowed.contains(name)
         }
-        Expr::DefDecl { params, body, .. } | Expr::Lambda { params, body, .. } => {
+        Expr::DefDecl { body, .. } | Expr::Lambda { body, .. } => {
             let mut nested_shadowed = shadowed.clone();
-            for param in params {
+            for param in expr.parameters() {
                 nested_shadowed.insert(param.clone());
             }
             expr_references_any_name_with_shadowing(body, names, &nested_shadowed)

@@ -1,5 +1,7 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
+mod few;
+pub use few::Few;
 pub mod arguments;
 pub mod format;
 mod habits;
@@ -256,6 +258,21 @@ impl ExitKind {
     }
 }
 
+/// What a `def` says besides its name and its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefDetails {
+    pub type_params: Vec<String>,
+    pub constraints: Vec<TypeClassConstraint>,
+    pub params: Vec<String>,
+    pub param_annotations: Vec<Option<TypeAnnotation>>,
+    pub return_annotation: Option<TypeAnnotation>,
+    /// `Some(message)` when the def carries `@deprecated("message")`
+    /// (an empty message for a bare `@deprecated`).
+    pub deprecated: Option<String>,
+    /// Whether the def carries `@test`, so that `klassic test` runs it.
+    pub test: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Int {
@@ -295,20 +312,20 @@ pub enum Expr {
         /// The definitions written with `private`, which only the module sees.
         /// The name is empty if a file has such definitions and no header; the
         /// span is then that of the first `private`.
-        private: Vec<String>,
+        private: Few<String>,
         span: Span,
     },
     Import {
-        path: String,
-        alias: Option<String>,
-        members: Option<Vec<String>>,
-        excludes: Vec<String>,
+        path: Box<String>,
+        alias: Option<Box<String>>,
+        members: Option<Box<Vec<String>>>,
+        excludes: Few<String>,
         span: Span,
     },
     RecordDeclaration {
         name: String,
-        type_params: Vec<String>,
-        fields: Vec<RecordField>,
+        type_params: Few<String>,
+        fields: Few<RecordField>,
         span: Span,
     },
     RecordLiteral {
@@ -317,31 +334,31 @@ pub enum Expr {
     },
     TypeClassDeclaration {
         name: String,
-        type_params: Vec<String>,
-        methods: Vec<TypeClassMethod>,
+        type_params: Few<String>,
+        methods: Few<TypeClassMethod>,
         span: Span,
     },
     InstanceDeclaration {
-        class_name: String,
-        for_type: String,
-        for_type_annotation: TypeAnnotation,
-        constraints: Vec<TypeClassConstraint>,
-        methods: Vec<Expr>,
+        class_name: Box<String>,
+        for_type: Box<String>,
+        for_type_annotation: Box<TypeAnnotation>,
+        constraints: Few<TypeClassConstraint>,
+        methods: Few<Expr>,
         span: Span,
     },
     TheoremDeclaration {
-        name: String,
-        params: Vec<String>,
-        param_annotations: Vec<Option<TypeAnnotation>>,
+        name: Box<String>,
+        params: Few<String>,
+        param_annotations: Few<Option<TypeAnnotation>>,
         proposition: Box<Expr>,
         body: Box<Expr>,
         trusted: bool,
         span: Span,
     },
     AxiomDeclaration {
-        name: String,
-        params: Vec<String>,
-        param_annotations: Vec<Option<TypeAnnotation>>,
+        name: Box<String>,
+        params: Few<String>,
+        param_annotations: Few<Option<TypeAnnotation>>,
         proposition: Box<Expr>,
         span: Span,
     },
@@ -354,10 +371,10 @@ pub enum Expr {
     /// in scope across every method, so `extension <a>(this: List<a>)`
     /// can refer to `a` in any contained `def`.
     ExtensionDeclaration {
-        type_params: Vec<String>,
-        this_name: String,
-        receiver_type: TypeAnnotation,
-        methods: Vec<Expr>,
+        type_params: Few<String>,
+        this_name: Box<String>,
+        receiver_type: Box<TypeAnnotation>,
+        methods: Few<Expr>,
         span: Span,
     },
     /// `data Name<type-params>? = Variant1(types...) | Variant2 | ...`
@@ -369,14 +386,14 @@ pub enum Expr {
     /// `type State = Map<String, Int>`, another name for a type.
     TypeAlias {
         name: String,
-        type_params: Vec<String>,
-        target: TypeAnnotation,
+        type_params: Few<String>,
+        target: Box<TypeAnnotation>,
         span: Span,
     },
     EnumDeclaration {
         name: String,
-        type_params: Vec<String>,
-        variants: Vec<EnumVariant>,
+        type_params: Few<String>,
+        variants: Few<EnumVariant>,
         span: Span,
     },
     /// `match scrutinee { Variant1(x, y) => body1 | Variant2 => body2 | ... }`
@@ -394,28 +411,19 @@ pub enum Expr {
     VarDecl {
         mutable: bool,
         name: String,
-        annotation: Option<TypeAnnotation>,
+        annotation: Option<Box<TypeAnnotation>>,
         value: Box<Expr>,
         span: Span,
     },
     DefDecl {
         name: String,
-        type_params: Vec<String>,
-        constraints: Vec<TypeClassConstraint>,
-        params: Vec<String>,
-        param_annotations: Vec<Option<TypeAnnotation>>,
-        return_annotation: Option<TypeAnnotation>,
+        details: Box<DefDetails>,
         body: Box<Expr>,
-        /// `Some(message)` when the def carries `@deprecated("message")`
-        /// (an empty message for a bare `@deprecated`).
-        deprecated: Option<String>,
-        /// Whether the def carries `@test`, so that `klassic test` runs it.
-        test: bool,
         span: Span,
     },
     Lambda {
-        params: Vec<String>,
-        param_annotations: Vec<Option<TypeAnnotation>>,
+        params: Few<String>,
+        param_annotations: Few<Option<TypeAnnotation>>,
         body: Box<Expr>,
         span: Span,
     },
@@ -451,7 +459,7 @@ pub enum Expr {
         span: Span,
     },
     RecordConstructor {
-        name: String,
+        name: Box<String>,
         arguments: Vec<Expr>,
         span: Span,
     },
@@ -511,6 +519,11 @@ pub enum Expr {
         span: Span,
     },
 }
+
+/// An expression fits into one cache line. Every pass walks over all of them,
+/// so what is rare or large stands behind a `Box` or in a `Few`.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Expr>() == 64);
 
 /// The match of `for_each_child` and `for_each_child_mut`, which differ only in
 /// what they lend.
@@ -654,13 +667,14 @@ macro_rules! each_annotation {
                     }
                 }
             }
-            Expr::VarDecl { annotation, .. } => annotation.$iter().for_each(&mut *$f),
-            Expr::DefDecl {
-                constraints: required,
-                param_annotations,
-                return_annotation,
-                ..
-            } => {
+            Expr::VarDecl { annotation, .. } => annotation.$iter().for_each(|annotation| $f(annotation)),
+            Expr::DefDecl { details, .. } => {
+                let DefDetails {
+                    constraints: required,
+                    param_annotations,
+                    return_annotation,
+                    ..
+                } = &$($mutable)? **details;
                 param_annotations.$iter().flatten().for_each(&mut *$f);
                 return_annotation.$iter().for_each(&mut *$f);
                 for constraint in required {
@@ -683,6 +697,28 @@ macro_rules! each_annotation {
 
 impl Expr {
     /// Call `f` on each direct child expression, in evaluation order.
+    /// The type parameters that a declaration has.
+    pub fn type_params(&self) -> &[String] {
+        match self {
+            Self::DefDecl { details, .. } => &details.type_params,
+            Self::RecordDeclaration { type_params, .. }
+            | Self::EnumDeclaration { type_params, .. }
+            | Self::TypeAlias { type_params, .. }
+            | Self::TypeClassDeclaration { type_params, .. }
+            | Self::ExtensionDeclaration { type_params, .. } => type_params,
+            _ => &[],
+        }
+    }
+
+    /// The names of the parameters of a `def` or a lambda.
+    pub fn parameters(&self) -> &[String] {
+        match self {
+            Self::DefDecl { details, .. } => &details.params,
+            Self::Lambda { params, .. } => params,
+            _ => &[],
+        }
+    }
+
     pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
         each_child!(self, f, iter)
     }
@@ -1966,15 +2002,17 @@ fn default_value(
 ) -> Expr {
     Expr::DefDecl {
         name: default_name(function, position),
-        type_params: type_params.to_vec(),
-        constraints: Vec::new(),
-        params: Vec::new(),
-        param_annotations: Vec::new(),
-        return_annotation: annotation,
+        details: Box::new(DefDetails {
+            type_params: type_params.to_vec(),
+            constraints: Vec::new(),
+            params: Vec::new(),
+            param_annotations: Vec::new(),
+            return_annotation: annotation,
+            deprecated: None,
+            test: false,
+        }),
         span: value.span(),
         body: Box::new(value),
-        deprecated: None,
-        test: false,
     }
 }
 
@@ -2242,13 +2280,13 @@ impl Parser {
             });
             let names = std::mem::take(&mut self.private);
             match header {
-                Some(private) => *private = names,
+                Some(private) => *private = names.into(),
                 // A part of a module can be laid out, but not compiled.
                 None => expressions.insert(
                     0,
                     Expr::ModuleHeader {
                         name: String::new(),
-                        private: names,
+                        private: names.into(),
                         span: at,
                     },
                 ),
@@ -2477,8 +2515,8 @@ impl Parser {
         self.default_values = defaults;
         Ok(Expr::RecordDeclaration {
             name,
-            type_params,
-            fields,
+            type_params: type_params.into(),
+            fields: fields.into(),
             span: start.merge(name_span).merge(end),
         })
     }
@@ -2605,8 +2643,8 @@ impl Parser {
         };
         Ok(Expr::TypeClassDeclaration {
             name,
-            type_params,
-            methods,
+            type_params: type_params.into(),
+            methods: methods.into(),
             span: start.merge(name_span).merge(end),
         })
     }
@@ -2720,11 +2758,11 @@ impl Parser {
         };
 
         Ok(Expr::InstanceDeclaration {
-            class_name,
-            for_type,
-            for_type_annotation,
-            constraints,
-            methods,
+            class_name: class_name.into(),
+            for_type: for_type.into(),
+            for_type_annotation: for_type_annotation.into(),
+            constraints: constraints.into(),
+            methods: methods.into(),
             span: start.merge(class_span).merge(end),
         })
     }
@@ -2866,10 +2904,10 @@ impl Parser {
         };
 
         Ok(Expr::ExtensionDeclaration {
-            type_params,
-            this_name,
-            receiver_type,
-            methods,
+            type_params: type_params.into(),
+            this_name: this_name.into(),
+            receiver_type: receiver_type.into(),
+            methods: methods.into(),
             span: start.merge(this_span).merge(end),
         })
     }
@@ -2929,8 +2967,8 @@ impl Parser {
         };
         Ok(Expr::TypeAlias {
             name,
-            type_params,
-            target,
+            type_params: type_params.into(),
+            target: target.into(),
             span: start.merge(span),
         })
     }
@@ -3039,8 +3077,8 @@ impl Parser {
 
         Ok(Expr::EnumDeclaration {
             name,
-            type_params,
-            variants,
+            type_params: type_params.into(),
+            variants: variants.into(),
             span: start.merge(name_span).merge(end),
         })
     }
@@ -3569,9 +3607,9 @@ impl Parser {
             }
             let (proposition, prop_span) = self.parse_braced_proposition()?;
             return Ok(Expr::AxiomDeclaration {
-                name,
-                params,
-                param_annotations,
+                name: name.into(),
+                params: params.into(),
+                param_annotations: param_annotations.into(),
                 proposition: Box::new(proposition),
                 span: start.merge(axiom_span).merge(name_span).merge(prop_span),
             });
@@ -3602,9 +3640,9 @@ impl Parser {
         self.expect_assign()?;
         let body = self.parse_expression()?;
         Ok(Expr::TheoremDeclaration {
-            name,
-            params,
-            param_annotations,
+            name: name.into(),
+            params: params.into(),
+            param_annotations: param_annotations.into(),
             proposition: Box::new(proposition),
             body: Box::new(body.clone()),
             trusted,
@@ -3738,7 +3776,7 @@ impl Parser {
         let (name, name_span) = self.parse_identifier_path()?;
         Ok(Expr::ModuleHeader {
             name,
-            private: Vec::new(),
+            private: Vec::new().into(),
             span: start.merge(name_span),
         })
     }
@@ -3823,10 +3861,10 @@ impl Parser {
         };
 
         Ok(Expr::Import {
-            path,
-            alias,
-            members,
-            excludes,
+            path: path.into(),
+            alias: alias.map(Box::new),
+            members: members.map(Box::new),
+            excludes: excludes.into(),
             span: start.merge(span),
         })
     }
@@ -3840,7 +3878,7 @@ impl Parser {
         Ok(Expr::VarDecl {
             mutable,
             name,
-            annotation,
+            annotation: annotation.map(Box::new),
             span: start.merge(value.span()).merge(name_span),
             value: Box::new(value),
         })
@@ -3860,7 +3898,7 @@ impl Parser {
         into.push(Expr::VarDecl {
             mutable: false,
             name,
-            annotation,
+            annotation: annotation.map(Box::new),
             span: start.merge(value.span()),
             value: Box::new(value),
         });
@@ -3973,15 +4011,17 @@ impl Parser {
             .collect();
         Ok(Expr::DefDecl {
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details: Box::new(DefDetails {
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+                deprecated: None,
+                test: false,
+            }),
             span: start.merge(name_span).merge(body.span()),
             body: Box::new(body),
-            deprecated: None,
-            test: false,
         })
     }
 
@@ -4091,15 +4131,17 @@ impl Parser {
         };
         Ok(Expr::DefDecl {
             name,
-            type_params: Vec::new(),
-            constraints: Vec::new(),
-            params,
-            param_annotations,
-            return_annotation,
+            details: Box::new(DefDetails {
+                type_params: Vec::new(),
+                constraints: Vec::new(),
+                params,
+                param_annotations,
+                return_annotation,
+                deprecated: None,
+                test: false,
+            }),
             span,
             body: Box::new(body),
-            deprecated: None,
-            test: false,
         })
     }
 
@@ -4132,13 +4174,13 @@ impl Parser {
             ));
         }
         let mut decl = self.parse_function_declaration()?;
-        if let Expr::DefDecl {
-            deprecated,
-            test,
-            params,
-            ..
-        } = &mut decl
-        {
+        if let Expr::DefDecl { details, .. } = &mut decl {
+            let DefDetails {
+                deprecated,
+                test,
+                params,
+                ..
+            } = &mut **details;
             *deprecated = message;
             *test = test_at.is_some();
             if let Some(at) = test_at
@@ -4174,7 +4216,7 @@ impl Parser {
     fn parse_attributed_method(&mut self) -> Result<Expr, Diagnostic> {
         let at = self.peek().span;
         let method = self.parse_attributed_declaration()?;
-        if matches!(method, Expr::DefDecl { test: true, .. }) {
+        if matches!(&method, Expr::DefDecl { details, .. } if details.test) {
             return Err(Diagnostic::parse(at, "a method cannot be a `@test`"));
         }
         Ok(method)
@@ -5048,8 +5090,8 @@ impl Parser {
         let body = self.parse_lambda_body()?;
         let param_count = params.len();
         Ok(Expr::Lambda {
-            params,
-            param_annotations: vec![None; param_count],
+            params: params.into(),
+            param_annotations: vec![None; param_count].into(),
             span: start.merge(body.span()),
             body: Box::new(body),
         })
@@ -5264,8 +5306,8 @@ impl Parser {
         let start = self.bump().span;
         let body = self.parse_lambda_body()?;
         Ok(Expr::Lambda {
-            params: Vec::new(),
-            param_annotations: Vec::new(),
+            params: Vec::new().into(),
+            param_annotations: Vec::new().into(),
             span: start.merge(body.span()),
             body: Box::new(body),
         })
@@ -5296,7 +5338,7 @@ impl Parser {
             Ok(())
         })?;
         Ok(Expr::RecordConstructor {
-            name,
+            name: name.into(),
             arguments,
             span: start.merge(end),
         })
@@ -5344,7 +5386,7 @@ impl Parser {
         };
 
         Ok(Expr::RecordConstructor {
-            name,
+            name: name.into(),
             arguments,
             span: hash_span.merge(name_span).merge(end),
         })
@@ -5473,8 +5515,8 @@ impl Parser {
         self.expect_fat_arrow()?;
         let body = with_parts(parts, self.parse_lambda_body()?);
         Ok(Expr::Lambda {
-            params,
-            param_annotations,
+            params: params.into(),
+            param_annotations: param_annotations.into(),
             span: start.merge(body.span()),
             body: Box::new(body),
         })
@@ -7006,28 +7048,35 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::DefDecl {
-            deprecated,
-            test,
             name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
+            details,
             body,
             ..
-        } => Expr::DefDecl {
-            deprecated,
-            test,
-            name,
-            type_params,
-            constraints,
-            params,
-            param_annotations,
-            return_annotation,
-            body,
-            span,
-        },
+        } => {
+            let DefDetails {
+                deprecated,
+                test,
+                type_params,
+                constraints,
+                params,
+                param_annotations,
+                return_annotation,
+            } = *details;
+            Expr::DefDecl {
+                name,
+                details: Box::new(DefDetails {
+                    deprecated,
+                    test,
+                    type_params,
+                    constraints,
+                    params,
+                    param_annotations,
+                    return_annotation,
+                }),
+                body,
+                span,
+            }
+        }
         Expr::Lambda {
             params,
             param_annotations,
@@ -7158,7 +7207,7 @@ fn extern_letter(name: &str) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BinaryOp, Expr, parse_source};
+    use super::{BinaryOp, DefDetails, Expr, parse_source};
     use klassic_span::SourceFile;
 
     fn deprecations(expr: &Expr) -> Vec<(String, Option<String>)> {
@@ -7169,16 +7218,13 @@ mod tests {
         let mut out = Vec::new();
         for item in items {
             match item {
-                Expr::DefDecl {
-                    name, deprecated, ..
-                } => out.push((name, deprecated)),
+                Expr::DefDecl { name, details, .. } => {
+                    out.push((name, details.deprecated));
+                }
                 Expr::ExtensionDeclaration { methods, .. } => {
                     for method in methods {
-                        if let Expr::DefDecl {
-                            name, deprecated, ..
-                        } = method
-                        {
-                            out.push((name, deprecated));
+                        if let Expr::DefDecl { name, details, .. } = method {
+                            out.push((name, details.deprecated));
                         }
                     }
                 }
@@ -7574,7 +7620,7 @@ mod tests {
                         members: Some(_),
                         excludes,
                         ..
-                    } if *excludes == vec!["get".to_string()]
+                    } if *excludes == vec!["get".to_string()].into()
                 ));
             }
             other => panic!("unexpected program: {other:?}"),
@@ -7596,7 +7642,7 @@ mod tests {
                         fields,
                         ..
                     } => {
-                        assert_eq!(type_params, &vec!["'a".to_string(), "'b".to_string()]);
+                        assert_eq!(**type_params, vec!["'a".to_string(), "'b".to_string()]);
                         assert_eq!(fields.len(), 2);
                         assert_eq!(fields[0].name, "_1");
                         assert_eq!(
@@ -7673,11 +7719,12 @@ mod tests {
         .expect("constrained function should parse");
         match program {
             Expr::Block { expressions, .. } => match &expressions[1] {
-                Expr::DefDecl {
-                    type_params,
-                    constraints,
-                    ..
-                } => {
+                Expr::DefDecl { details, .. } => {
+                    let DefDetails {
+                        type_params,
+                        constraints,
+                        ..
+                    } = &**details;
                     assert_eq!(type_params, &vec!["'a".to_string()]);
                     assert_eq!(constraints.len(), 1);
                     assert_eq!(constraints[0].class_name, "Show");
@@ -7700,11 +7747,12 @@ mod tests {
         .expect("inline-constraint function should parse");
         match program {
             Expr::Block { expressions, .. } => match &expressions[1] {
-                Expr::DefDecl {
-                    type_params,
-                    constraints,
-                    ..
-                } => {
+                Expr::DefDecl { details, .. } => {
+                    let DefDetails {
+                        type_params,
+                        constraints,
+                        ..
+                    } = &**details;
                     assert_eq!(type_params, &vec!["'a".to_string()]);
                     assert_eq!(constraints.len(), 1);
                     assert_eq!(constraints[0].class_name, "Show");
@@ -7728,11 +7776,12 @@ mod tests {
         .expect("multi-constraint function should parse");
         match program {
             Expr::Block { expressions, .. } => match &expressions[2] {
-                Expr::DefDecl {
-                    type_params,
-                    constraints,
-                    ..
-                } => {
+                Expr::DefDecl { details, .. } => {
+                    let DefDetails {
+                        type_params,
+                        constraints,
+                        ..
+                    } = &**details;
                     // 'a appears twice in the source but is only added
                     // to type_params once; 'b is a separate parameter.
                     assert_eq!(type_params, &vec!["'a".to_string(), "'b".to_string()]);
@@ -7760,7 +7809,8 @@ mod tests {
         .expect("mixed inline+where function should parse");
         match program {
             Expr::Block { expressions, .. } => match &expressions[2] {
-                Expr::DefDecl { constraints, .. } => {
+                Expr::DefDecl { details, .. } => {
+                    let constraints = &details.constraints;
                     assert_eq!(constraints.len(), 2);
                     // `where` clauses are parsed first, inline ones
                     // appended after.
