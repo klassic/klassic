@@ -326,8 +326,11 @@ impl<M: Machine> Emitter<M> {
 
     /// The entries for every call noted, with addresses relative to `base`.
     fn trace_table(&mut self, base: Label) -> Vec<u8> {
-        let base = self.asm.label_offset(base);
         let mut table = Vec::new();
+        if self.is_draft {
+            return table;
+        }
+        let base = self.asm.label_offset(base);
         let mut texts: HashMap<String, (u32, u32)> = HashMap::default();
         for site in std::mem::take(&mut self.trace.sites) {
             if site.kind != CallKind::Call {

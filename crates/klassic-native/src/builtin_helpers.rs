@@ -27,6 +27,9 @@ use crate::expr_walk::map_children;
 /// for a `foreach` over a map. It calls `klassicBuiltinReplaceAll` for a
 /// `replaceAll` whose pattern is, or may be, the one that is not literal, and
 /// `klassicBuiltinSortNames` for `Dir#list`.
+///
+/// None of them uses a generic one at a type written here: the copy for that type
+/// would cost every program two more type checks of all of it.
 pub const HELPERS: &str = r#"
 def klassicBuiltinTakeOnto(xs, n, acc) = if((n <= 0)) acc else if(isEmpty(xs)) acc else klassicBuiltinTakeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
@@ -63,7 +66,7 @@ def klassicBuiltinMergeNames(a: List<String>, b: List<String>): List<String> = {
 }
 
 def klassicBuiltinSortNames(names: List<String>, n: Int): List<String> =
-  if (n <= 1) klassicBuiltinTake(names, n) else {
+  if (n <= 0) [] else if (n == 1) [head(names)] else {
     val half = n / 2
     mutable rest = names
     mutable i = 0
@@ -237,18 +240,53 @@ def klassicBuiltinMatches(text: String, pattern: String): Boolean =
   KlassicBuiltinRegex.matchesAll(text, pattern)
 ";
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+/// Whether one of the words in `text` is what `is_meant` looks for, a name in
+/// ASCII. The text can be large, and nearly all of it is ASCII.
+fn has_word(text: &str, is_meant: impl Fn(&str) -> bool) -> bool {
+    const ENDS: [bool; 256] = {
+        let mut ends = [false; 256];
+        let mut byte: u8 = 0;
+        while byte < 128 {
+            ends[byte as usize] = !byte.is_ascii_alphanumeric() && byte != b'_';
+            byte += 1;
+        }
+        ends
+    };
+    let ends = |byte: &u8| ENDS[usize::from(*byte)];
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.as_bytes().iter().position(ends).unwrap_or(rest.len());
+        let (word, behind) = rest.split_at(end);
+        rest = behind.get(1..).unwrap_or_default();
+        let found = if word.is_ascii() {
+            is_meant(word)
+        } else {
+            word.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(&is_meant)
+        };
+        if found {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether `text` mentions a builtin that [`MATH_HELPERS`] implements.
 pub fn uses_math(text: &str) -> bool {
-    words(text).any(|word| MATH.iter().any(|(name, _)| *name == word))
+    // The first letter rules out most words.
+    let mut firsts = [false; 256];
+    for (name, _) in MATH {
+        firsts[usize::from(name.as_bytes()[0])] = true;
+    }
+    has_word(text, |word| {
+        let first = word.bytes().next().unwrap_or_default();
+        firsts[usize::from(first)] && MATH.iter().any(|(name, _)| *name == word)
+    })
 }
 
 /// Whether `text` mentions `matches`.
 pub fn uses_matches(text: &str) -> bool {
-    text.contains("matches") && words(text).any(|word| word == "matches")
+    text.contains("matches") && has_word(text, |word| word == "matches")
 }
 
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.

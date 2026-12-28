@@ -65,14 +65,13 @@ struct Callee {
 }
 
 fn size(expr: &Expr) -> usize {
-    1 + children(expr).into_iter().map(size).sum::<usize>()
+    1 + children(expr).map(size).sum::<usize>()
 }
 
 /// Whether `expr` loops. Its loop is better off with the registers to itself,
 /// and next to it the call costs little.
 fn has_loop(expr: &Expr) -> bool {
-    matches!(expr, Expr::While { .. } | Expr::Foreach { .. })
-        || children(expr).into_iter().any(has_loop)
+    matches!(expr, Expr::While { .. } | Expr::Foreach { .. }) || children(expr).any(has_loop)
 }
 
 fn assigned(expr: &Expr, names: &mut HashSet<String>) {
@@ -124,7 +123,7 @@ pub(super) fn is_plain(expr: &Expr) -> bool {
             | Expr::Exit { .. }
             | Expr::ExitTarget { .. }
             | Expr::Cleanup { .. }
-    ) && children(expr).into_iter().all(is_plain)
+    ) && children(expr).all(is_plain)
 }
 
 impl<M: Machine> Emitter<M> {

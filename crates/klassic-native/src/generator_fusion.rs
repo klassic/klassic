@@ -148,7 +148,6 @@ fn uses(expr: &Expr, name: &str, in_lambda: bool) -> (usize, bool) {
     }
     let in_lambda = in_lambda || matches!(expr, Expr::Lambda { .. });
     children(expr)
-        .into_iter()
         .map(|child| uses(child, name, in_lambda))
         .fold((0, false), |a, b| (a.0 + b.0, a.1 || b.1))
 }
@@ -201,6 +200,26 @@ impl<M: Machine> Emitter<M> {
     /// The list, the initial value and the function of the fold that `call`
     /// is once the functions it calls are replaced by their bodies.
     fn fold_behind(&mut self, call: &Expr) -> Option<(Expr, Expr, Expr)> {
+        // Most calls are of something else, which is seen before anything is
+        // copied.
+        if let Expr::Call { callee, .. } = call
+            && let Expr::Identifier { name, .. } = callee.as_ref()
+            && !self.may_fold(name)
+        {
+            return None;
+        }
+        let mut method = None;
+        if let Expr::Call {
+            callee, arguments, ..
+        } = call
+            && let Expr::FieldAccess { target, field, .. } = callee.as_ref()
+        {
+            let found = self.method_here(target, field, arguments.len() + 1)?;
+            if !self.may_fold(&found) {
+                return None;
+            }
+            method = Some(found);
+        }
         let mut taken = free_names(call);
         let mut expr = call.clone();
         for _ in 0..DEEPEST {
@@ -215,11 +234,12 @@ impl<M: Machine> Emitter<M> {
             expr = match callee.as_ref() {
                 Expr::Identifier { name, .. } => self.unfolded(name, arguments, &mut taken)?,
                 Expr::FieldAccess { target, field, .. } => {
-                    let ty = self.static_type_under(target, &mut Vec::new(), 0)?;
-                    let method = format!("__ext_{}_{field}", self.extension_type_key(ty)?);
+                    let method = match method.take() {
+                        Some(method) => method,
+                        None => self.method_here(target, field, arguments.len() + 1)?,
+                    };
                     let mut all = vec![target.as_ref().clone()];
                     all.extend(arguments.iter().cloned());
-                    self.function_exists(&method, all.len()).then_some(())?;
                     crate::en_call(&method, all, *span)
                 }
                 Expr::Call {
@@ -517,6 +537,44 @@ impl<M: Machine> Emitter<M> {
             };
         }
         None
+    }
+
+    /// The function that a call of the method `field` of `target` is one of,
+    /// with `arity` arguments.
+    fn method_here(&mut self, target: &Expr, field: &str, arity: usize) -> Option<String> {
+        let ty = self.static_type_under(target, &mut Vec::new(), 0)?;
+        let method = format!("__ext_{}_{field}", self.extension_type_key(ty)?);
+        self.function_exists(&method, arity).then_some(method)
+    }
+
+    /// Whether a call of the function `name` can turn out to be a fold when the
+    /// bodies of the functions it calls are put there.
+    fn may_fold(&self, name: &str) -> bool {
+        let mut name = name.to_owned();
+        for _ in 0..DEEPEST {
+            let Some((params, body)) = self.only_definition(&name) else {
+                return false;
+            };
+            // What stands for a parameter is known at the call only.
+            let is_param = |callee: &Expr| matches!(callee, Expr::Identifier { name, .. } if params.contains(name));
+            let Expr::Call { callee, .. } = &*body else {
+                return false;
+            };
+            let next = match callee.as_ref() {
+                callee if is_param(callee) => return true,
+                Expr::Identifier { name, .. } => name.clone(),
+                Expr::FieldAccess { .. } => return true,
+                Expr::Call { callee: inner, .. } => {
+                    return is_param(inner)
+                        || matches!(inner.as_ref(), Expr::Call { callee: name, .. }
+                            if is_param(name)
+                                || matches!(name.as_ref(), Expr::Identifier { name, .. } if name == "foldLeft"));
+                }
+                _ => return false,
+            };
+            name = next;
+        }
+        false
     }
 
     /// The body of the function `name` with `arguments` for its parameters, if

@@ -146,7 +146,7 @@ fn gc_legacy_heal_preserves_replacement_and_observed_result() {
     let data_start = object.text.len().next_multiple_of(4096);
     for relocation in &object.relocs {
         let target = match relocation.target {
-            crate::RelocTarget::Text(label) => object.text_labels[label.0],
+            crate::RelocTarget::Text(label) => object.text_labels[label.place()],
             crate::RelocTarget::Data(label) => data_start + object.data_labels[label.0],
             _ => panic!("unexpected external relocation"),
         };

@@ -215,17 +215,24 @@ pub fn proof_dependencies(
     dependencies
 }
 
-/// Add those of `names` that `expr` mentions, whatever they mean there.
-pub(super) fn collect_referenced_names(
+/// Add those of `names` that `expr` mentions.
+fn collect_referenced_names(
     expr: &Expr,
     names: &HashSet<String>,
     dependencies: &mut HashSet<String>,
 ) {
+    each_name(expr, &mut |name| {
+        if names.contains(name) && !dependencies.contains(name) {
+            dependencies.insert(name.to_owned());
+        }
+    });
+}
+
+/// Call `visit` with each name that `expr` mentions, whatever it means there.
+pub(super) fn each_name<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a str)) {
     match expr {
         Expr::Identifier { name, .. } => {
-            if names.contains(name) {
-                dependencies.insert(name.clone());
-            }
+            visit(name);
         }
         Expr::ModuleHeader { .. }
         | Expr::Import { .. }
@@ -241,79 +248,79 @@ pub(super) fn collect_referenced_names(
         Expr::StringInterpolation { parts, .. } => {
             for part in parts {
                 if let StringPart::Interpolation(hole) = part {
-                    collect_referenced_names(hole, names, dependencies);
+                    each_name(hole, visit);
                 }
             }
         }
         Expr::InstanceDeclaration { methods, .. } | Expr::ExtensionDeclaration { methods, .. } => {
             for method in methods {
-                collect_referenced_names(method, names, dependencies);
+                each_name(method, visit);
             }
         }
         Expr::Block { expressions, .. } => {
             for expression in expressions {
-                collect_referenced_names(expression, names, dependencies);
+                each_name(expression, visit);
             }
         }
         Expr::EnumDeclaration { .. } | Expr::TypeAlias { .. } => {}
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            collect_referenced_names(scrutinee, names, dependencies);
+            each_name(scrutinee, visit);
             for arm in arms {
                 if let Some(guard) = &arm.guard {
-                    collect_referenced_names(guard, names, dependencies);
+                    each_name(guard, visit);
                 }
-                collect_referenced_names(&arm.body, names, dependencies);
+                each_name(&arm.body, visit);
             }
         }
         Expr::TheoremDeclaration {
             proposition, body, ..
         } => {
-            collect_referenced_names(proposition, names, dependencies);
-            collect_referenced_names(body, names, dependencies);
+            each_name(proposition, visit);
+            each_name(body, visit);
         }
         Expr::AxiomDeclaration { proposition, .. } => {
-            collect_referenced_names(proposition, names, dependencies);
+            each_name(proposition, visit);
         }
         Expr::VarDecl { value, .. }
         | Expr::Assign { value, .. }
         | Expr::NamedArgument { value, .. } => {
-            collect_referenced_names(value, names, dependencies);
+            each_name(value, visit);
         }
         Expr::Unary { expr: value, .. } => {
-            collect_referenced_names(value, names, dependencies);
+            each_name(value, visit);
         }
         Expr::DefDecl { body, .. }
         | Expr::Lambda { body, .. }
         | Expr::ExitTarget { body, .. }
         | Expr::Exit { value: body, .. } => {
-            collect_referenced_names(body, names, dependencies);
+            each_name(body, visit);
         }
         Expr::Binary { lhs, rhs, .. } => {
-            collect_referenced_names(lhs, names, dependencies);
-            collect_referenced_names(rhs, names, dependencies);
+            each_name(lhs, visit);
+            each_name(rhs, visit);
         }
         Expr::Call {
             callee, arguments, ..
         } => {
-            collect_referenced_names(callee, names, dependencies);
+            each_name(callee, visit);
             for argument in arguments {
-                collect_referenced_names(argument, names, dependencies);
+                each_name(argument, visit);
             }
         }
         Expr::FieldAccess { target, .. } => {
-            collect_referenced_names(target, names, dependencies);
+            each_name(target, visit);
         }
         Expr::Cleanup { body, cleanup, .. } => {
-            collect_referenced_names(body, names, dependencies);
-            collect_referenced_names(cleanup, names, dependencies);
+            each_name(body, visit);
+            each_name(cleanup, visit);
         }
         Expr::While {
             condition, body, ..
         } => {
-            collect_referenced_names(condition, names, dependencies);
-            collect_referenced_names(body, names, dependencies);
+            each_name(condition, visit);
+            each_name(body, visit);
         }
         Expr::RecordConstructor { arguments, .. }
         | Expr::ListLiteral {
@@ -325,18 +332,18 @@ pub(super) fn collect_referenced_names(
             ..
         } => {
             for argument in arguments {
-                collect_referenced_names(argument, names, dependencies);
+                each_name(argument, visit);
             }
         }
         Expr::RecordLiteral { fields, .. } => {
             for (_, value) in fields {
-                collect_referenced_names(value, names, dependencies);
+                each_name(value, visit);
             }
         }
         Expr::MapLiteral { entries, .. } => {
             for (key, value) in entries {
-                collect_referenced_names(key, names, dependencies);
-                collect_referenced_names(value, names, dependencies);
+                each_name(key, visit);
+                each_name(value, visit);
             }
         }
         Expr::If {
@@ -345,15 +352,15 @@ pub(super) fn collect_referenced_names(
             else_branch,
             ..
         } => {
-            collect_referenced_names(condition, names, dependencies);
-            collect_referenced_names(then_branch, names, dependencies);
+            each_name(condition, visit);
+            each_name(then_branch, visit);
             if let Some(branch) = else_branch {
-                collect_referenced_names(branch, names, dependencies);
+                each_name(branch, visit);
             }
         }
         Expr::Foreach { iterable, body, .. } => {
-            collect_referenced_names(iterable, names, dependencies);
-            collect_referenced_names(body, names, dependencies);
+            each_name(iterable, visit);
+            each_name(body, visit);
         }
     }
 }

@@ -1,6 +1,7 @@
 use klassic_span::collections::{HashMap, HashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use klassic_span::{Diagnostic, DiagnosticKind, Severity, Span};
 use klassic_syntax::{
@@ -143,10 +144,49 @@ struct Binding {
     open: Vec<GenericVar>,
 }
 
+/// What the type variables stand for. They are numbered from 0 and looked up
+/// all the time, so each has a place, not a hash.
+#[derive(Clone, Default)]
+struct Substitutions {
+    /// By the number of the variable, the place in `types`, counted from 1.
+    of_types: Vec<u32>,
+    of_rows: Vec<u32>,
+    types: Vec<Type>,
+}
+
+impl Substitutions {
+    fn get(&self, var: &GenericVar) -> Option<&Type> {
+        let (places, id) = match var {
+            GenericVar::Type(id) => (&self.of_types, id),
+            GenericVar::Row(id) => (&self.of_rows, id),
+        };
+        let place = places.get(*id as usize)?.checked_sub(1)?;
+        self.types.get(place as usize)
+    }
+
+    fn insert(&mut self, var: GenericVar, ty: Type) {
+        let (places, id) = match var {
+            GenericVar::Type(id) => (&mut self.of_types, id as usize),
+            GenericVar::Row(id) => (&mut self.of_rows, id as usize),
+        };
+        if places.len() <= id {
+            places.resize(id + 1, 0);
+        }
+        match places[id].checked_sub(1) {
+            Some(place) => self.types[place as usize] = ty,
+            None => {
+                self.types.push(ty);
+                places[id] = self.types.len() as u32;
+            }
+        }
+    }
+}
+
 /// The names declared in one place.
 #[derive(Default)]
 struct Scope {
-    bindings: HashMap<String, Binding>,
+    /// Shared, since each use of a name holds on to what it means.
+    bindings: HashMap<String, Rc<Binding>>,
     /// Those whose type was open when they were declared. There are few of
     /// them, and every function that is checked asks for them.
     open: HashSet<String>,
@@ -159,10 +199,10 @@ impl Scope {
         } else if !self.open.is_empty() {
             self.open.remove(&name);
         }
-        self.bindings.insert(name, binding);
+        self.bindings.insert(name, Rc::new(binding));
     }
 
-    fn remove(&mut self, name: &str) -> Option<Binding> {
+    fn remove(&mut self, name: &str) -> Option<Rc<Binding>> {
         self.open.remove(name);
         self.bindings.remove(name)
     }
@@ -174,7 +214,7 @@ impl Scope {
 }
 
 impl std::ops::Deref for Scope {
-    type Target = HashMap<String, Binding>;
+    type Target = HashMap<String, Rc<Binding>>;
     fn deref(&self) -> &Self::Target {
         &self.bindings
     }
@@ -303,7 +343,7 @@ struct TypeChecker {
     typeclasses: HashMap<String, TypeClassInfo>,
     /// The methods of type classes that have the name of a builtin, which a
     /// call can mean as well.
-    overloaded_methods: HashMap<String, Binding>,
+    overloaded_methods: HashMap<String, Rc<Binding>>,
     /// What the `where` clauses of the functions around promise.
     promised: Vec<Constraint>,
     /// The type variables written in the signatures around this place, `'a` in
@@ -319,7 +359,7 @@ struct TypeChecker {
     flow: nullable::Flow,
     /// The names that functions in the innermost block assign.
     assigned_by_functions: HashSet<String>,
-    substitutions: HashMap<GenericVar, Type>,
+    substitutions: Substitutions,
     /// The declared record that a type with an open row turned out to be, by
     /// the variable at the end of the row.
     records_behind_rows: HashMap<u32, Type>,
@@ -369,6 +409,10 @@ struct TypeChecker {
     reached_operators: HashSet<String>,
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
+    /// Whether a method has a type that something else decides.
+    has_open_method: bool,
+    /// What an earlier check found out about functions that are still the same.
+    earlier: Option<Box<again::Earlier>>,
     installing_builtins: bool,
     /// What `program_notes` looks for, when it runs.
     notes: Option<notes::Notes>,
@@ -635,6 +679,7 @@ pub fn builtin_names() -> HashSet<String> {
         .collect()
 }
 
+mod again;
 mod builtin_docs;
 pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
 mod check_order;
@@ -1080,7 +1125,7 @@ impl TypeChecker {
             .is_some_and(|at| at >= self.top_level_scopes)
     }
 
-    fn lookup(&self, name: &str) -> Option<&Binding> {
+    fn lookup(&self, name: &str) -> Option<&Rc<Binding>> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
@@ -1313,6 +1358,16 @@ impl TypeChecker {
         }
     }
 
+    /// The same for a type that is not needed any more. Most of them are known
+    /// in full and stay as they are.
+    fn resolved(&self, ty: Type) -> Type {
+        if is_settled(&ty) {
+            ty
+        } else {
+            self.resolve(&ty)
+        }
+    }
+
     fn resolve(&self, ty: &Type) -> Type {
         match ty {
             Type::Var(id) => match self.substitutions.get(&GenericVar::Type(*id)) {
@@ -1506,27 +1561,24 @@ impl TypeChecker {
         replace_generic_vars(&self.resolve(&stored.ty), &replacements)
     }
 
-    /// The variables the surroundings still leave open. What a binding names
-    /// may have been unified with another variable since it was declared, so
-    /// each is looked up.
-    fn free_vars_in_env(&self) -> HashSet<GenericVar> {
-        let mut named = HashSet::default();
+    /// Take out of `vars` those that the surroundings still leave open. What a
+    /// binding names may have been unified with another variable since it was
+    /// declared, so each is looked up.
+    fn keep_generalizable(&self, vars: &mut Vec<GenericVar>) {
+        let mut drop_open = |var: &GenericVar| match self.substitutions.get(var) {
+            None => vars.retain(|own| own != var),
+            Some(ty) => {
+                let open = free_vars(&self.resolve(ty));
+                vars.retain(|own| !open.contains(own));
+            }
+        };
         for scope in &self.scopes {
-            named.extend(scope.open_vars().cloned());
+            scope.open_vars().for_each(&mut drop_open);
         }
         // `'a` in a function is one type, whether a parameter has it or not.
         for ty in self.signature_variables.values() {
-            named.extend(free_vars(ty));
+            free_vars(ty).iter().for_each(&mut drop_open);
         }
-        let mut vars = HashSet::default();
-        for var in named {
-            let current = match var {
-                GenericVar::Type(id) => self.resolve(&Type::Var(id)),
-                GenericVar::Row(id) => self.resolve(&Type::RowVar(id)),
-            };
-            vars.extend(free_vars(&current));
-        }
-        vars
     }
 
     fn generalize_signature(&self, ty: &Type, constraints: &[Constraint]) -> Vec<GenericVar> {
@@ -1536,14 +1588,10 @@ impl TypeChecker {
                 signature_vars.push(var);
             }
         }
-        if signature_vars.is_empty() {
-            return signature_vars;
+        if !signature_vars.is_empty() {
+            self.keep_generalizable(&mut signature_vars);
         }
-        let env_vars = self.free_vars_in_env();
         signature_vars
-            .into_iter()
-            .filter(|var| !env_vars.contains(var))
-            .collect()
     }
 
     fn resolve_constraint(&self, constraint: &Constraint) -> Constraint {
@@ -1559,8 +1607,8 @@ impl TypeChecker {
     }
 
     fn unify(&mut self, lhs: Type, rhs: Type, span: Span) -> Result<Type, Diagnostic> {
-        let lhs = self.resolve(&lhs);
-        let rhs = self.resolve(&rhs);
+        let lhs = self.resolved(lhs);
+        let rhs = self.resolved(rhs);
         if lhs == rhs || lhs.is_dynamic_like() || rhs.is_dynamic_like() {
             return Ok(if lhs.is_dynamic_like() { rhs } else { lhs });
         }
@@ -1713,8 +1761,8 @@ impl TypeChecker {
         actual: Type,
         span: Span,
     ) -> Result<Type, Diagnostic> {
-        let expected = self.resolve(&expected);
-        let actual = self.resolve(&actual);
+        let expected = self.resolved(expected);
+        let actual = self.resolved(actual);
         if expected == actual || expected.is_dynamic_like() || actual.is_dynamic_like() {
             return Ok(if expected.is_dynamic_like() {
                 actual
@@ -2126,7 +2174,7 @@ impl TypeChecker {
                 let mut last = Type::Unit;
                 let mut errors: Vec<(usize, Diagnostic)> = Vec::new();
                 let mut announced = false;
-                for position in order.positions {
+                for &position in &order.positions {
                     let expression = &expressions[position];
                     // Once the types are known, so are the methods whose types
                     // are written, wherever they are declared.
@@ -2138,6 +2186,9 @@ impl TypeChecker {
                     {
                         announced = true;
                         self.announce_all_methods(expressions);
+                    }
+                    if self.earlier.is_some() && self.is_known(position, expression, &order) {
+                        continue;
                     }
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
@@ -2763,14 +2814,20 @@ impl TypeChecker {
             Expr::Null { .. } => Ok(nullable(self.fresh_var())),
             Expr::Unit { .. } => Ok(Type::Unit),
             Expr::Identifier { name, span } => {
-                let generic = self
-                    .lookup(name)
-                    .is_some_and(|binding| !binding.generalized_vars.is_empty());
                 let ty = self.infer_identifier(name, *span)?;
-                let local = self.is_local(name);
-                let open_methods = self
-                    .lookup(name)
+                let known = self.scopes.iter().enumerate().rev();
+                let known = known.map(|(at, scope)| (at, scope.get(name)));
+                let known = known
+                    .filter_map(|(at, binding)| Some((at, binding?)))
+                    .next();
+                let (at, binding) = known.unzip();
+                let local = at.is_some_and(|at| at >= self.top_level_scopes);
+                let generic = binding.is_some_and(|binding| !binding.generalized_vars.is_empty());
+                let open_methods = binding
                     .is_some_and(|binding| binding.constraints.iter().any(Constraint::is_method));
+                let builtin = binding.is_none_or(|binding| binding.builtin);
+                let class_method =
+                    binding.is_some_and(|binding| self.class_methods.contains(&binding.number));
                 if let Some(uses) = &mut self.function_uses
                     && !self.uses_left_out
                     && matches!(ty, Type::Function(_, _))
@@ -2786,10 +2843,10 @@ impl TypeChecker {
                         local,
                     });
                 }
-                if self.lookup(name).is_none_or(|binding| binding.builtin) {
+                if builtin {
                     self.numeric.mark_builtin(expr);
                 }
-                if self.is_class_method(name) {
+                if class_method {
                     self.numeric.mark_class_method(expr);
                 }
                 Ok(self.present_here(expr, ty))
@@ -3432,7 +3489,7 @@ impl TypeChecker {
                 self.want(value, &binding.ty);
                 let value_type = self.infer_expr(value)?;
                 let value_type = self.fit(value, value_type, &binding.ty)?;
-                self.enforce_assignable(binding.ty, value_type.clone(), *span)?;
+                self.enforce_assignable(binding.ty.clone(), value_type.clone(), *span)?;
                 self.assigned(name, &value_type);
                 // An assignment is done for its effect. Giving it the assigned
                 // value's type meant two `match` arms that both end in one
@@ -4315,7 +4372,7 @@ impl TypeChecker {
     fn assign_declared_binding(&mut self, name: &str, ty: Type) {
         let resolved = self.resolve(&ty);
         for scope in self.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.bindings.get_mut(name) {
+            if let Some(binding) = scope.bindings.get_mut(name).map(Rc::make_mut) {
                 binding.open = open_vars(&resolved, &[], &[]);
                 if !binding.open.is_empty() {
                     scope.open.insert(name.to_owned());
@@ -8622,6 +8679,27 @@ fn collect_free_vars(ty: &Type, vars: &mut Vec<GenericVar>) {
             collect_free_vars(rest, vars);
         }
         _ => {}
+    }
+}
+
+/// Whether nothing in the type can come to mean something else: `resolve` would
+/// answer the same.
+fn is_settled(ty: &Type) -> bool {
+    match ty {
+        Type::Var(_)
+        | Type::RowVar(_)
+        | Type::Named(_)
+        | Type::Applied(..)
+        | Type::StructuralRecord(_)
+        | Type::RowExtend(..) => false,
+        Type::List(inner) | Type::Set(inner) => is_settled(inner),
+        Type::Nullable(inner) => {
+            !matches!(**inner, Type::Nullable(_) | Type::Dynamic) && is_settled(inner)
+        }
+        Type::Map(key, value) => is_settled(key) && is_settled(value),
+        Type::Function(params, result) => params.iter().all(is_settled) && is_settled(result),
+        Type::Record(_, args) | Type::Enum(_, args) => args.iter().all(is_settled),
+        _ => true,
     }
 }
 

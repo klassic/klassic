@@ -452,7 +452,7 @@ impl Assembler {
         for reloc in &self.relocs {
             if let RelocTarget::Text(label) = reloc.target {
                 assert!(
-                    self.text_labels[label.0].is_some(),
+                    self.text_labels[label.place()].is_some(),
                     "a referenced text label should be bound"
                 );
             }
@@ -474,13 +474,13 @@ impl Assembler {
     pub(crate) fn create_text_label(&mut self) -> TextLabel {
         let id = self.text_labels.len();
         self.text_labels.push(None);
-        TextLabel(id)
+        TextLabel(id as u32)
     }
 
     pub(crate) fn bind_text_label(&mut self, label: TextLabel) {
         let slot = self
             .text_labels
-            .get_mut(label.0)
+            .get_mut(label.place())
             .expect("text label should exist");
         assert!(slot.is_none(), "text label should be bound once");
         *slot = Some(self.text.len());

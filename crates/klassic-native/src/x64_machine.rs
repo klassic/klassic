@@ -1899,7 +1899,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.bind(body);
     }
     fn label_offset(&self, label: Label) -> usize {
-        self.generator.asm.text_labels[label.0].expect("the label is bound")
+        self.generator.asm.text_labels[label.place()].expect("the label is bound")
     }
     fn set_overflow_trace(&mut self, label: Label) {
         self.generator.stack_overflow_trace = Some(label);

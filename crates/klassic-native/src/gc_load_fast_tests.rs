@@ -158,7 +158,7 @@ pub(crate) fn check_x86_hit(
     record: &str,
 ) -> Vec<(usize, usize, X86)> {
     let sequence_end = asm.text.len();
-    let bound = |label: TextLabel| asm.text_labels[label.0];
+    let bound = |label: TextLabel| asm.text_labels[label.place()];
     let target = |pos: usize| {
         let reloc = asm
             .relocs

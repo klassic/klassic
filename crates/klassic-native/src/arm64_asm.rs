@@ -305,12 +305,12 @@ impl Assembler {
 
     pub(super) fn new_label(&mut self) -> Label {
         self.labels.push(None);
-        Label(self.labels.len() - 1)
+        Label(self.labels.len() as u32 - 1)
     }
 
     pub(super) fn bind(&mut self, label: Label) {
-        debug_assert!(self.labels[label.0].is_none(), "label bound twice");
-        self.labels[label.0] = Some(self.code.len());
+        debug_assert!(self.labels[label.place()].is_none(), "label bound twice");
+        self.labels[label.place()] = Some(self.code.len());
         self.last_bound = self.code.len();
         self.flow.note(self.code.len(), Event::Bind(label));
     }
@@ -377,16 +377,17 @@ impl Assembler {
             if !self.branches[index].kind.is_short() {
                 continue;
             }
-            if self.labels[label.0].is_some_and(|target| in_short_reach(code_offset, target)) {
+            if self.labels[label.place()].is_some_and(|target| in_short_reach(code_offset, target))
+            {
                 continue;
             }
-            let bridge = match bridges.get(&label.0) {
+            let bridge = match bridges.get(&label.place()) {
                 Some(&bridge) => bridge,
                 None => {
                     let bridge = self.new_label();
                     self.bind(bridge);
                     self.branch(label, BranchKind::Unconditional);
-                    bridges.insert(label.0, bridge);
+                    bridges.insert(label.place(), bridge);
                     bridge
                 }
             };
@@ -414,7 +415,7 @@ impl Assembler {
         // Everything is bound now, so this only adds what is too far.
         self.bridge_far_branches();
         for fixup in &self.branches {
-            let target = self.labels[fixup.label.0].expect("branch target label never bound");
+            let target = self.labels[fixup.label.place()].expect("branch target label never bound");
             let delta_words = (target as i64 - fixup.code_offset as i64) / 4;
             let mut word_bytes = [0u8; 4];
             word_bytes.copy_from_slice(&self.code[fixup.code_offset..fixup.code_offset + 4]);
@@ -2350,7 +2351,7 @@ impl Machine for Assembler {
         self.emit_initialize_stack_floor();
     }
     fn label_offset(&self, label: Label) -> usize {
-        self.labels[label.0].expect("the label is bound")
+        self.labels[label.place()].expect("the label is bound")
     }
     fn set_overflow_trace(&mut self, label: Label) {
         self.overflow_trace = Some(label);

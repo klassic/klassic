@@ -81,12 +81,12 @@ fn update(expr: &Expr) -> Option<(&str, &str, &[Expr], Span)> {
 }
 
 fn has_update(expr: &Expr) -> bool {
-    update(expr).is_some() || children(expr).into_iter().any(has_update)
+    update(expr).is_some() || children(expr).any(has_update)
 }
 
 pub(crate) fn assigns(expr: &Expr, name: &str) -> bool {
     matches!(expr, Expr::Assign { name: assigned, .. } if assigned == name)
-        || children(expr).into_iter().any(|child| assigns(child, name))
+        || children(expr).any(|child| assigns(child, name))
 }
 
 /// Whether `name` is declared again somewhere in `expr`, or used by a function
@@ -97,9 +97,7 @@ pub(crate) fn is_unclear(expr: &Expr, name: &str) -> bool {
         Expr::Foreach { binding, .. } => binding == name,
         Expr::Lambda { .. } | Expr::DefDecl { .. } => return free_names(expr).contains(name),
         Expr::InstanceDeclaration { .. } | Expr::ExtensionDeclaration { .. } => {
-            return children(expr)
-                .into_iter()
-                .any(|method| is_unclear(method, name));
+            return children(expr).any(|method| is_unclear(method, name));
         }
         Expr::Match { arms, .. } => {
             let names = HashSet::from_iter([name.to_owned()]);
@@ -108,9 +106,7 @@ pub(crate) fn is_unclear(expr: &Expr, name: &str) -> bool {
         }
         _ => false,
     };
-    here || children(expr)
-        .into_iter()
-        .any(|child| is_unclear(child, name))
+    here || children(expr).any(|child| is_unclear(child, name))
 }
 
 /// The functions of a program, and the names of its variables, some of which are
@@ -423,9 +419,7 @@ impl Finder {
     }
 
     fn any_child_keeps(&mut self, expr: &Expr, name: &str) -> bool {
-        children(expr)
-            .into_iter()
-            .any(|child| self.keeps(child, name))
+        children(expr).any(|child| self.keeps(child, name))
     }
 
     /// Whether what `function` names, a method perhaps, may keep the map or set

@@ -196,9 +196,7 @@ impl<M: Machine> Emitter<M> {
                     }
                 })
             }
-            _ => children(expr)
-                .into_iter()
-                .all(|child| self.stays_in_parts(name, child, depth)),
+            _ => children(expr).all(|child| self.stays_in_parts(name, child, depth)),
         }
     }
 

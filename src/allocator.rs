@@ -43,12 +43,19 @@ impl Lists {
         rest_bytes: 0,
     };
 
-    fn take(&mut self, class: usize) -> *mut u8 {
+    fn take_known(&mut self, class: usize) -> Option<*mut u8> {
         let first = self.first[class];
-        if !first.is_null() {
-            // SAFETY: an object in a list is free and holds the next address.
-            self.first[class] = unsafe { first.cast::<*mut u8>().read() };
-            return first;
+        if first.is_null() {
+            return None;
+        }
+        // SAFETY: an object in a list is free and holds the next address.
+        self.first[class] = unsafe { first.cast::<*mut u8>().read() };
+        Some(first)
+    }
+
+    fn take(&mut self, class: usize) -> *mut u8 {
+        if let Some(object) = self.take_known(class) {
+            return object;
         }
         let bytes = (class + 1) * UNIT;
         if self.rest_bytes < bytes {
@@ -92,56 +99,61 @@ struct Left {
     count: usize,
 }
 
-struct OfThread {
-    lists: UnsafeCell<Lists>,
-    started: Cell<bool>,
-}
-
 thread_local! {
-    static OF_THREAD: OfThread = const {
-        OfThread {
-            lists: UnsafeCell::new(Lists::NONE),
-            started: Cell::new(false),
-        }
-    };
+    /// Without a `Drop` of its own, so that reaching it is a single
+    /// instruction: this happens tens of millions of times.
+    static LISTS: UnsafeCell<Lists> = const { UnsafeCell::new(Lists::NONE) };
+    static KEEPER: Keeper = const { Keeper(Cell::new(false)) };
 }
 
-impl Drop for OfThread {
+/// Hands on the lists of a thread that ends. It is woken when the thread first
+/// needs a block.
+struct Keeper(Cell<bool>);
+
+impl Drop for Keeper {
     fn drop(&mut self) {
         if let Ok(mut left) = LEFT.lock()
             && left.count < MOST_LEFT
         {
             let count = left.count;
-            left.lists[count] = std::mem::replace(self.lists.get_mut(), Lists::NONE);
+            left.lists[count] = with_lists(|lists| std::mem::replace(lists, Lists::NONE));
             left.count += 1;
         }
     }
 }
 
-/// Call `work` with the lists of this thread, unless it is about to end.
-fn with_lists<R>(work: impl FnOnce(&mut Lists) -> R) -> Option<R> {
-    OF_THREAD
-        .try_with(|own| {
-            // SAFETY: the lists belong to this thread, and nothing `work` calls
-            // allocates through this allocator.
-            let lists = unsafe { &mut *own.lists.get() };
-            if !own.started.replace(true)
-                && let Ok(mut left) = LEFT.lock()
-                && left.count > 0
-            {
-                left.count -= 1;
-                let count = left.count;
-                *lists = std::mem::replace(&mut left.lists[count], Lists::NONE);
-            }
-            work(lists)
-        })
-        .ok()
+/// Call `work` with the lists of this thread. It must not allocate through this
+/// allocator.
+fn with_lists<R>(work: impl FnOnce(&mut Lists) -> R) -> R {
+    // SAFETY: the lists belong to this thread, and `work` does not come back
+    // here.
+    LISTS.with(|lists| work(unsafe { &mut *lists.get() }))
+}
+
+/// An object of a class whose list is empty.
+#[cold]
+#[inline(never)]
+fn take_new(class: usize) -> *mut u8 {
+    let is_first = KEEPER.try_with(|keeper| !keeper.0.replace(true));
+    if is_first == Ok(true)
+        && let Ok(mut left) = LEFT.lock()
+        && left.count > 0
+    {
+        left.count -= 1;
+        let count = left.count;
+        let adopted = std::mem::replace(&mut left.lists[count], Lists::NONE);
+        // What this thread has freed so far came from others and is lost,
+        // which is little: it has not allocated yet.
+        with_lists(|lists| *lists = adopted);
+    }
+    with_lists(|lists| lists.take(class))
 }
 
 /// Which list an object of this layout belongs to.
 fn class_of(layout: Layout) -> Option<usize> {
-    (layout.size() <= LARGEST && layout.align() <= UNIT && layout.size() > 0)
-        .then(|| layout.size().div_ceil(UNIT) - 1)
+    // No object has 0 bytes: `GlobalAlloc` does not allow it.
+    (layout.size() <= LARGEST && layout.align() <= UNIT)
+        .then(|| (layout.size().wrapping_sub(1) / UNIT) % CLASSES)
 }
 
 // SAFETY: an object comes from a list of its class, or from a block, and is in
@@ -153,19 +165,16 @@ unsafe impl GlobalAlloc for CompilerAllocator {
             // SAFETY: as the caller promised.
             return unsafe { System.alloc(layout) };
         };
-        with_lists(|lists| lists.take(class)).unwrap_or_else(|| {
-            // An object of the full size of its class, since another thread
-            // may put it into a list.
-            let bytes = (class + 1) * UNIT;
-            // SAFETY: the layout has a size, and `UNIT` is a power of two.
-            unsafe { System.alloc(Layout::from_size_align_unchecked(bytes, UNIT)) }
-        })
+        match with_lists(|lists| lists.take_known(class)) {
+            Some(object) => object,
+            None => take_new(class),
+        }
     }
 
     unsafe fn dealloc(&self, object: *mut u8, layout: Layout) {
         match class_of(layout) {
             // One freed while its thread ends is lost.
-            Some(class) => drop(with_lists(|lists| lists.give(object, class))),
+            Some(class) => with_lists(|lists| lists.give(object, class)),
             // SAFETY: `alloc` got it from the system with this layout.
             None => unsafe { System.dealloc(object, layout) },
         }

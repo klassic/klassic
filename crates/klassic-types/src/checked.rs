@@ -24,19 +24,24 @@ pub struct CheckedProgram {
 pub struct ResolvedDispatch {
     /// Only if it was asked for.
     pub before: Option<Expr>,
-    pub after: Expr,
+    /// The new program, checked, or with its mistakes.
+    pub after: Result<CheckedProgram, Box<(Expr, Diagnostic)>>,
 }
 
 impl CheckedProgram {
     /// Check a standalone program like `typecheck_program_isolated`. One that
     /// has mistakes comes back with them.
     pub fn check(expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
-        let _scope = UserTypesGuard::enter();
-        let mut checker = TypeChecker {
+        let checker = TypeChecker {
             function_uses: Some(Vec::new()),
             variable_types: Some(Vec::new()),
             ..TypeChecker::default()
         };
+        Self::check_with(checker, expr)
+    }
+
+    fn check_with(mut checker: TypeChecker, expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        let _scope = UserTypesGuard::enter();
         checker.push_scope();
         checker.install_builtins();
         match checker.infer_program(&expr) {
@@ -46,6 +51,69 @@ impl CheckedProgram {
                 removed: Vec::new(),
             }),
             Err(error) => Err(Box::new((expr, error))),
+        }
+    }
+
+    /// Check the program after changes: `changed` has new expressions for some
+    /// places, and `added` functions to go behind the places they are listed
+    /// with, in ascending order. Answers what `check` would.
+    pub fn check_changed(
+        mut self,
+        changed: Vec<(usize, Expr)>,
+        added: Vec<(usize, Expr)>,
+    ) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        let Expr::Block { expressions, .. } = &mut self.expr else {
+            return Self::check(self.expr);
+        };
+        let mut unchanged: HashSet<String> = HashSet::default();
+        let mut has_new_methods = false;
+        // No new expression may get the address of one that had another type, so
+        // the replaced ones are kept, and the list that they all were in.
+        let mut places = Vec::with_capacity(expressions.len() + added.len());
+        let mut changed = changed.into_iter().peekable();
+        let mut added = added.into_iter().peekable();
+        for (place, expression) in expressions.iter_mut().enumerate() {
+            if let Some((_, new)) = changed.next_if(|(changed, _)| *changed == place) {
+                // What a method answers can reach every function.
+                has_new_methods |= matches!(
+                    new,
+                    Expr::ExtensionDeclaration { .. } | Expr::InstanceDeclaration { .. }
+                );
+                places.push(new);
+            } else {
+                if let Expr::DefDecl { name, .. } = expression {
+                    unchanged.insert(name.clone());
+                }
+                let span = expression.span();
+                places.push(std::mem::replace(expression, Expr::Unit { span }));
+            }
+            while let Some((_, new)) = added.next_if(|(before, _)| *before == place) {
+                places.push(new);
+            }
+        }
+        let replaced = std::mem::replace(expressions, places);
+        if has_new_methods {
+            return Self::check(self.expr);
+        }
+        let span = self.expr.span();
+        let mut removed = self.removed;
+        removed.push(Expr::Block {
+            expressions: replaced,
+            span,
+        });
+        let checker = self.checker.for_changed(unchanged);
+        let expr = self.expr;
+        match Self::check_with(checker, expr) {
+            Ok(mut checked) if checked.checker.stands_by_earlier(&checked.expr) => {
+                checked.checker.earlier = None;
+                checked.removed = removed;
+                #[cfg(debug_assertions)]
+                checked.compare_with_full_check();
+                Ok(checked)
+            }
+            // Messages are those of a check of everything.
+            Ok(checked) => Self::check(checked.expr),
+            Err(failed) => Self::check(failed.0),
         }
     }
 
@@ -221,10 +289,10 @@ impl CheckedProgram {
             return Ok(self);
         }
         let before = keep_before.then(|| self.expr.clone());
-        numeric::resolve_dispatch(&mut self.expr, &mut self.checker);
+        let (changed, added) = numeric::resolve_dispatch(&mut self.expr, &mut self.checker);
         Err(Box::new(ResolvedDispatch {
             before,
-            after: self.expr,
+            after: self.check_changed(changed, added),
         }))
     }
 
@@ -232,5 +300,39 @@ impl CheckedProgram {
     pub fn lower(mut self) -> Expr {
         numeric::lower(&mut self.expr, &self.checker);
         self.expr
+    }
+
+    /// See `again`: what `check_changed` found out has to be what `check` does.
+    #[cfg(debug_assertions)]
+    fn compare_with_full_check(&self) {
+        fn facts(expr: &Expr, checker: &TypeChecker, found: &mut Vec<String>) {
+            found.push(format!("{:?} {:?}", expr.span(), checker.facts_at(expr)));
+            expr.for_each_child(&mut |child| facts(child, checker, found));
+        }
+        let Ok(full) = Self::check(self.expr.clone()) else {
+            panic!("the check of changed functions missed a mistake");
+        };
+        for defaults in [false, true] {
+            let (ours, theirs) = (self.uses(defaults), full.uses(defaults));
+            assert_eq!(
+                format!("{:?} {:?}", ours.functions, ours.methods),
+                format!("{:?} {:?}", theirs.functions, theirs.methods)
+            );
+        }
+        assert_eq!(
+            format!("{:?}", self.variable_types()),
+            format!("{:?}", full.variable_types())
+        );
+        assert_eq!(self.open_names(), full.open_names());
+        assert!(
+            self.reached_operators()
+                .is_superset(full.reached_operators())
+        );
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        facts(&self.expr, &self.checker, &mut ours);
+        facts(&full.expr, &full.checker, &mut theirs);
+        for (ours, theirs) in ours.iter().zip(&theirs) {
+            assert_eq!(ours, theirs);
+        }
     }
 }

@@ -1612,6 +1612,9 @@ struct Emitter<M: Machine> {
     generic_functions: Indexed<GenericFunction>,
     /// The calls of them whose result `static_type_under` is working out.
     typed_calls: Vec<TypedCall>,
+    /// Whether the code is only written to see which roots it needs, so that
+    /// its texts do not matter.
+    is_draft: bool,
     specializations: HashMap<(usize, Vec<ValueType>), usize>,
     /// The same, by the generic function and the types of what it takes as
     /// values.
@@ -9541,8 +9544,12 @@ impl<M: Machine> Emitter<M> {
         if self.emit_retreat() {
             return;
         }
-        let prefix = self.source.error_prefix(self.error_site.span);
-        let line = format!("{prefix}{message}\n");
+        let line = if self.is_draft {
+            String::new()
+        } else {
+            let prefix = self.source.error_prefix(self.error_site.span);
+            format!("{prefix}{message}\n")
+        };
         self.with_stored_homes(|emitter| {
             emitter.emit_raise_text(message);
             emitter.emit_native_output(STDERR_FD, line.as_bytes());
@@ -14727,31 +14734,47 @@ impl<M: Machine> Emitter<M> {
         if !receiver.is_some_and(is_call) && !arguments.iter().any(is_call) {
             return None;
         }
-        let mut named = call.clone();
-        let Expr::Call {
-            callee, arguments, ..
-        } = &mut named
-        else {
-            return None;
-        };
-        let receiver = match callee.as_mut() {
-            Expr::FieldAccess { target, .. } => Some(target.as_mut()),
-            _ => None,
-        };
-        let known = locals.len();
+        // A call that has a type is not copied: in a chain, each copy would have
+        // all of the calls before it.
         let mut bound = Vec::new();
-        for part in receiver.into_iter().chain(arguments.iter_mut()) {
-            if is_call(part)
-                && let Some(ty) = self.static_type_under(part, locals, depth)
-            {
-                let name = self.fresh_name();
-                *part = crate::en_ident(&name, part.span());
-                bound.push((name, ty));
+        let mut name_of = |part: &Expr, locals: &mut Vec<(String, ValueType)>| {
+            if !is_call(part) {
+                return None;
             }
-        }
+            let ty = self.static_type_under(part, locals, depth)?;
+            let name = self.fresh_name();
+            let named = crate::en_ident(&name, part.span());
+            bound.push((name, ty));
+            Some(named)
+        };
+        let receiver = receiver.and_then(|receiver| name_of(receiver, locals));
+        let named: Vec<Option<Expr>> = arguments
+            .iter()
+            .map(|argument| name_of(argument, locals))
+            .collect();
         if bound.is_empty() {
             return None;
         }
+        let callee = match (callee.as_ref(), receiver) {
+            (Expr::FieldAccess { field, span, .. }, Some(receiver)) => {
+                Box::new(Expr::FieldAccess {
+                    target: Box::new(receiver),
+                    field: field.clone(),
+                    span: *span,
+                })
+            }
+            _ => callee.clone(),
+        };
+        let named = Expr::Call {
+            callee,
+            arguments: named
+                .into_iter()
+                .zip(arguments)
+                .map(|(named, argument)| named.unwrap_or_else(|| argument.clone()))
+                .collect(),
+            span: call.span(),
+        };
+        let known = locals.len();
         locals.extend(bound);
         let ty = self.static_type_under(&named, locals, depth + 1);
         locals.truncate(known);
@@ -15205,9 +15228,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 _ => false,
             };
-            here || crate::expr_walk::children(expr)
-                .into_iter()
-                .any(|child| calls_functions(child, known))
+            here || crate::expr_walk::children(expr).any(|child| calls_functions(child, known))
         }
         let is_table_function = name
             .split_once('#')
@@ -16171,7 +16192,7 @@ impl<M: Machine> Emitter<M> {
 
 /// Compile the whole program to an executable for the machine.
 pub(crate) fn emit_program<M: Machine + Default>(
-    expr: &Expr,
+    expr: Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
     mut profile: Option<&mut Vec<ProfiledPlace>>,
@@ -16341,7 +16362,7 @@ struct Found {
 }
 
 /// `import Map as M` and then `M#size`: every use under the module's own name.
-fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
+fn resolve_builtin_module_aliases(program: Expr) -> Expr {
     fn rename(expr: Expr, aliases: &HashMap<String, String>) -> Expr {
         match expr {
             Expr::Identifier { name, span } => {
@@ -16356,7 +16377,7 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
             other => crate::expr_walk::map_children(other, &mut |child| rename(child, aliases)),
         }
     }
-    let aliases: HashMap<String, String> = match program {
+    let aliases: HashMap<String, String> = match &program {
         Expr::Block { expressions, .. } => expressions
             .iter()
             .filter_map(|expression| match expression {
@@ -16371,9 +16392,9 @@ fn resolve_builtin_module_aliases(program: &Expr) -> Expr {
         _ => HashMap::default(),
     };
     if aliases.is_empty() {
-        program.clone()
+        program
     } else {
-        rename(program.clone(), &aliases)
+        rename(program, &aliases)
     }
 }
 
@@ -16427,9 +16448,7 @@ fn rename_parameters(mut program: Expr) -> Expr {
                 .any(|arm| pattern_binds_any(&arm.pattern, names)),
             _ => false,
         };
-        here || crate::expr_walk::children(expr)
-            .into_iter()
-            .any(|child| binds_any(child, names))
+        here || crate::expr_walk::children(expr).any(|child| binds_any(child, names))
     }
     let Expr::Block { expressions, .. } = &mut program else {
         return program;
@@ -16488,6 +16507,7 @@ fn emit_program_knowing<M: Machine + Default>(
         keeps_records: uses_attempt || facts.mentions.cleanup,
         mutable_names: facts.mentions.mutable.clone(),
         writes_out: !config.keep_variables,
+        is_draft: !known.roots_are_known,
         assigned_by_functions: facts.assigned_by_functions.clone(),
         must_box: known.must_box.clone(),
         whole: Rc::clone(&known.whole),

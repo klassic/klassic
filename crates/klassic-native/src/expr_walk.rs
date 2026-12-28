@@ -53,7 +53,7 @@ pub(crate) fn used_by_functions(expr: &Expr) -> HashSet<String> {
 fn collect_free_names<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, free: &mut HashSet<String>) {
     let depth = bound.len();
     let mut read = |name: &str, bound: &[&str]| {
-        if !bound.contains(&name) {
+        if !bound.contains(&name) && !free.contains(name) {
             free.insert(name.to_string());
         }
     };
@@ -239,63 +239,99 @@ pub(crate) fn make_names_unique(
     }
 }
 
+/// The children of an expression, found without a list of them in memory: the
+/// program is walked many times.
+pub(crate) struct Children<'a> {
+    first: [Option<&'a Expr>; 3],
+    next: usize,
+    slice: std::slice::Iter<'a, Expr>,
+    /// The children of what few expressions are.
+    others: std::vec::IntoIter<&'a Expr>,
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = &'a Expr;
+
+    fn next(&mut self) -> Option<&'a Expr> {
+        if let Some(Some(child)) = self.first.get(self.next) {
+            self.next += 1;
+            return Some(child);
+        }
+        self.slice.next().or_else(|| self.others.next())
+    }
+}
+
 /// The children of an expression.
-pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(expr: &Expr) -> Children<'_> {
+    let mut first = [None; 3];
+    let mut slice: &[Expr] = &[];
+    let mut others = Vec::new();
     match expr {
-        Expr::Block { expressions, .. } => expressions.iter().collect(),
+        Expr::Block { expressions, .. } => slice = expressions,
         Expr::Call {
             callee, arguments, ..
-        } => std::iter::once(callee.as_ref())
-            .chain(arguments.iter())
-            .collect(),
-        Expr::Binary { lhs, rhs, .. } => vec![lhs.as_ref(), rhs.as_ref()],
-        Expr::Unary { expr, .. } => vec![expr.as_ref()],
+        } => {
+            first[0] = Some(callee.as_ref());
+            slice = arguments;
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            first = [Some(lhs.as_ref()), Some(rhs.as_ref()), None];
+        }
+        Expr::Unary { expr, .. } => first[0] = Some(expr.as_ref()),
         Expr::If {
             condition,
             then_branch,
             else_branch,
             ..
         } => {
-            let mut out = vec![condition.as_ref(), then_branch.as_ref()];
-            if let Some(branch) = else_branch {
-                out.push(branch.as_ref());
-            }
-            out
+            first = [
+                Some(condition.as_ref()),
+                Some(then_branch.as_ref()),
+                else_branch.as_deref(),
+            ];
         }
         Expr::While {
             condition, body, ..
-        } => vec![condition.as_ref(), body.as_ref()],
-        Expr::Foreach { iterable, body, .. } => vec![iterable.as_ref(), body.as_ref()],
+        } => first = [Some(condition.as_ref()), Some(body.as_ref()), None],
+        Expr::Foreach { iterable, body, .. } => {
+            first = [Some(iterable.as_ref()), Some(body.as_ref()), None];
+        }
         Expr::VarDecl { value, .. }
         | Expr::Assign { value, .. }
         | Expr::NamedArgument { value, .. }
         | Expr::Lambda { body: value, .. }
         | Expr::DefDecl { body: value, .. }
         | Expr::ExitTarget { body: value, .. }
-        | Expr::Exit { value, .. } => vec![value.as_ref()],
-        Expr::Cleanup { body, cleanup, .. } => vec![body.as_ref(), cleanup.as_ref()],
+        | Expr::Exit { value, .. }
+        | Expr::FieldAccess { target: value, .. } => first[0] = Some(value.as_ref()),
+        Expr::Cleanup { body, cleanup, .. } => {
+            first = [Some(body.as_ref()), Some(cleanup.as_ref()), None];
+        }
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            let mut out = vec![scrutinee.as_ref()];
-            out.extend(
+            first[0] = Some(scrutinee.as_ref());
+            others.extend(
                 arms.iter()
                     .flat_map(|arm| arm.guard.iter().chain([&arm.body])),
             );
-            out
         }
         Expr::ListLiteral { elements, .. } | Expr::SetLiteral { elements, .. } => {
-            elements.iter().collect()
+            slice = elements;
         }
-        Expr::RecordConstructor { arguments, .. } => arguments.iter().collect(),
-        Expr::FieldAccess { target, .. } => vec![target.as_ref()],
-        Expr::RecordLiteral { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
-        Expr::MapLiteral { entries, .. } => entries
-            .iter()
-            .flat_map(|(key, value)| [key, value])
-            .collect(),
-        Expr::InstanceDeclaration { methods, .. } => methods.iter().collect(),
-        Expr::ExtensionDeclaration { methods, .. } => methods.iter().collect(),
+        Expr::RecordConstructor { arguments, .. } => slice = arguments,
+        Expr::RecordLiteral { fields, .. } => others.extend(fields.iter().map(|(_, value)| value)),
+        Expr::MapLiteral { entries, .. } => {
+            others.extend(entries.iter().flat_map(|(key, value)| [key, value]));
+        }
+        Expr::InstanceDeclaration { methods, .. } => slice = methods,
+        Expr::ExtensionDeclaration { methods, .. } => slice = methods,
+        Expr::StringInterpolation { parts, .. } => {
+            others.extend(parts.iter().filter_map(|part| match part {
+                StringPart::Interpolation(hole) => Some(hole.as_ref()),
+                StringPart::Literal(_) => None,
+            }));
+        }
         // Declarations and literals with nothing to walk. Listed rather than
         // caught by a wildcard, so a new kind of expression is a compile error
         // here instead of a silently unchecked one.
@@ -314,14 +350,13 @@ pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
         | Expr::AxiomDeclaration { .. }
         | Expr::EnumDeclaration { .. }
         | Expr::TypeAlias { .. }
-        | Expr::PegRuleBlock { .. } => Vec::new(),
-        Expr::StringInterpolation { parts, .. } => parts
-            .iter()
-            .filter_map(|part| match part {
-                StringPart::Interpolation(hole) => Some(hole.as_ref()),
-                StringPart::Literal(_) => None,
-            })
-            .collect(),
+        | Expr::PegRuleBlock { .. } => {}
+    }
+    Children {
+        first,
+        next: 0,
+        slice: slice.iter(),
+        others: others.into_iter(),
     }
 }
 
