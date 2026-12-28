@@ -7,6 +7,12 @@ private val terminalGetSize: Long = 21523L
 private val terminalLeast: Long = 23L
 private val terminalTenths: Long = 22L
 
+// Clear IXON, ICRNL, ISIG and IEXTEN. The local flags are at byte 12.
+private def terminalControlKeys(memory: Long): Unit = {
+  __pokeWord(memory, __peekWord(memory) & (-1L ^ 1280L))
+  __pokeWord(memory + 8L, __peekWord(memory + 8L) & (-1L ^ (32769L << 32)))
+}
+
 // Nothing that is typed is shown, and unless `lines`, it is not kept until Enter either.
 // These are ECHO and ICANON of the fourth number.
 private def terminalSilence(memory: Long, lines: Boolean): Unit = {

@@ -1310,6 +1310,12 @@ done, 2 rows
 - **Keys**: `readKey()` waits for one key: `"a"`, `"enter"`, `"up"`, `"escape"`,
   `"ctrl-a"`, `"f1"` and so on. `eachKey((key) => ...)` goes on until the function answers
   false.
+- `withRawTerminal(() => ...)` delivers editing keys such as Ctrl-C and Ctrl-S to
+  the application and restores the console modes when the block ends, including on
+  failure. Use `eachKey` inside. On Windows this also enables VT output. On a Unix
+  terminal, if the application enables bracketed paste (ESC [ ? 2004 h), a paste
+  arrives as one key beginning with `"paste:"`, followed by its literal text. Turn
+  bracketed paste off with ESC [ ? 2004 l in a cleanup clause.
 - `terminalColumns()`, `terminalRows()`, `isTerminal()`, `isErrorTerminal()`,
   `isInputTerminal()`.
 
