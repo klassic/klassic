@@ -97,10 +97,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn array_of(&mut self, element: ValueType, span: Span) -> Option<ValueType> {
-        let index = self
-            .generic_enums
-            .iter()
-            .position(|(name, _)| name == ARRAY)?;
+        let index = self.generic_enums.places(ARRAY).next()?;
         let shape = match self.canonical_applied_enum_shape(index, 0, &[element], span) {
             Some(shape) => shape,
             None => self.intern_enum_shape(index, 0, vec![element]),

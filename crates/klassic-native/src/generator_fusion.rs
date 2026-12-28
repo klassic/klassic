@@ -14,6 +14,8 @@
 //! ordinary way, which begins again and finds the right one. For that the
 //! functions must not change anything either.
 
+use std::rc::Rc;
+
 use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
@@ -531,8 +533,8 @@ impl<M: Machine> Emitter<M> {
         if is_hidden {
             return None;
         }
-        let (params, mut body) = self.only_definition(name)?;
-        if params.len() != arguments.len() || !matches!(body, Expr::Call { .. }) {
+        let (params, body) = self.only_definition(name)?;
+        if params.len() != arguments.len() || !matches!(*body, Expr::Call { .. }) {
             return None;
         }
         let mut values = HashMap::default();
@@ -550,15 +552,16 @@ impl<M: Machine> Emitter<M> {
         }
         // What the body binds must not stand for something in the arguments.
         taken.extend(params);
+        let mut body = Rc::unwrap_or_clone(body);
         make_names_unique(&mut body, &HashMap::default(), taken);
         replace(&mut body, &values);
         Some(body)
     }
 
     /// The parameters and the body of the function `name`, if there is just one.
-    fn only_definition(&self, name: &str) -> Option<(Vec<String>, Expr)> {
-        let mut generic = self.generic_functions.iter().filter(|f| f.name == name);
-        let mut concrete = self.functions.iter().filter(|(known, _)| known == name);
+    fn only_definition(&self, name: &str) -> Option<(Vec<String>, Rc<Expr>)> {
+        let mut generic = self.generic_functions.with(name);
+        let mut concrete = self.functions.with(name);
         match (generic.next(), concrete.next()) {
             (Some(function), None) if generic.next().is_none() => {
                 Some((function.params.clone(), function.body.clone()))
@@ -585,8 +588,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let is_function = self.lookup(name).is_none()
                     && self.lookup_alias(name).is_none()
-                    && (self.functions.iter().any(|(known, _)| known == name)
-                        || self.generic_functions.iter().any(|f| f.name == *name));
+                    && (self.functions.has(name) || self.generic_functions.has(name));
                 is_function.then(|| expr.clone())
             }
             _ => None,
@@ -623,7 +625,7 @@ impl<M: Machine> Emitter<M> {
         Some(Expr::Lambda {
             params: params.clone(),
             param_annotations: vec![None; params.len()],
-            body: Box::new(body.clone()),
+            body: Box::new(body.as_ref().clone()),
             span,
         })
     }

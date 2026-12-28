@@ -17,6 +17,12 @@ Faster programs:
   times as fast. The collector never sees such values.
 - Values that are in a register already are not read from memory again.
 
+Faster builds:
+
+- A program of 30,000 lines builds in about half the time, and `klassic check` of it
+  takes 40 % less. Finding a function, a record or a case by its name no longer takes
+  longer the more of them there are.
+
 Also new:
 
 - `klassic build --icon` takes ICO files too, and on Linux the windows of the program

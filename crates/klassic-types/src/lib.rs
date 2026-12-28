@@ -7937,10 +7937,11 @@ fn parse_type_annotation_with_named_vars(
 
 /// The `T` of an annotation `T?`. The `?` of `(A) => B?` belongs to `B`.
 pub fn nullable_annotation(text: &str) -> Option<&str> {
+    // First what is quick to tell: most types cannot be null.
+    let inner = text.strip_suffix('?')?.trim();
     if split_function_type(text).is_some() {
         return None;
     }
-    let inner = text.strip_suffix('?')?.trim();
     let grouped = inner
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'));

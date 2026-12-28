@@ -196,8 +196,8 @@ impl<M: Machine> Emitter<M> {
 
     fn c_record(&self, name: &str) -> Option<ValueType> {
         self.records
-            .iter()
-            .position(|record| record.usable && record.name == name)
+            .places(name)
+            .find(|place| self.records[*place].usable)
             .map(|index| ValueType::Record(index as u32))
     }
 
@@ -791,7 +791,7 @@ impl<M: Machine> Emitter<M> {
                 capture_params: Vec::new(),
                 global_params: Some(Vec::new()),
                 ret,
-                body,
+                body: body.into(),
             },
         ));
         self.pending.push(self.functions.len() - 1);
