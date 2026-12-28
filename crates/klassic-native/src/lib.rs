@@ -1149,13 +1149,24 @@ fn resolve_program(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
-    taken: &[TakenModule],
+    attempt: &mut Attempt<'_>,
     target: NativeTarget,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Expr, Diagnostic> {
     let clashes = Clashes::Refused;
-    let expr = resolve_names(source, view, user_modules, taken, target, clashes, warnings)?;
-    arguments::arrange_arguments(expr).and_then(arrange_method_calls)
+    let expr = resolve_names(
+        source,
+        view,
+        user_modules,
+        attempt.taken,
+        target,
+        clashes,
+        warnings,
+    )?;
+    let expr = arguments::arrange_arguments(expr)?;
+    let (expr, skimmed) = arrange_method_calls(expr, attempt.skims)?;
+    attempt.skimmed = skimmed;
+    Ok(expr)
 }
 
 /// What to do about two extension methods of one name for the same type.
@@ -1235,6 +1246,16 @@ fn is_library_place(view: &UserSourceView, span: Span) -> bool {
         .is_none_or(|(source, _)| source.name().starts_with("<stdlib"))
 }
 
+/// One of the times a program is compiled until it is known what to say.
+struct Attempt<'a> {
+    taken: &'a [TakenModule],
+    /// Whether functions without calls to arrange may be passed over at first:
+    /// see `arrange_method_calls`.
+    skims: bool,
+    /// Whether some were, and have not been checked since.
+    skimmed: bool,
+}
+
 /// Compile the program. If it uses names of the everyday modules without an
 /// import, it is compiled again with them: see `everyday.rs`.
 #[allow(clippy::result_large_err)]
@@ -1247,14 +1268,33 @@ fn compile_internal(
     let mut taken = Vec::new();
     // They are about what is written, so that the first look finds them all.
     let mut first_found = None;
+    let mut skims = true;
     loop {
         let (source, view) = bundle(program, &taken);
         let mut found = Vec::new();
+        let mut attempt = Attempt {
+            taken: &taken,
+            skims,
+            skimmed: false,
+        };
         let mut result = klassic_types::as_new_program(|| {
             let measure = measure.as_mut().map(Measure::again);
             let modules = program.modules;
-            compile_new_program(source, view, modules, &taken, config, &mut found, measure)
+            compile_new_program(
+                source,
+                view,
+                modules,
+                &mut attempt,
+                config,
+                &mut found,
+                measure,
+            )
         });
+        // A mistake is reported as the look at everything finds it.
+        if result.is_err() && attempt.skimmed {
+            skims = false;
+            continue;
+        }
         if let Err(error) = &mut result {
             if everyday::take_missing(error, program, &mut taken) {
                 first_found.get_or_insert(found);
@@ -1272,7 +1312,7 @@ fn compile_new_program(
     source: SourceFile,
     mut user_view: UserSourceView,
     user_modules: &[UserModuleSource],
-    taken: &[TakenModule],
+    attempt: &mut Attempt<'_>,
     config: NativeCompilerConfig,
     warnings: &mut Vec<NativeCompileError>,
     measure: Option<Measure>,
@@ -1326,7 +1366,7 @@ fn compile_new_program(
         &source,
         &mut user_view,
         user_modules,
-        taken,
+        attempt,
         config.target,
         &mut found,
     );
@@ -1363,6 +1403,7 @@ fn compile_new_program(
     let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
     })?;
+    attempt.skimmed = false;
     reachable::keep_reachable(&mut checked, prelude_offset);
     // What it cannot say in other words is left to the generator to refuse.
     if let Some(shared) = late_bindings::share_late(checked.expr())

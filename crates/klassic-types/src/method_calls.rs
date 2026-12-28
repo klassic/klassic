@@ -13,7 +13,10 @@ use klassic_syntax::arguments::{Signature, Source, declare, is_constant};
 use klassic_syntax::{Expr, UnaryOp, default_name};
 
 use super::numeric::key;
-use super::{Type, TypeChecker, concrete_annotation, dispatch_key_for_type, isolated, operators};
+use super::{
+    GenericVar, Type, TypeChecker, concrete_annotation, dispatch_key_for_type, free_vars, isolated,
+    operators,
+};
 
 #[derive(Default)]
 pub(super) struct MethodCalls {
@@ -28,18 +31,36 @@ pub(super) struct MethodCalls {
     completed: HashMap<usize, Expr>,
     /// The operators that stand for a method, by the address of the expression.
     pub(super) operators: HashMap<usize, &'static str>,
+    /// The functions and methods with nothing to arrange in them, by address.
+    /// Empty for a look at everything.
+    plain: HashSet<usize>,
+    /// Whether the body of one was passed over.
+    skimmed: bool,
+    /// Whether a method has a type that is still open and not generalized. Any
+    /// call of it can decide something then.
+    pub(super) tangled: bool,
 }
 
 /// Put the arguments of method calls in the order of the parameters, with
 /// calls of the functions for default values where one is left out.
-pub fn arrange_method_calls(mut expr: Expr) -> Result<Expr, Diagnostic> {
-    arrange_calls_up_to_error(&mut expr)?;
-    Ok(expr)
+///
+/// With `skims`, functions that have nothing to arrange and whose signature
+/// says all about them are not checked here. The answer is whether there was
+/// one. What is arranged is the same, but the check that follows can then find
+/// a mistake that this one would have reported in other words or in another
+/// order: the caller has to begin again without `skims` if it finds any.
+pub fn arrange_method_calls(mut expr: Expr, skims: bool) -> Result<(Expr, bool), Diagnostic> {
+    let (skimmed, checked) = arrange_calls(&mut expr, skims);
+    checked.map(|()| (expr, skimmed))
 }
 
 /// The same, but a program with a mistake has the calls in front of it
 /// arranged.
 pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
+    arrange_calls(expr, false).1
+}
+
+fn arrange_calls(expr: &mut Expr, skims: bool) -> (bool, Result<(), Diagnostic>) {
     let mut calls = MethodCalls::default();
     calls.collect_signatures(expr);
     let with_defaults: HashSet<String> = calls
@@ -53,10 +74,14 @@ pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
         .copied()
         .filter(|name| calls.signatures.keys().any(|(_, method)| method == name))
         .collect();
-    if !any_to_arrange(expr, &with_defaults, &operators) {
-        return Ok(());
+    let mut plain = HashSet::default();
+    if !any_to_arrange(expr, &with_defaults, &operators, &mut plain) {
+        return (false, Ok(()));
     }
-    let _scope = isolated::UserTypesGuard::enter();
+    if skims {
+        calls.plain = plain;
+    }
+    let scope = isolated::UserTypesGuard::enter();
     let mut checker = TypeChecker {
         method_calls: Some(calls),
         ..TypeChecker::default()
@@ -65,9 +90,13 @@ pub fn arrange_calls_up_to_error(expr: &mut Expr) -> Result<(), Diagnostic> {
     checker.install_builtins();
     let checked = checker.infer_program(expr);
     let calls = checker.method_calls.take().unwrap_or_default();
+    if calls.skimmed && checked.is_err() {
+        drop(scope);
+        return arrange_calls(expr, false);
+    }
     operators::replace(expr, &calls.operators);
     arrange(expr, &calls);
-    checked.map(|_| ())
+    (calls.skimmed, checked.map(|_| ()))
 }
 
 /// The last argument of a built-in method of strings that can be left out:
@@ -83,10 +112,13 @@ fn rest_of(method: &str, span: Span) -> Option<Expr> {
     }
 }
 
+/// Whether there is something to arrange in `expr`. The functions without
+/// anything are added to `plain`.
 fn any_to_arrange(
     expr: &mut Expr,
     with_defaults: &HashSet<String>,
     operators: &HashSet<&str>,
+    plain: &mut HashSet<usize>,
 ) -> bool {
     let found = match expr {
         Expr::NamedArgument { .. } => true,
@@ -105,13 +137,13 @@ fn any_to_arrange(
         } => operators.contains(operators::NEGATE),
         _ => false,
     };
-    if found {
-        return true;
-    }
-    let mut found = false;
+    let mut found = found;
     expr.for_each_child_mut(&mut |child| {
-        found = found || any_to_arrange(child, with_defaults, operators)
+        found |= any_to_arrange(child, with_defaults, operators, plain);
     });
+    if !found && matches!(expr, Expr::DefDecl { .. }) {
+        plain.insert(key(expr));
+    }
     found
 }
 
@@ -215,6 +247,51 @@ impl MethodCalls {
 }
 
 impl TypeChecker {
+    /// Whether the body of `definition` can be passed over while calls are
+    /// arranged. Nothing in it is arranged, and it cannot decide a type that
+    /// something else has: its signature is closed, and it uses no name whose
+    /// type is open.
+    pub(super) fn skims(&mut self, definition: &Expr, params: &[Type], result: &Type) -> bool {
+        let Some(calls) = &self.method_calls else {
+            return false;
+        };
+        if calls.tangled
+            || !calls.plain.contains(&key(definition))
+            || self.scopes.len() != self.top_level_scopes + 1
+        {
+            return false;
+        }
+        let closed = params
+            .iter()
+            .chain([result])
+            .all(|ty| concrete_annotation(&self.resolve(ty)).is_some());
+        if !closed || self.uses_open_name(definition) {
+            return false;
+        }
+        if let Some(calls) = &mut self.method_calls {
+            calls.skimmed = true;
+        }
+        true
+    }
+
+    fn uses_open_name(&self, expr: &Expr) -> bool {
+        if let Expr::Identifier { name, .. } | Expr::Assign { name, .. } = expr
+            && self.scopes.iter().any(|scope| scope.open.contains(name))
+        {
+            return true;
+        }
+        let mut found = false;
+        expr.for_each_child(&mut |child| found = found || self.uses_open_name(child));
+        found
+    }
+
+    /// Notice a method whose type is not known before something uses it.
+    pub(super) fn note_open_method(&mut self, ty: &Type, generalized: &[GenericVar]) {
+        if let Some(calls) = &mut self.method_calls {
+            calls.tangled |= free_vars(ty).iter().any(|var| !generalized.contains(var));
+        }
+    }
+
     /// Remember which method a field access stands for, if any.
     pub(super) fn select_method(&mut self, method: Option<(&Type, &str)>) {
         if self.method_calls.is_none() {

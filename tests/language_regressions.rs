@@ -3284,3 +3284,35 @@ fn shorter_null_tests_say_what_is_wrong() {
         );
     }
 }
+
+/// Functions without calls to arrange are passed over while the arguments of
+/// method calls are put in order. Their mistakes are reported all the same, and
+/// what they decide about other types still counts.
+#[test]
+fn arranging_method_calls_overlooks_no_function() {
+    let tell = "extension (this: Int) { def tell(n: Int = 7): Int = n + this }\n";
+    let output = run_expression(
+        &format!(
+            "{tell}def bad(): Int = \"x\"\nprintln(3.tell())\n\
+             def worse(): String = 4.tell()\ndef third(a: Int): Int = a.nothing()"
+        ),
+        false,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let places: Vec<_> = [":2:18:", ":4:23:", ":5:26:"]
+        .iter()
+        .map(|place| stderr.find(place))
+        .collect();
+    assert!(
+        !output.status.success() && places.iter().all(Option::is_some) && places.is_sorted(),
+        "{stderr}"
+    );
+    assert_eq!(
+        value_of(&format!(
+            "{tell}mutable cache = []\n\
+             extension (this: String) {{ def keep(x) = {{ cache = [x]; 1 }} }}\n\
+             def fill(): Int = \"a\".keep(4)\nfill()\ncache.at(0).tell()"
+        )),
+        "11"
+    );
+}
