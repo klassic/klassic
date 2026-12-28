@@ -2415,6 +2415,8 @@ private mutable guiTitleX = 0
 private mutable guiTitleMoves = false
 // While the control is told to let go of a title, which sorts nothing.
 private mutable guiTitleFree = false
+// Whether what the pointer is over, or drags, is among the titles that stay
+private mutable guiTitleHeld = false
 // In front of which of the columns that are shown, counted from the left
 private mutable guiTitleInto = 0
 
@@ -2423,9 +2425,95 @@ private def guiTitlePlace(id: Int, column: Int): (Int, Int) = {
   val before = guiStackTop
   val rectangle = guiRoom(16L)
   guiSend(guiLongs[id][hMore], 4615, long(column), rectangle)
-  val place = (guiInt32(rectangle), guiInt32(rectangle + 8L))
+  val by = if(guiStays(id, column)) guiAside(id) else 0
+  val place = (guiInt32(rectangle) + by, guiInt32(rectangle + 8L) + by)
   guiStackTop = before
   place
+}
+
+// ---- columns that stay at the left. For the control they are scrolled like all
+// others: they are painted at the left edge once more, and the places of the
+// pointer that it is told are where it has them.
+
+// How wide these columns are together: 0 if there are none, or if they would leave
+// hardly any room to the others.
+private def guiFrozenDots(id: Int): Int = if(!guiMakesFrozen || guiFrozenCount[id] == 0) 0 else {
+  mutable wide = 0
+  foreach(column in guiFrozenIn(id)) {
+    wide += int(sendMessage(guiHandle(id), 4125, long(column), 0L))
+  }
+  if(wide > guiInts[id][pDotW] - guiDots(guiLeastBeside)) 0 else wide
+}
+
+// How far a table is scrolled to the side: its titles go along.
+private def guiAside(id: Int): Int = {
+  val before = guiStackTop
+  val spot = guiRoom(8L)
+  mapWindowPoints(guiLongs[id][hMore], guiHandle(id), spot, 1)
+  val aside = -guiInt32(spot)
+  guiStackTop = before
+  aside
+}
+
+private def backendFrozenWide(id: Int): Int = if(guiFrozenDots(id) > 0 && guiAside(id) > 0) guiUndots(guiFrozenDots(id)) else 0
+
+private def backendFrozen(id: Int): Unit = {
+  guiCloseEditor(id, true)
+  guiInvalidate(guiHandle(id))
+  guiInvalidate(guiLongs[id][hMore])
+}
+
+// How far to the left of `x`, a place among the titles, the control has the title
+// that is seen there.
+private def guiTitleShift(id: Int, x: Int): Int = {
+  val kept = guiFrozenDots(id)
+  if(kept == 0) 0 else {
+    val aside = guiAside(id)
+    // The edge of the last one is also taken from a little beside it.
+    if(x >= aside && x < aside + kept + guiDots(4)) aside else 0
+  }
+}
+
+// Let the control do something that may scroll a table to the side. It would move
+// the picture of the columns that stay, so nothing is drawn meanwhile.
+private def guiPassStill(id: Int, window: Long, message: Int, first: Long, second: Long): Long = {
+  val aside = guiAside(id)
+  // WM_SETREDRAW
+  callWindowProc(guiLongs[id][hOld], window, 11, 0L, 0L)
+  val answer = guiPass(id, window, message, first, second)
+  callWindowProc(guiLongs[id][hOld], window, 11, 1L, 0L)
+  guiInvalidate(window)
+  if(guiAside(id) != aside) {
+    guiInvalidate(guiLongs[id][hMore])
+  }
+  answer
+}
+
+// Scroll a table to the side until a column is in view.
+private def guiShowColumn(id: Int, column: Int): Unit = if(!guiStays(id, column)) {
+  val view = guiHandle(id)
+  val before = guiStackTop
+  val inside = guiRoom(16L)
+  getClientRect(view, inside)
+  val aside = guiAside(id)
+  val (from, to) = guiTitlePlace(id, column)
+  val left = from - aside
+  val right = to - aside
+  val end = guiInt32(inside + 8L)
+  val begin = guiFrozenDots(id)
+  guiStackTop = before
+  val by = if(left < begin || right - left > end - begin) left - begin else if(right > end) right - end else 0
+  if(by != 0) {
+    guiSlide(id, by)
+  }
+}
+
+// Scroll a table to the side by so many dots: LVM_SCROLL
+private def guiSlide(id: Int, by: Int): Unit = if(guiFrozenDots(id) > 0) {
+  guiPassStill(id, guiHandle(id), 4116, long(by), 0L)
+  ()
+} else {
+  guiSend(guiHandle(id), 4116, long(by), 0L)
 }
 
 // The width of a list beside pages that shows only icons
@@ -2680,45 +2768,32 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = if(guiIsTiles(id)
   } else {
     guiFill(dc, left, top, right, top + height, if(chosen) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id))
   }
-  val table = guiIsTable(guiKind(id))
-  val row = guiRowAt(id, line)
-  mutable x = left
+  // The columns that stay at the left come over those that were scrolled there.
+  val kept = guiFrozenDots(id)
+  val aside = if(kept > 0) guiAside(id) else 0
+  val over = if(aside > 0) guiFrozenIn(id).size() else 0
   val seen = guiSeenColumns(id)
+  mutable x = left
+  mutable place = 0
   foreach(column in seen) {
     val width = int(sendMessage(view, 4125, long(column), 0L))
-    val end = table && guiEnds[id][column]
-    val (sign, color) = guiCellSign(id, line, column)
-    val (ink, ground, bold) = guiCellLook(id, row, column, chosen)
-    if(ground >= 0) {
-      guiFill(dc, x, top, if(column == seen[seen.size() - 1]) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
-    }
-    val begin = x + guiDots(guiIndent(id, line, column))
-    // The name of a group goes on over the columns beside it.
-    val until = if(guiIsHead(id, line)) right else x + width
-    val arrow = if(column == 0) guiArrowOf(id, line) else -1
-    if(arrow >= 0) {
-      val size = guiDots(14)
-      guiWithGraphics(dc, (graphics) => guiDrawSignAs(graphics, id, if(arrow == 1) "down" else "right", -1, x + guiDots(9 + guiArrowPlace(id, line)), top + (height - size) / 2, size))
-    }
-    if(column == 0 && guiCheckable[id] && !guiIsHead(id, line)) {
-      guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, begin + guiDots(12), top + (height - guiDots(18)) / 2))
-    }
-    if(sign != "") {
-      guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, begin + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
-    }
-    val from = begin + guiDots(12 + guiBeforeIn(id, line, column))
-    val kind = guiKindIn(id, line, column)
-    if(kind == 0) {
-      if(!guiIsNarrow(id)) {
-        guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, until - guiDots(12), top + height, if(end && !guiIsHead(id, line)) guiAtRight else guiAtLeft)
-      }
-    } else if(kind == guiTickCells) {
-      guiWithGraphics(dc, (graphics) => guiDrawMark(graphics, id, guiCellTicked(id, row, column), guiTickLeft(x, width), top + (height - guiDots(18)) / 2))
-    } else if(guiCell(id, line, column) != "") {
-      guiWrite(dc, guiCellWords(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, guiAtRight)
-      guiWithGraphics(dc, (graphics) => guiDrawShare(graphics, id, guiShareOf(guiCell(id, line, column)), from, top + (height - guiDots(6)) / 2, x + width - guiDots(12 + guiShareRoom) - from))
+    if(place >= over) {
+      guiPaintCell(id, dc, line, column, x, width, top, height, right, place == seen.size() - 1, chosen, hot)
     }
     x += width
+    place += 1
+  }
+  if(over > 0) {
+    guiFill(dc, left + aside, top, left + aside + kept, top + height, if(chosen) guiToneOf(toneChosen) else if(hot) guiToneOf(toneOver) else guiFieldColor(id))
+    x = left + aside
+    foreach(column in guiFrozenIn(id)) {
+      val width = int(sendMessage(view, 4125, long(column), 0L))
+      guiPaintCell(id, dc, line, column, x, width, top, height, right, false, chosen, hot)
+      x += width
+    }
+  }
+  if(kept > 0 && !guiIsHead(id, line)) {
+    guiFill(dc, left + aside + kept - guiMost(guiDots(1), 1), top, left + aside + kept, top + height, guiToneOf(toneLine))
   }
   // Where a row would come that the user is dragging, or what it would go under
   if(guiIsOutline(id)) {
@@ -2732,6 +2807,43 @@ private def guiPaintLine(id: Int, line: Int, dc: Long): Unit = if(guiIsTiles(id)
   guiStackTop = before
 }
 
+private def guiPaintCell(id: Int, dc: Long, line: Int, column: Int, x: Int, width: Int, top: Int, height: Int, right: Int, last: Boolean, chosen: Boolean, hot: Boolean): Unit = {
+  val table = guiIsTable(guiKind(id))
+  val row = guiRowAt(id, line)
+  val end = table && guiEnds[id][column]
+  val (sign, color) = guiCellSign(id, line, column)
+  val (ink, ground, bold) = guiCellLook(id, row, column, chosen)
+  if(ground >= 0) {
+    guiFill(dc, x, top, if(last) right else x + width, top + height, if(hot) guiMix(ground, guiInk(id), 94) else ground)
+  }
+  val begin = x + guiDots(guiIndent(id, line, column))
+  // The name of a group goes on over the columns beside it.
+  val until = if(guiIsHead(id, line)) right else x + width
+  val arrow = if(column == 0) guiArrowOf(id, line) else -1
+  if(arrow >= 0) {
+    val size = guiDots(14)
+    guiWithGraphics(dc, (graphics) => guiDrawSignAs(graphics, id, if(arrow == 1) "down" else "right", -1, x + guiDots(9 + guiArrowPlace(id, line)), top + (height - size) / 2, size))
+  }
+  if(column == 0 && guiCheckable[id] && !guiIsHead(id, line)) {
+    guiWithGraphics(dc, (graphics) => guiDrawTick(graphics, id, row, begin + guiDots(12), top + (height - guiDots(18)) / 2))
+  }
+  if(sign != "") {
+    guiWithGraphics(dc, (graphics) => guiDrawSign(graphics, id, sign, color, begin + guiDots(12 + guiBefore(id, column) - guiSignRoom), top + (height - guiDots(guiSignSize)) / 2))
+  }
+  val from = begin + guiDots(12 + guiBeforeIn(id, line, column))
+  val kind = guiKindIn(id, line, column)
+  if(kind == 0) {
+    if(!guiIsNarrow(id)) {
+      guiWrite(dc, guiCell(id, line, column), guiCellFont(id, bold), ink, from, top, until - guiDots(12), top + height, if(end && !guiIsHead(id, line)) guiAtRight else guiAtLeft)
+    }
+  } else if(kind == guiTickCells) {
+    guiWithGraphics(dc, (graphics) => guiDrawMark(graphics, id, guiCellTicked(id, row, column), guiTickLeft(x, width), top + (height - guiDots(18)) / 2))
+  } else if(guiCell(id, line, column) != "") {
+    guiWrite(dc, guiCellWords(id, line, column), guiCellFont(id, bold), ink, from, top, x + width - guiDots(12), top + height, guiAtRight)
+    guiWithGraphics(dc, (graphics) => guiDrawShare(graphics, id, guiShareOf(guiCell(id, line, column)), from, top + (height - guiDots(6)) / 2, x + width - guiDots(12 + guiShareRoom) - from))
+  }
+}
+
 private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: Int): Unit = {
   val head = guiLongs[id][hMore]
   val line = guiMost(guiDots(1), 1)
@@ -2740,13 +2852,24 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
   mutable end = 0
   mutable place = 0
   mutable mark = -1
-  foreach(at in guiSeenColumns(id)) {
+  // The titles that stay at the left come last, over the others.
+  val kept = guiFrozenDots(id)
+  val aside = if(kept > 0) guiAside(id) else 0
+  val over = if(kept > 0) guiFrozenIn(id).size() else 0
+  val seen = guiSeenColumns(id)
+  mutable turn = 0
+  while(turn < seen.size()) {
+    place = (turn + over) % seen.size()
+    if(over > 0 && place == 0) {
+      guiFill(dc, aside, 0, aside + kept, height, guiToneOf(toneHead))
+    }
+    val at = seen[place]
     val (left, right) = guiTitlePlace(id, at)
     if(moves && place == guiTitleInto) {
       mark = left
     }
-    end = right
-    place += 1
+    end = guiMost(end, right)
+    turn += 1
     if(moves && at == guiTitleFrom) {
       guiFill(dc, left, 0, right, height, guiToneOf(toneChosen))
     } else if(guiInts[id][pTurned] == at + 1 && guiInts[id][pFlag] == 1) {
@@ -2758,7 +2881,8 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
     if(sorted) {
       guiChevron(graphics, if(guiInts[id][pSortOrder] > 0) "up" else "down", right - guiDots(16), height / 2, guiDots(8), guiToneOf(toneMuted))
     }
-    guiFill(dc, right - line, guiDots(7), right, height - guiDots(7), guiToneOf(toneLine))
+    val edge = if(over > 0 && place == over - 1) 0 else guiDots(7)
+    guiFill(dc, right - line, edge, right, height - edge, guiToneOf(toneLine))
   }
   guiFill(dc, 0, height - line, width, height, guiToneOf(toneLine))
   if(moves) {
@@ -2774,17 +2898,17 @@ private def guiPaintHead(id: Int, dc: Long, graphics: Long, width: Int, height: 
 // A button went down among the titles: HDHITTESTINFO for HDM_HITTEST, where
 // HHT_ONHEADER is not an edge.
 private def guiTitleDown(id: Int, window: Long, both: Long): Unit = {
-  val (column, spot) = guiTitleAt(window, both)
+  val (column, spot) = guiTitleAt(id, window, both)
   guiTitleIn = if(spot == 2 && guiHeadMenu(id) >= 0) id else -1
   guiTitleFrom = column
   guiTitleX = guiLow(both)
   guiTitleMoves = false
 }
 
-private def guiTitleAt(window: Long, both: Long): (Int, Int) = {
+private def guiTitleAt(id: Int, window: Long, both: Long): (Int, Int) = {
   val before = guiStackTop
   val test = guiRoom(16L)
-  guiSetInt32(test, guiLow(both))
+  guiSetInt32(test, guiLow(both) - guiTitleShift(id, guiLow(both)))
   guiSetInt32(test + 4L, guiHigh(both))
   guiSend(window, 4614, 0L, test)
   val found = (guiInt32(test + 12L), guiInt32(test + 8L))
@@ -2805,9 +2929,11 @@ private def guiTitleOver(id: Int, window: Long, x: Int): Unit = {
   }
   if(guiTitleMoves) {
     guiTitleInto = 0
+    val kept = guiFrozenDots(id)
+    val clear = if(kept == 0) 0 else guiAside(id) + kept
     foreach(column in guiSeenColumns(id)) {
       val (left, right) = guiTitlePlace(id, column)
-      if((left + right) / 2 < x) {
+      if((left + right) / 2 < x && (x >= clear || guiStays(id, column))) {
         guiTitleInto += 1
       }
     }
@@ -2979,8 +3105,16 @@ private def guiLineAt(id: Int, x: Int, y: Int): (Int, Int) = {
   guiSetInt32(test, x)
   guiSetInt32(test + 4L, y)
   val line = int(sendMessage(guiHandle(id), 4153, 0L, test))
-  val column = guiInt32(test + 16L)
+  mutable column = guiInt32(test + 16L)
   guiStackTop = before
+  if(guiMakesFrozen && line >= 0 && x < guiFrozenDots(id)) {
+    foreach(kept in guiFrozenIn(id)) {
+      val (left, _) = guiTitlePlace(id, kept)
+      if(x >= left - guiAside(id)) {
+        column = kept
+      }
+    }
+  }
   (line, column)
 }
 
@@ -3068,6 +3202,7 @@ private def guiHover(id: Int, line: Int): Unit = {
 private def guiCellFrame(id: Int, line: Int, column: Int): (Int, Int, Int, Int) = {
   val view = guiHandle(id)
   guiSend(view, 4115, long(line), 0L)
+  guiShowColumn(id, column)
   val before = guiStackTop
   // LVM_GETITEMRECT with LVIR_BOUNDS
   val rectangle = guiRoom(16L)
@@ -5505,7 +5640,7 @@ private def guiNotified(id: Int, code: Int, at: Long): Long = if(guiIsRich(id)) 
     } else if(code == -3) {
       // NM_DBLCLK
       val line = guiInt32(at + 24L)
-      if(guiInts[id][pStyle] == 1 && guiIsTable(kind)) guiOpenEditor(id, line, guiInt32(at + 28L)) else guiActivated(id, line)
+      if(guiInts[id][pStyle] == 1 && guiIsTable(kind)) guiOpenEditor(id, line, guiLineAt(id, guiInt32(at + 44L), guiInt32(at + 48L))._2) else guiActivated(id, line)
       0L
     } else if(code == -179) {
       // LVN_ODFINDITEMW: the user types the beginning of a line
@@ -6289,8 +6424,8 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     if(guiIsTree(kind) && first >= 33L && first <= 40L && sendMessage(window, 4362, 9L, 0L) == 0L) {
       guiSend(window, 4363, 9L, sendMessage(window, 4362, 0L, 0L))
       0L
-    } else guiPass(id, window, message, first, second)
-  } else if(message == 522 && (getWindowLong(window, -16) & 2097152L) == 0L) {
+    } else if(guiMakesFrozen && (first == 37L || first == 39L) && guiFrozenDots(id) > 0) guiPassStill(id, window, message, first, second) else guiPass(id, window, message, first, second)
+  } else if(message == 522 && !(guiIsTable(kind) && first % 8L >= 4L) && (getWindowLong(window, -16) & 2097152L) == 0L) {
     sendMessage(getParent(window), message, first, second)
   } else if(message == 78) {
     // From the titles: HDN_ENDTRACKW, with HDITEMW and the new width in it. After
@@ -6303,6 +6438,11 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
       guiStretch(id)
       guiInvalidate(window)
     }
+    // HDN_ITEMCHANGEDW, also while an edge is dragged
+    if(guiMakesFrozen && guiInt32(second + 16L) == -321 && guiFrozenCount[id] > 0) {
+      guiInvalidate(window)
+      guiInvalidate(guiLongs[id][hMore])
+    }
     // HDN_DIVIDERDBLCLICKW: Windows would measure texts that it does not have.
     if(guiIsTable(kind) && guiInt32(second + 16L) == -325 && !guiIsHidden(id, guiInt32(second + 24L))) {
       val column = guiInt32(second + 24L)
@@ -6313,10 +6453,18 @@ private def guiLinesSay(id: Int, kind: Int, window: Long, message: Int, first: L
     answer
   } else if(message == 273 || message == 307) {
     if(message == 307) guiColored(id, first, guiFieldColor(id)) else guiPass(id, window, message, first, second)
+  } else if(guiIsTable(kind) && (message == 526 || message == 522 && first % 8L >= 4L)) {
+    // WM_MOUSEHWHEEL, and WM_MOUSEWHEEL with the Shift key: 120 for each step
+    guiCloseEditor(id, true)
+    guiSlide(id, guiDots(60) * guiHigh(first) / (if(message == 526) 120 else -120))
+    0L
   } else if((message == 277 || message == 276 || message == 522) && guiLongs[id][hEditor] != 0L) {
     // Scrolling would leave the open cell behind.
     guiCloseEditor(id, true)
-    guiPass(id, window, message, first, second)
+    if(guiMakesFrozen && guiFrozenDots(id) > 0) guiPassStill(id, window, message, first, second) else guiPass(id, window, message, first, second)
+  } else if(guiMakesFrozen && message == 276 && guiFrozenDots(id) > 0) {
+    // WM_HSCROLL
+    guiPassStill(id, window, message, first, second)
   } else if(message == 123 && guiContextOf(id) >= 0) {
     guiSettleChoices()
     guiContextAsked(id, window, second)
@@ -6340,8 +6488,28 @@ private def guiChooseUnder(window: Long, both: Long): Unit = {
   guiStackTop = before
 }
 
-private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second: Long): Long = {
+private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second: Long): Long = if(guiMakesFrozen && guiFrozenCount[id] > 0 && message >= 512 && message <= 521) {
+  // What is dragged is what was there when the button went down.
+  if(message != 514 && (message != 512 || first % 4L == 0L)) {
+    guiTitleHeld = guiTitleShift(id, guiLow(second)) > 0
+  }
+  guiTitleSays(id, window, message, first, second, if(guiTitleHeld) guiAside(id) else 0)
+} else if(guiMakesFrozen && message == 32 && guiFrozenDots(id) > 0) {
+  // WM_SETCURSOR: over an edge (HHT_ONDIVIDER, HHT_ONDIVOPEN) IDC_SIZEWE
+  val before = guiStackTop
+  val point = guiRoom(8L)
+  getCursorPos(point)
+  mapWindowPoints(0L, window, point, 1)
+  val (_, spot) = guiTitleAt(id, window, guiBoth(guiInt32(point), guiInt32(point + 4L)))
+  guiStackTop = before
+  setCursor(loadCursor(0L, if(spot == 4 || spot == 8) 32644L else 32512L))
+  1L
+} else guiTitleSays(id, window, message, first, second, 0)
+
+// `shift` is how far to the left of the pointer the control has what is under it.
+private def guiTitleSays(id: Int, window: Long, message: Int, first: Long, second: Long, shift: Int): Long = {
   val old = guiLongs[id][hOldMore]
+  val moved = if(shift == 0) second else guiBoth(guiLow(second) - shift, guiHigh(second))
   if(message == 15) {
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintHead(id, dc, graphics, width, height))
   } else if(message == 20) 1L
@@ -6356,7 +6524,7 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
     answer
   } else if(guiMakesColumns && guiTitleIn == id && message == 512 && first % 2L == 1L) {
     guiTitleOver(id, window, guiLow(second))
-    if(guiTitleMoves) 0L else callWindowProc(old, window, message, first, second)
+    if(guiTitleMoves) 0L else callWindowProc(old, window, message, first, moved)
   } else if(guiMakesColumns && guiTitleIn == id && guiTitleMoves && (message == 514 || message == 533)) {
     guiTitleUp(id, window, message == 514)
     0L
@@ -6368,7 +6536,7 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
     }
     0L
   } else if(message == 512) {
-    val column = guiTitleAt(window, second)._1 + 1
+    val column = guiTitleAt(id, window, second)._1 + 1
     if(guiInts[id][pTurned] == 0) {
       guiWatchLeave(window, false)
     }
@@ -6376,7 +6544,7 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
       guiInts[id][pTurned] = column
       guiInvalidate(window)
     }
-    callWindowProc(old, window, message, first, second)
+    callWindowProc(old, window, message, first, moved)
   } else if(message == 675) {
     guiInts[id][pTurned] = 0
     guiInvalidate(window)
@@ -6385,7 +6553,7 @@ private def guiHeadSays(id: Int, window: Long, message: Int, first: Long, second
     if(guiMakesColumns && message == 513) {
       guiTitleDown(id, window, second)
     }
-    val answer = callWindowProc(old, window, message, first, second)
+    val answer = callWindowProc(old, window, message, first, moved)
     if(message == 513 || message == 514) {
       guiInvalidate(window)
     }

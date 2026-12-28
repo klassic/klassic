@@ -11,6 +11,7 @@ extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long
 extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
 extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
 extern "" def callDraw(function: Long, object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit
+extern "" def callPlain(function: Long, object: Long, name: Long): Unit
 extern "" def callTold(function: Long, object: Long, name: Long, value: Long): Unit
 extern "" def callBlock(function: Long, block: Long, value: Long): Unit
 extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
@@ -99,6 +100,8 @@ private val hSteps = hOwn + 1
 // The field over an edited cell.
 private val hEditor = hOwn + 2
 private val hNothing = hOwn + 4
+// The line beside the columns that stay at the left.
+private val hEdge = hOwn + 6
 // The text of a rich text area as it was after the last change.
 private val hKept = hOwn + 3
 // What takes back the changes of a field, an area or an edited cell. AppKit has
@@ -1946,13 +1949,318 @@ private def backendColumnLeft(id: Int, column: Int): Int = {
   val pool = poolPush()
   val view = guiHandle(id)
   val place = sendAAForFrame(view, selector("rectOfColumn:"), guiPlaceOfColumn(view, column), 0L)
-  val seen = sendForFrame(view, selector("visibleRect"))
+  val aside = if(guiStays(id, column)) 0 else guiAside(id)
   poolPop(pool)
-  guiNearest(place.x - seen.x)
+  guiNearest(place.x) - aside
 }
 
 // How far the text of a cell is from the left or the right edge of its column.
 private def backendCellEdge(right: Boolean): Int = if(right) 5 else 9
+
+// ---- columns that stay at the left. For AppKit they are scrolled like all others:
+// their cells are moved to the left edge again whenever it has placed them, and what
+// is scrolled under them is cut off. Their titles are drawn and heard here.
+
+private mutable guiRowClass = 0L
+private mutable guiEdgeClass = 0L
+private mutable guiHeadClass = 0L
+// The title of a column that stays under the button that went down: its table, its
+// column, where, and how wide the column was, or -1 when it was not at its edge.
+private mutable guiHeadIn = -1
+private mutable guiHeadColumn = 0
+private mutable guiHeadX = 0.0
+private mutable guiHeadWide = -1.0
+
+// How far a table is scrolled to the side
+private def guiAside(id: Int): Int = guiMost(guiNearest(sendForFrame(guiHandle(id), selector("visibleRect")).x), 0)
+
+// How far these columns reach: 0 if there are none, or if they would leave hardly
+// any room to the others.
+private def guiFrozenDots(id: Int): Int = if(!guiMakesFrozen || guiFrozenCount[id] == 0) 0 else {
+  val kept = guiFrozenIn(id)
+  val end = guiColumnEnd(id, kept[kept.size() - 1])
+  if(double(end + guiLeastBeside) > sendForFrame(guiHandle(id), selector("visibleRect")).width) 0 else end
+}
+
+// Where a column ends for AppKit
+private def guiColumnEnd(id: Int, column: Int): Int = {
+  val view = guiHandle(id)
+  val place = sendAAForFrame(view, selector("rectOfColumn:"), guiPlaceOfColumn(view, column), 0L)
+  guiNearest(place.x + place.width)
+}
+
+private def backendFrozenWide(id: Int): Int = {
+  val pool = poolPush()
+  val wide = if(guiAside(id) > 0) guiFrozenDots(id) else 0
+  poolPop(pool)
+  wide
+}
+
+private def backendFrozen(id: Int): Unit = {
+  val pool = poolPush()
+  val view = guiHandle(id)
+  guiCloseEditor(id, true)
+  if(guiLongs[id][hEdge] == 0L) {
+    guiMakeFrozenClasses()
+    val scroll = guiGet(view, "enclosingScrollView")
+    // NSBoxSeparator, NSViewHeightSizable
+    val edge = guiMade0(guiEdgeClass)
+    guiSet(edge, "setBoxType:", 2L)
+    guiSet(edge, "setAutoresizingMask:", 16L)
+    guiSet(scroll, "addSubview:", edge)
+    guiSay0(edge, "release")
+    guiLongs[id][hEdge] = edge
+    setClass(guiGet(view, "headerView"), guiHeadClass)
+    // The table looks only now what else its delegate answers.
+    guiSet(view, "setDelegate:", 0L)
+    guiSet(view, "setDelegate:", guiTargetOf(id))
+    val clip = guiGet(scroll, "contentView")
+    guiSet(clip, "setPostsBoundsChangedNotifications:", 1L)
+    sendAAAA(guiGet(objcClass("NSNotificationCenter"), "defaultCenter"), selector("addObserver:selector:name:object:"), guiTargetOf(id), selector("scrolled:"), guiString("NSViewBoundsDidChangeNotification"), clip)
+    guiSay0(view, "reloadData")
+    backendChoose(id)
+  }
+  guiPinColumns(id)
+  poolPop(pool)
+}
+
+private def guiMakeFrozenClasses(): Unit = if(guiHeadClass == 0L) {
+  guiRowClass = allocateClass(objcClass("NSTableRowView"), "KlassicRow", 0L)
+  guiHeadClass = allocateClass(objcClass("NSTableHeaderView"), "KlassicHead", 0L)
+  val lays = methodBody(objcClass("NSTableRowView"), selector("layout"))
+  val points = methodBody(objcClass("NSTableHeaderView"), selector("resetCursorRects"))
+  val plain = __lasting("ll>v", (self: Long, name: Long) => if(name == selector("layout")) {
+    callPlain(lays, self, name)
+    val view = guiGet(self, "superview")
+    val id = if(guiIsA(view, "NSTableView")) guiHeadOf(view) else -1
+    if(id >= 0) {
+      guiPinRow(id, view, self)
+    }
+  } else {
+    val id = guiHeadOf(guiGet(self, "tableView"))
+    if(id < 0 || guiAside(id) == 0 || guiFrozenDots(id) == 0) callPlain(points, self, name) else guiPointAtEdges(id, self)
+  })
+  guiMethodFor(guiRowClass, "layout", "v@:", plain)
+  guiMethodFor(guiHeadClass, "resetCursorRects", "v@:", plain)
+  val draws = methodBody(objcClass("NSTableHeaderView"), selector("drawRect:"))
+  guiMethodFor(guiHeadClass, "drawRect:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", __lasting("lldddd>v", (self: Long, name: Long, x: Double, y: Double, width: Double, height: Double) => {
+    val id = guiHeadOf(guiGet(self, "tableView"))
+    val kept = if(id >= 0 && guiAside(id) > 0) double(guiFrozenDots(id)) else 0.0
+    if(kept > 0.0) {
+      // The header draws itself twice: what is scrolled, beside the columns that
+      // stay, and these where they would be without the scrolling, moved there.
+      val aside = double(guiAside(id))
+      val all = sendForFrame(self, selector("bounds"))
+      val path = objcClass("NSBezierPath")
+      guiSay0(objcClass("NSGraphicsContext"), "saveGraphicsState")
+      sendR(path, selector("clipRect:"), GuiFrame { x = aside + kept; y = 0.0; width = all.width; height = all.height })
+      callDraw(draws, self, name, x, y, width, height)
+      guiSay0(objcClass("NSGraphicsContext"), "restoreGraphicsState")
+      guiSay0(objcClass("NSGraphicsContext"), "saveGraphicsState")
+      sendR(path, selector("clipRect:"), GuiFrame { x = aside; y = 0.0; width = kept; height = all.height })
+      val place = guiGet(objcClass("NSAffineTransform"), "transform")
+      sendDD(place, selector("translateXBy:yBy:"), aside, 0.0)
+      guiSay0(place, "concat")
+      callDraw(draws, self, name, 0.0, 0.0, kept, all.height)
+      guiSay0(objcClass("NSGraphicsContext"), "restoreGraphicsState")
+    } else {
+      callDraw(draws, self, name, x, y, width, height)
+    }
+  }))
+  val hears = __lasting("lll>v", (self: Long, name: Long, event: Long) => {
+    val id = guiHeadOf(guiGet(self, "tableView"))
+    if(id < 0 || !guiHeadHears(id, self, name, event)) {
+      callTold(methodBody(objcClass("NSTableHeaderView"), name), self, name, event)
+    }
+    if(guiWaiting()) {
+      guiWake()
+    }
+  })
+  foreach(name in ["mouseDown:", "mouseDragged:", "mouseUp:"]) {
+    guiMethodFor(guiHeadClass, name, "v@:@", hears)
+  }
+  // The line leaves the mouse to the edge of the title under it.
+  guiEdgeClass = allocateClass(objcClass("NSBox"), "KlassicEdge", 0L)
+  guiMethodFor(guiEdgeClass, "hitTest:", "@@:{CGPoint=dd}", __lasting("lldd>l", (self: Long, name: Long, x: Double, y: Double) => 0L))
+  registerClass(guiEdgeClass)
+  registerClass(guiRowClass)
+  registerClass(guiHeadClass)
+  guiMethodFor(guiTargetClass, "tableView:rowViewForRow:", "@@:@q", __lasting("llll>l", (self: Long, name: Long, view: Long, row: Long) => send(guiMade0(guiRowClass), selector("autorelease"))))
+  foreach(name in ["scrolled:", "tableViewColumnDidResize:", "tableViewColumnDidMove:"]) {
+    guiMethodFor(guiTargetClass, name, "v@:@", guiToldBody)
+  }
+}
+
+private def guiMade0(cls: Long): Long = send(send(cls, selector("alloc")), selector("init"))
+
+// The table of a view of these classes, if it has columns that stay, or -1
+private def guiHeadOf(view: Long): Int = {
+  val target = if(view == 0L) 0L else guiGet(view, "delegate")
+  val id = if(target == 0L) -1 else guiMarkOf(target, guiMarkOffset)
+  if(id >= 0 && guiAlive(id) && guiIsTable(guiKind(id)) && guiFrozenCount[id] > 0) id else -1
+}
+
+private def guiPinColumns(id: Int): Unit = {
+  val view = guiHandle(id)
+  val kept = guiFrozenDots(id)
+  val rows = guiGet(view, "subviews")
+  mutable at = guiGet(rows, "count") - 1L
+  while(at >= 0L) {
+    val row = sendA(rows, selector("objectAtIndex:"), at)
+    if(guiIsA(row, "NSTableRowView")) {
+      guiPinRow(id, view, row)
+    }
+    at -= 1L
+  }
+  val clip = sendForFrame(guiGet(guiGet(view, "enclosingScrollView"), "contentView"), selector("frame"))
+  val edge = guiLongs[id][hEdge]
+  guiSet(edge, "setHidden:", guiOneLong(kept == 0))
+  sendR(edge, selector("setFrame:"), GuiFrame { x = clip.x + double(kept) - 1.0; y = 0.0; width = 1.0; height = clip.y + clip.height })
+  val head = guiGet(view, "headerView")
+  guiSet(head, "setNeedsDisplay:", 1L)
+  guiSet(guiGet(head, "window"), "invalidateCursorRectsForView:", head)
+  val field = guiLongs[id][hEditor]
+  if(field != 0L && guiStays(id, guiInts[id][pCellColumn])) {
+    val spot = sendForFrame(field, selector("frame"))
+    val own = guiFieldFrame(id, guiInts[id][pCellRow], guiInts[id][pCellColumn])
+    sendP(field, selector("setFrameOrigin:"), GuiSpot { x = own.x; y = spot.y })
+    ()
+  }
+}
+
+// Place the cells of one row: those that stay at the left edge, and of the others
+// only what is beside them.
+private def guiPinRow(id: Int, view: Long, row: Long): Unit = {
+  val line = sendA(view, selector("rowForView:"), row)
+  if(line >= 0L) {
+    val kept = guiFrozenDots(id)
+    val aside = if(kept > 0) double(guiAside(id)) else 0.0
+    val edge = double(kept) + aside
+    val from = sendForFrame(row, selector("frame")).x
+    foreach(column in guiSeenColumns(id)) {
+      val place = guiPlaceOfColumn(view, column)
+      val cell = sendAAA(view, selector("viewAtColumn:row:makeIfNecessary:"), place, line, 0L)
+      if(cell != 0L) {
+        val own = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, line)
+        val stays = guiStays(id, column)
+        val under = aside > 0.0 && !stays && own.x < edge
+        val gone = under && own.x + own.width <= edge
+        // A cell that is under them in part begins beside them, and shows what it has
+        // from there on.
+        val cut = if(under && !gone) edge - own.x else 0.0
+        val now = sendForFrame(cell, selector("frame"))
+        val inside = sendForFrame(cell, selector("bounds"))
+        val x = own.x - from + (if(stays) aside else cut)
+        guiSet(cell, "setHidden:", guiOneLong(gone))
+        if(now.x != x) {
+          sendP(cell, selector("setFrameOrigin:"), GuiSpot { x; y = now.y })
+        }
+        if(inside.x != cut) {
+          sendP(cell, selector("setBoundsOrigin:"), GuiSpot { x = cut; y = inside.y })
+          if(cut > 0.0 && guiKnows(cell, "setClipsToBounds:")) {
+            guiSet(cell, "setClipsToBounds:", 1L)
+          }
+        }
+      }
+    }
+  }
+}
+
+// The pointer over the edges of the titles, where they are seen
+private def guiPointAtEdges(id: Int, head: Long): Unit = {
+  val aside = guiAside(id)
+  val kept = guiFrozenDots(id)
+  val tall = sendForFrame(head, selector("bounds")).height
+  val arrows = guiGet(objcClass("NSCursor"), "resizeLeftRightCursor")
+  foreach(column in guiSeenColumns(id)) {
+    val end = guiColumnEnd(id, column) + (if(guiStays(id, column)) aside else 0)
+    if(guiStays(id, column) || end > aside + kept + 4) {
+      sendRA(head, selector("addCursorRect:cursor:"), GuiFrame { x = double(end) - 3.0; y = 0.0; width = 6.0; height = tall }, arrows)
+    }
+  }
+}
+
+// The left button among the titles of a table that is scrolled to the side; whether
+// it is about one of those that stay.
+private def guiHeadHears(id: Int, head: Long, name: Long, event: Long): Boolean = {
+  val x = sendPAForSpot(head, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L).x - double(guiAside(id))
+  val view = guiHandle(id)
+  if(name == selector("mouseDown:")) {
+    guiHeadIn = -1
+    val kept = guiFrozenDots(id)
+    if(guiAside(id) > 0 && kept > 0 && x < double(kept + 3)) {
+      guiHeadIn = id
+      guiHeadX = x
+      guiHeadWide = -1.0
+      guiHeadColumn = guiKeptAt(id, x)
+      guiCloseEditor(id, true)
+      foreach(column in guiFrozenIn(id)) {
+        val off = x - double(guiColumnEnd(id, column))
+        if(off >= -3.0 && off <= 3.0) {
+          guiHeadColumn = column
+          guiHeadWide = sendForDouble(guiColumnAt(view, column), selector("width"))
+        }
+      }
+      if(guiHeadWide >= 0.0 && guiGet(event, "clickCount") == 2L) {
+        guiSetDouble(guiColumnAt(view, guiHeadColumn), "setWidth:", double(guiFittingWidth(id, guiHeadColumn) - 8))
+        guiHeadIn = -1
+        true
+      } else true
+    } else false
+  } else if(guiHeadIn != id) false else {
+    if(guiHeadWide >= 0.0) {
+      guiSetDouble(guiColumnAt(view, guiHeadColumn), "setWidth:", guiHeadWide + x - guiHeadX)
+    } else if(name == selector("mouseUp:") && guiKeptAt(id, x) == guiHeadColumn) {
+      guiSorted(id, guiHeadColumn)
+    }
+    if(name == selector("mouseUp:")) {
+      guiHeadIn = -1
+    }
+    true
+  }
+}
+
+// Which of the columns that stay is at `x` from the left edge, or -1
+private def guiKeptAt(id: Int, x: Double): Int = {
+  mutable found = -1
+  foreach(column in guiFrozenIn(id)) {
+    if(found < 0 && x >= 0.0 && x < double(guiColumnEnd(id, column))) {
+      found = column
+    }
+  }
+  found
+}
+
+// The column of the cell that was clicked, or -1
+private def guiClickedColumn(id: Int): Int = {
+  val view = guiHandle(id)
+  val event = guiGet(guiApplication, "currentEvent")
+  val x = if(guiFrozenDots(id) == 0 || event == 0L) -1.0 else sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L).x - double(guiAside(id))
+  val kept = guiKeptAt(id, x)
+  if(kept >= 0) kept else guiNumberAt(view, int(guiGet(view, "clickedColumn")))
+}
+
+// Where the field over a cell comes: beside its arrow and its check box
+private def guiFieldFrame(id: Int, line: Int, column: Int): GuiFrame = {
+  val view = guiHandle(id)
+  val place = guiPlaceOfColumn(view, column)
+  val own = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
+  val room = double(guiIndent(id, line, column) + (if(column == 0 && guiCheckable[id]) guiTickRoom else 0))
+  GuiFrame { x = own.x + room - 3.0 + (if(guiStays(id, column)) double(guiAside(id)) else 0.0); y = own.y + (own.height - 22.0) / 2.0; width = own.width - room + 6.0; height = 22.0 }
+}
+
+private def guiShowColumn(id: Int, column: Int): Unit = if(!guiStays(id, column)) {
+  val view = guiHandle(id)
+  val place = guiPlaceOfColumn(view, column)
+  val kept = if(guiMakesFrozen) guiFrozenDots(id) else 0
+  if(kept == 0) guiSet(view, "scrollColumnToVisible:", place) else {
+    // AppKit would leave it under the columns that stay.
+    val own = sendAAForFrame(view, selector("rectOfColumn:"), place, 0L)
+    val seen = sendForFrame(view, selector("visibleRect"))
+    sendR(view, selector("scrollRectToVisible:"), GuiFrame { x = own.x - double(kept); y = seen.y; width = own.width + double(kept); height = 1.0 })
+    ()
+  }
+}
 
 private def backendRows(id: Int): Unit = if(guiMakesRows()) {
   val pool = poolPush()
@@ -2455,7 +2763,9 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   // NSTextAlignmentRight
   guiSet(words, "setAlignment:", if(right) 2L else 0L)
   if(guiInts[id][pColor] >= 0 || guiDyed[id]) {
-    guiSet(words, "setTextColor:", guiColorOf(ink))
+    // The color of the system turns white in a chosen row.
+    val plain = guiInts[id][pColor] < 0 && ground < 0 && ink == guiInk(id)
+    guiSet(words, "setTextColor:", if(plain) guiGet(objcClass("NSColor"), "labelColor") else guiColorOf(ink))
   }
   if(guiDyed[id]) {
     // A round patch behind the text, which leaves the mark of a chosen row to be
@@ -2677,11 +2987,11 @@ private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = 
   val view = guiHandle(id)
   val cell = if(guiIsTiles(id)) guiTileFrame(id, line) else {
     guiSet(view, "scrollRowToVisible:", long(line))
-    val place = guiPlaceOfColumn(view, column)
-    guiSet(view, "scrollColumnToVisible:", place)
-    sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
+    guiShowColumn(id, column)
+    sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), guiPlaceOfColumn(view, column), long(line))
   }
-  sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, GuiSpot { x = cell.x; y = cell.y + cell.height }, view)
+  val aside = if(guiMakesFrozen && guiIsTable(guiKind(id)) && guiStays(id, column)) double(guiAside(id)) else 0.0
+  sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, GuiSpot { x = cell.x + aside; y = cell.y + cell.height }, view)
   poolPop(pool)
 }
 
@@ -2704,18 +3014,14 @@ private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   guiSet(view, "scrollRowToVisible:", long(line))
-  val place = guiPlaceOfColumn(view, column)
-  guiSet(view, "scrollColumnToVisible:", place)
-  val spot = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
-  // Beside the arrow and the check box
-  val room = double(guiIndent(id, line, column) + (if(column == 0 && guiCheckable[id]) guiTickRoom else 0))
+  guiShowColumn(id, column)
   val field = guiNew("NSTextField")
   guiSet(guiGet(field, "cell"), "setUsesSingleLineMode:", 1L)
   guiSet(guiGet(field, "cell"), "setScrollable:", 1L)
   guiSet(field, "setFont:", guiFontFor(id))
   guiSet(field, "setAlignment:", if(guiEnds[id][column]) 2L else 0L)
   guiSet(field, "setStringValue:", guiString(guiCell(id, line, column)))
-  sendR(field, selector("setFrame:"), GuiFrame { x = spot.x + room - 3.0; y = spot.y + (spot.height - 22.0) / 2.0; width = spot.width - room + 6.0; height = 22.0 })
+  sendR(field, selector("setFrame:"), guiFieldFrame(id, line, column))
   guiSet(view, "addSubview:", field)
   guiInts[id][pCellRow] = line
   guiInts[id][pCellColumn] = column
@@ -3634,7 +3940,11 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
     guiWake()
   } else if(id >= 0 && guiAlive(id)) {
     val kind = guiKind(id)
-    if(name == selector("tick:")) guiTicked(id)
+    if(guiMakesFrozen && (name == selector("scrolled:") || name == selector("tableViewColumnDidResize:") || name == selector("tableViewColumnDidMove:"))) {
+      if(guiFrozenCount[id] > 0) {
+        guiPinColumns(id)
+      }
+    } else if(name == selector("tick:")) guiTicked(id)
     else if(name == selector("windowDidResize:")) guiWindowResized(id)
     else if(name == selector("windowDidBecomeKey:")) guiShowBar(id)
     else if(name == selector("windowDidResignKey:")) {
@@ -3704,7 +4014,7 @@ private def guiDoubled(id: Int, kind: Int): Unit = {
   val row = int(guiGet(guiHandle(id), "clickedRow"))
   if(row >= 0) {
     if(guiIsTree(kind)) guiRaise(id, aActivate)
-    else if(guiIsTable(kind) && guiInts[id][pStyle] == 1) guiEditCell(id, row, guiNumberAt(guiHandle(id), int(guiGet(guiHandle(id), "clickedColumn"))))
+    else if(guiIsTable(kind) && guiInts[id][pStyle] == 1) guiEditCell(id, row, if(guiMakesFrozen) guiClickedColumn(id) else guiNumberAt(guiHandle(id), int(guiGet(guiHandle(id), "clickedColumn"))))
     else guiActivated(id, row)
   }
 }
