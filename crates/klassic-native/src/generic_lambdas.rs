@@ -61,6 +61,10 @@ pub(crate) fn copy_for_sized_types(
             places.entry(place).or_default().push(usage);
         }
     }
+    // Most programs hold no such lambda, and need not be copied to see that.
+    if !holds_wanted(expr, &wanted) {
+        return None;
+    }
     let mut copier = Copier {
         wanted,
         own_operators,
@@ -82,6 +86,16 @@ pub(crate) fn copy_for_sized_types(
         copier.visit(expression, enclosing.as_deref());
     }
     copier.copied.then_some(expr)
+}
+
+/// Whether a variable somewhere in `expr` holds a lambda that `wanted` names.
+fn holds_wanted(expr: &Expr, wanted: &Uses) -> bool {
+    if held_lambda(expr).is_some_and(|name| wanted.contains_key(name)) {
+        return true;
+    }
+    let mut found = false;
+    expr.for_each_child(&mut |child| found = found || holds_wanted(child, wanted));
+    found
 }
 
 /// The name in the program of a lambda that may be a copy.

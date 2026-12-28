@@ -14,6 +14,7 @@
 //! again with the names in `must_box` when it was not boxed the first time.
 
 use klassic_span::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{Expr, IntLiteralKind};
@@ -23,6 +24,7 @@ use super::{
     Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_boxed_scalar, is_heap_pointer,
     list_elem_of, unsupported,
 };
+use crate::indexed::Keyed;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
 const FUNCTION_PREFIX: &str = "$closure";
@@ -127,6 +129,13 @@ pub(super) struct ClosureDef {
     captures: Vec<(String, ValueType)>,
     /// How the value prints.
     text: String,
+}
+
+impl Keyed for ClosureDef {
+    type Key = Span;
+    fn key(&self) -> Span {
+        self.body.span()
+    }
 }
 
 enum Source {
@@ -237,7 +246,9 @@ impl<M: Machine> Emitter<M> {
         captures: Vec<(String, ValueType)>,
         text: &str,
     ) -> u32 {
-        if let Some(id) = self.closures.iter().position(|known| {
+        let mut known = self.closures.places(&body.span());
+        if let Some(id) = known.find(|place| {
+            let known = &self.closures[*place];
             known.captures == captures && known.params == params && known.body == *body
         }) {
             return id as u32;
@@ -263,7 +274,7 @@ impl<M: Machine> Emitter<M> {
             name: format!("{FUNCTION_PREFIX}{id}"),
             param_annotations: vec![None; all.len()],
             params: all,
-            body: crate::en_block(expressions, span),
+            body: Rc::new(crate::en_block(expressions, span)),
             declared_return: None,
             return_annotation: None,
         });
@@ -335,11 +346,8 @@ impl<M: Machine> Emitter<M> {
     fn function_text(&self, name: &str) -> String {
         let target = self.lookup_alias(name).unwrap_or_else(|| name.to_owned());
         if self.lookup_lambda(name).is_none()
-            && !self.functions.iter().any(|(known, _)| *known == target)
-            && !self
-                .generic_functions
-                .iter()
-                .any(|known| known.name == target)
+            && !self.functions.has(&target)
+            && !self.generic_functions.has(&target)
         {
             format!("<builtin:{target}>")
         } else {
@@ -609,8 +617,8 @@ impl<M: Machine> Emitter<M> {
         fields.iter().find_map(|(_, ty)| functions_of(*ty))?;
         let declaration = self
             .generic_records
-            .iter()
-            .find(|record| record.name == name && record.fields.len() == fields.len())?
+            .with(name)
+            .find(|record| record.fields.len() == fields.len())?
             .clone();
         let params = declaration.params;
         if params.is_empty() {
@@ -1175,7 +1183,7 @@ fn open_function_info(
         capture_params: Vec::new(),
         global_params: Some(Vec::new()),
         ret: result,
-        body,
+        body: Rc::new(body),
     }
 }
 

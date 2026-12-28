@@ -125,6 +125,38 @@ def setCustomizable(table: Widget, custom: Boolean = true): Unit = {
   }
 }
 
+// Keep the first `count` columns that are shown in view while the user scrolls the
+// others to the side. They scroll along in a table that is too narrow for them.
+def setFrozenColumns(table: Widget, count: Int): Unit = {
+  val id = guiColumnsOf(table)
+  if(count < 0) {
+    __fail("gui: a table cannot keep #{count} columns in view")
+  }
+  guiMakesFrozen = true
+  if(guiFrozenCount[id] != count) {
+    guiFrozenCount[id] = count
+    backendFrozen(id)
+  }
+}
+
+// How many columns stay in view, see `setFrozenColumns`.
+def frozenColumns(table: Widget): Int = guiFrozenCount[guiTableOf(table)]
+
+private def guiFrozenIn(id: Int): Array<Int> = {
+  val kept: Array<Int> = Array#empty()
+  if(guiMakesFrozen && guiFrozenCount[id] > 0) {
+    foreach(column in guiSeenColumns(id)) {
+      if(kept.size() < guiFrozenCount[id]) {
+        kept.push(column)
+      }
+    }
+  }
+  kept
+}
+
+// Whether a column stays where it is when a table is scrolled.
+private def guiStays(id: Int, column: Int): Boolean = guiMakesFrozen && guiFrozenCount[id] > 0 && guiContains(guiFrozenIn(id), column) && guiFrozenDots(id) > 0
+
 // The menu of the titles of a table, or -1 if the user cannot change its columns.
 private def guiHeadMenu(id: Int): Int = {
   mutable found = -1

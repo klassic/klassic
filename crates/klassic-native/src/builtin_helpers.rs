@@ -248,7 +248,7 @@ pub fn uses_math(text: &str) -> bool {
 
 /// Whether `text` mentions `matches`.
 pub fn uses_matches(text: &str) -> bool {
-    words(text).any(|word| word == "matches")
+    text.contains("matches") && words(text).any(|word| word == "matches")
 }
 
 /// Builtin name -> helper name, for the builtins [`HELPERS`] implements.

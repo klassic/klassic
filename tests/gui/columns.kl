@@ -1,5 +1,6 @@
 // Columns that change their places, and columns that are not shown.
 import std.gui
+import std.result.{attempt}
 
 val win = window("Columns", 520, 260)
 val people = table(win, ["Name", "City", "Age", "Note"], (row) => println("row #{row}"))
@@ -52,6 +53,38 @@ step(false)
 setCustomizable(people)
 step(false)
 println(columnVisible(people, 3))
+
+// Columns that stay at the left while the others are scrolled.
+val second = window("Frozen", 520, 260)
+val wide = table(second, ["Name", "One", "Two", "Three", "Four"], (row) => println("row #{row}"))
+setRows(wide, [["a", "1", "2", "3", "4"], ["b", "5", "6", "7", "8"]])
+setColumnWidths(wide, [120, 200, 200, 200, 200])
+setCustomizable(wide)
+setEditable(wide, (row, column, text) => println("edited #{row} #{column} #{text}"))
+setTotals(wide, (rows) => ["all", "", "", "", "12"])
+setFrozenColumns(wide, 1)
+show(second)
+step(false)
+println(frozenColumns(wide))
+choose(wide, 1)
+focus(wide)
+foreach(key in ["Right", "Right", "Right", "Right", "F2", "Escape", "Left", "Left", "Left", "Left", "F2", "Escape"]) {
+  pressKey(wide, key)
+  step(false)
+}
+println(columnWidths(wide))
+setColumnOrder(wide, [4, 0])
+setColumnVisible(wide, 0, false)
+groupRows(wide, 1)
+step(false)
+// All of them together are wider than the table, so none stays.
+setFrozenColumns(wide, 9)
+step(false)
+println(columnOrder(wide))
+setFrozenColumns(wide, 0)
+step(false)
+println(attempt(() => setFrozenColumns(wide, -1)))
+close(second)
 
 // A list box can have several lines chosen as well.
 val names = listBox(win, ["one", "two", "three"])

@@ -1,0 +1,34 @@
+// A year on one sheet: the names and the totals stay in view while the months are
+// scrolled to the side.
+import std.gui
+import std.format.{groupDigits}
+import std.list.{range}
+
+val months = ["Jan" "Feb" "Mar" "Apr" "May" "Jun" "Jul" "Aug" "Sep" "Oct" "Nov" "Dec"]
+val budget = [
+  ("Rent", "Home", [820 820 820 820 820 820 840 840 840 840 840 840])
+  ("Electricity", "Home", [96 91 74 52 41 48 77 83 58 46 63 88])
+  ("Internet", "Home", [35 35 35 35 35 35 35 35 35 35 35 35])
+  ("Groceries", "Food", [410 385 402 398 421 407 433 446 401 399 412 498])
+  ("Restaurants", "Food", [120 95 140 88 132 151 176 203 98 110 125 214])
+  ("Train", "Travel", [64 64 64 64 64 64 0 64 64 64 64 64])
+  ("Holidays", "Travel", [0 0 180 0 0 0 1240 360 0 0 0 290])
+]
+
+def money(amount: Int): String = groupDigits("#{amount}")
+
+val win = window("Budget", 720, 420)
+val sheet = table(win, ["Item", "Kind"] + months + ["Year"], (row) => ()).grow()
+setRows(sheet, budget.map((line) => {
+  val (name, kind, amounts) = line
+  [name, kind] + amounts.map(money) + [money(amounts.sum())]
+}))
+setColumnWidths(sheet, [130, 80] + months.map((month) => 70) + [90])
+foreach(column in range(2, 15)) {
+  alignRight(sheet, column)
+}
+groupRows(sheet, 1)
+setFrozenColumns(sheet, 1)
+setTotals(sheet, (rows) => ["Total", ""] + range(0, 12).map((month) => money(rows.map((row) => budget[row]._3[month]).sum())) + [money(rows.map((row) => budget[row]._3.sum()).sum())])
+show(win)
+run()

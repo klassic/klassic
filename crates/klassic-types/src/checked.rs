@@ -6,7 +6,7 @@
 
 use klassic_span::collections::HashSet;
 use klassic_span::{Diagnostic, Span};
-use klassic_syntax::Expr;
+use klassic_syntax::{Expr, TypeAnnotation};
 
 use super::isolated::UserTypesGuard;
 use super::{ProgramUses, TypeChecker, VariableType, concrete_annotation, numeric};
@@ -22,7 +22,8 @@ pub struct CheckedProgram {
 
 /// A program before and after `CheckedProgram::resolve_dispatch` changed it.
 pub struct ResolvedDispatch {
-    pub before: Expr,
+    /// Only if it was asked for.
+    pub before: Option<Expr>,
     pub after: Expr,
 }
 
@@ -66,7 +67,8 @@ impl CheckedProgram {
     /// The names declared outside of functions with a type that uses had to
     /// settle, as that of `mutable xs = []`.
     pub fn open_names(&self) -> HashSet<String> {
-        let declared = self.checker.scopes.first().into_iter().flatten();
+        let outermost = self.checker.scopes.first().into_iter();
+        let declared = outermost.flat_map(|scope| scope.iter());
         declared
             .filter(|(_, binding)| !binding.builtin && !binding.open.is_empty())
             .map(|(name, _)| name.clone())
@@ -163,13 +165,59 @@ impl CheckedProgram {
         write(&mut self.expr);
     }
 
+    /// Let `visit` choose values to write the types of. For each it calls its
+    /// second argument with the place, whether the variable is `mutable`, the
+    /// type and a span, and `made` becomes `{ val $new: T = made; $new }`. Answers whether
+    /// what the check found is still true: it is if each type is the one that
+    /// the check found for the value, since that changes no other type.
+    pub fn declare_values(
+        &mut self,
+        visit: impl FnOnce(&mut Expr, &mut dyn FnMut(&mut Expr, bool, &str, Span)),
+    ) -> bool {
+        const NEW: &str = "$new";
+        let checker = &mut self.checker;
+        let mut holds = true;
+        visit(&mut self.expr, &mut |place, mutable, text, span| {
+            let ty = checker.node_type(place).filter(|ty| {
+                // A type with a variable in it has no annotation.
+                !mutable && concrete_annotation(ty).as_deref() == Some(text)
+            });
+            let name = || Expr::Identifier {
+                name: NEW.to_owned(),
+                span,
+            };
+            let made = std::mem::replace(place, Expr::Unit { span });
+            *place = Expr::Block {
+                expressions: vec![
+                    Expr::VarDecl {
+                        mutable,
+                        name: NEW.to_owned(),
+                        annotation: Some(TypeAnnotation {
+                            text: text.to_owned(),
+                            span,
+                        }),
+                        value: Box::new(made),
+                        span,
+                    },
+                    name(),
+                ],
+                span,
+            };
+            match ty {
+                Some(ty) => checker.numeric.declare_value(place, &ty),
+                None => holds = false,
+            }
+        });
+        holds
+    }
+
     /// See `numeric::resolve_dispatch`. Answers this program if there is
     /// nothing to resolve.
-    pub fn resolve_dispatch(mut self) -> Result<Self, Box<ResolvedDispatch>> {
+    pub fn resolve_dispatch(mut self, keep_before: bool) -> Result<Self, Box<ResolvedDispatch>> {
         if !numeric::has_dispatch(&self.expr, &mut self.checker) {
             return Ok(self);
         }
-        let before = self.expr.clone();
+        let before = keep_before.then(|| self.expr.clone());
         numeric::resolve_dispatch(&mut self.expr, &mut self.checker);
         Err(Box::new(ResolvedDispatch {
             before,

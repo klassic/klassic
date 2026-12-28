@@ -19,6 +19,8 @@
 //! Anything it cannot make concrete is left alone, so the backend reports it
 //! exactly as before.
 
+use std::cell::OnceCell;
+
 use klassic_span::collections::{HashMap, HashSet};
 
 use crate::expr_walk::assigned_by_functions;
@@ -256,10 +258,16 @@ pub(crate) fn specialize_and_lower_numerics(
         .iter()
         .any(|usage| usage.generic_at_sized_type && declared.contains(&usage.name));
     let checked = if unsupported || !start_values.is_empty() {
-        let mut expr = checked.into_expr();
-        numeric::mark_unsupported_uses(&mut expr, &uses.functions, &declared);
-        annotate_start_values(&mut expr, &start_values);
-        CheckedProgram::check(expr).map_err(|failed| failed.1)?
+        let mut checked = checked;
+        let holds = checked.declare_values(|expr, declare| {
+            numeric::mark_unsupported_uses(expr, &uses.functions, &declared);
+            annotate_start_values(expr, &start_values, declare);
+        });
+        if holds && !unsupported {
+            checked
+        } else {
+            CheckedProgram::check(checked.into_expr()).map_err(|failed| failed.1)?
+        }
     } else {
         checked
     };
@@ -277,18 +285,23 @@ const FOLD: &str = "foldLeft";
 /// and likewise the other ways to make an array: what is put into it later
 /// can say more about the element type than what it starts with. The same goes
 /// for the start value of a `foldLeft` that builds up a function.
-fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
+fn annotate_start_values(
+    expr: &mut Expr,
+    types: &StartValueTypes,
+    declare: &mut dyn FnMut(&mut Expr, bool, &str, Span),
+) {
     fn visit(
         expr: &mut Expr,
         enclosing: Option<&str>,
-        types: &HashMap<DeclarationSite, Option<String>>,
+        types: &StartValueTypes,
+        declare: &mut dyn FnMut(&mut Expr, bool, &str, Span),
     ) {
         let own = match expr {
             Expr::DefDecl { name, .. } if enclosing.is_none() => Some(name.clone()),
             _ => None,
         };
         let enclosing = own.as_deref().or(enclosing);
-        expr.for_each_child_mut(&mut |child| visit(child, enclosing, types));
+        expr.for_each_child_mut(&mut |child| visit(child, enclosing, types, declare));
         let Expr::Call {
             callee,
             arguments,
@@ -297,6 +310,7 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         else {
             return;
         };
+        let span = *span;
         let (callee, start) = match callee.as_ref() {
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Identifier { .. }) => {
                 (callee, arguments.first_mut())
@@ -316,7 +330,6 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         if (name == FOLD) != start.is_some() {
             return;
         }
-        let span = *span;
         let site = (
             enclosing.map(str::to_owned),
             name.clone(),
@@ -325,32 +338,13 @@ fn annotate_start_values(expr: &mut Expr, types: &StartValueTypes) {
         let Some(Some(text)) = types.get(&site) else {
             return;
         };
-        const NEW: &str = "$new";
-        let mutable = start.is_some();
-        let expr = match start {
-            Some(start) => start,
-            None => expr,
-        };
-        let made = std::mem::replace(expr, crate::en_ident(NEW, span));
-        *expr = crate::en_block(
-            vec![
-                Expr::VarDecl {
-                    mutable,
-                    name: NEW.to_owned(),
-                    annotation: Some(TypeAnnotation {
-                        text: text.clone(),
-                        span,
-                    }),
-                    value: Box::new(made),
-                    span,
-                },
-                crate::en_ident(NEW, span),
-            ],
-            span,
-        );
+        match start {
+            Some(start) => declare(start, true, text, span),
+            None => declare(expr, false, text, span),
+        }
     }
     if !types.is_empty() {
-        visit(expr, None, types);
+        visit(expr, None, types, declare);
     }
 }
 
@@ -465,11 +459,11 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
         };
         // Extension and type class methods become plain functions, which the
         // next round can copy, once their receiver's type is concrete.
-        current = match checked.resolve_dispatch() {
+        current = match checked.resolve_dispatch(original.is_none()) {
             Ok(checked) if copied => Program::Checked(checked),
             Ok(checked) => return Program::Checked(checked),
             Err(dispatch) => {
-                original.get_or_insert(dispatch.before);
+                original = original.or(dispatch.before);
                 Program::Unchecked(dispatch.after)
             }
         };
@@ -639,6 +633,7 @@ fn specialize_round(
     // methods a function calls, itself or through others, or says how an array
     // is stored.
     let extensions: Vec<ExtensionMethod> = extension_methods(expressions);
+    let mentioned = AllMentions::new(expressions, &extensions);
     // Or which of several methods is meant: `sum` of a `List<Int>` is not
     // that of a `List<Double>`.
     let mut type_users: HashMap<&str, &Expr> = HashMap::default();
@@ -646,6 +641,7 @@ fn specialize_round(
     add_generic_callers(
         expressions,
         &extensions,
+        &mentioned,
         &makers_and_class_methods,
         &mut type_users,
         &mut type_methods,
@@ -657,6 +653,7 @@ fn specialize_round(
     add_generic_callers(
         expressions,
         &extensions,
+        &mentioned,
         &[FOLD],
         &mut folders,
         &mut folding_methods,
@@ -687,7 +684,14 @@ fn specialize_round(
     {
         return None;
     }
-    add_generic_callers(expressions, &extensions, &[], &mut candidates, &mut methods);
+    add_generic_callers(
+        expressions,
+        &extensions,
+        &mentioned,
+        &[],
+        &mut candidates,
+        &mut methods,
+    );
 
     // (enclosing def, span) -> specialized name. A use inside the
     // candidate's own body is its recursion and follows the copy instead.
@@ -1108,58 +1112,57 @@ fn extension_method_for<'a, 'b>(
 fn add_generic_callers<'a>(
     expressions: &'a [Expr],
     extensions: &'a [ExtensionMethod<'a>],
+    mentioned: &AllMentions,
     roots: &[&str],
     candidates: &mut HashMap<&'a str, &'a Expr>,
     methods: &mut HashSet<&'a str>,
 ) {
-    let reaches = |def: &Expr, candidates: &HashMap<&str, &Expr>, methods: &HashSet<&str>| {
-        let Expr::DefDecl { params, body, .. } = def else {
-            return false;
+    let reaches =
+        |mentions: &Mentions, candidates: &HashMap<&str, &Expr>, methods: &HashSet<&str>| {
+            let known = |name: &String| {
+                candidates.contains_key(name.as_str()) || roots.contains(&name.as_str())
+            };
+            mentions.names.iter().any(known)
+                || mentions
+                    .methods
+                    .iter()
+                    .any(|name| methods.contains(name.as_str()))
         };
-        let mut found = false;
-        let locals: HashSet<String> = params.iter().cloned().collect();
-        walk(
-            &mut body.as_ref().clone(),
-            &locals,
-            &mut |site, locals| match site {
-                Site::Reference { name, .. } => {
-                    found |= !locals.contains(name.as_str())
-                        && (candidates.contains_key(name.as_str())
-                            || roots.contains(&name.as_str()));
-                }
-                Site::MethodCall { call } => {
-                    if let Expr::Call { callee, .. } = call
-                        && let Expr::FieldAccess { field, .. } = callee.as_ref()
-                    {
-                        found |= methods.contains(field.as_str());
-                    }
-                }
-                Site::Declaration { .. } | Site::Call { .. } => {}
-            },
-        );
-        found
-    };
     loop {
         let found_methods: Vec<&str> = extensions
             .iter()
-            .filter(|method| {
+            .zip(&mentioned.by_extensions)
+            .filter(|(method, mentions)| {
                 !methods.contains(method.name())
-                    && is_specializable(&method.as_function())
-                    && reaches(method.def, candidates, methods)
+                    && mentions
+                        .get_or_init(|| {
+                            is_specializable(&method.as_function())
+                                .then(|| Mentions::of(method.def))
+                                .flatten()
+                        })
+                        .as_ref()
+                        .is_some_and(|mentions| reaches(mentions, candidates, methods))
             })
-            .map(ExtensionMethod::name)
+            .map(|(method, _)| method.name())
             .collect();
         let more_methods = !found_methods.is_empty();
         methods.extend(found_methods);
         let found: Vec<(&str, &Expr)> = expressions
             .iter()
-            .filter_map(|expression| {
+            .zip(&mentioned.by_expressions)
+            .filter_map(|(expression, mentions)| {
                 let Expr::DefDecl { name, .. } = expression else {
                     return None;
                 };
                 (!candidates.contains_key(name.as_str())
-                    && is_specializable(expression)
-                    && reaches(expression, candidates, methods))
+                    && mentions
+                        .get_or_init(|| {
+                            is_specializable(expression)
+                                .then(|| Mentions::of(expression))
+                                .flatten()
+                        })
+                        .as_ref()
+                        .is_some_and(|mentions| reaches(mentions, candidates, methods)))
                 .then_some((name.as_str(), expression))
             })
             .collect();
@@ -1167,6 +1170,61 @@ fn add_generic_callers<'a>(
             return;
         }
         candidates.extend(found);
+    }
+}
+
+/// What a function calls, or passes on, that is not its own.
+struct Mentions {
+    names: HashSet<String>,
+    /// The names in method calls.
+    methods: HashSet<String>,
+}
+
+impl Mentions {
+    fn of(def: &Expr) -> Option<Self> {
+        let Expr::DefDecl { params, body, .. } = def else {
+            return None;
+        };
+        let mut names = HashSet::default();
+        let mut methods = HashSet::default();
+        let locals: HashSet<String> = params.iter().cloned().collect();
+        walk(
+            &mut body.as_ref().clone(),
+            &locals,
+            &mut |site, locals| match site {
+                Site::Reference { name, .. } => {
+                    if !locals.contains(name.as_str()) && !names.contains(name.as_str()) {
+                        names.insert(name.clone());
+                    }
+                }
+                Site::MethodCall { call } => {
+                    if let Expr::Call { callee, .. } = call
+                        && let Expr::FieldAccess { field, .. } = callee.as_ref()
+                        && !methods.contains(field.as_str())
+                    {
+                        methods.insert(field.clone());
+                    }
+                }
+                Site::Declaration { .. } | Site::Call { .. } => {}
+            },
+        );
+        Some(Self { names, methods })
+    }
+}
+
+/// The `Mentions` of each function that can have copies, found out when first
+/// needed.
+struct AllMentions {
+    by_expressions: Vec<OnceCell<Option<Mentions>>>,
+    by_extensions: Vec<OnceCell<Option<Mentions>>>,
+}
+
+impl AllMentions {
+    fn new(expressions: &[Expr], extensions: &[ExtensionMethod<'_>]) -> Self {
+        Self {
+            by_expressions: expressions.iter().map(|_| OnceCell::new()).collect(),
+            by_extensions: extensions.iter().map(|_| OnceCell::new()).collect(),
+        }
     }
 }
 

@@ -36,6 +36,8 @@ private val guiDyed: Array<Boolean> = Array#empty()
 // Whether the columns of a table can be in another order than that of their
 // numbers, and which are hidden; nothing if none ever was.
 private val guiShuffled: Array<Boolean> = Array#empty()
+// How many columns stay at the left when the others are scrolled
+private val guiFrozenCount: Array<Int> = Array#empty()
 private val guiUnseen: Array<Array<Boolean>> = Array#empty()
 // How the cells of each column are shown; nothing if all of them are texts.
 private val guiKinds: Array<Array<Int>> = Array#empty()
@@ -64,6 +66,7 @@ private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
   guiDyes.push(Array#empty())
   guiDyed.push(false)
   guiShuffled.push(false)
+  guiFrozenCount.push(0)
   guiUnseen.push(Array#empty())
   guiKinds.push(Array#empty())
   guiDepths.push(Array#empty())

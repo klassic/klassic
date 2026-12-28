@@ -4,6 +4,8 @@
 //! compiles it into the program, provides the `__` operations it is written
 //! on, and compares values of all types (`emit_values_same`).
 
+use std::rc::Rc;
+
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{ArithOp, BinaryOp, Expr, ShiftKind, parse_source_at};
 
@@ -85,7 +87,7 @@ fn parse_functions() -> Vec<GenericFunction> {
                 name,
                 param_annotations: vec![None; params.len()],
                 params,
-                body: *body,
+                body: Rc::from(body),
                 declared_return,
                 return_annotation: None,
             }
@@ -142,8 +144,8 @@ impl<M: Machine> Emitter<M> {
         }
         let function = self
             .generic_functions
-            .iter()
-            .position(|function| function.name == name)
+            .places(name)
+            .next()
             .expect("a function of tables.kl or arrays.kl");
         self.push_binding_scopes();
         let names: Vec<Expr> = arguments
@@ -330,15 +332,12 @@ impl<M: Machine> Emitter<M> {
         {
             return None;
         }
-        let method = self
-            .generic_functions
-            .iter()
-            .find(|function| function.name == name)?;
+        let method = self.generic_functions.with(&name).next()?;
         let Expr::Call {
             callee,
             arguments: passed,
             ..
-        } = &method.body
+        } = &*method.body
         else {
             return None;
         };

@@ -28,6 +28,7 @@ use klassic_types::numeric::UNSUPPORTED_PREFIX;
 use crate::double_format::Precision;
 use crate::embedded::{EMBEDDED, bytes_of};
 use crate::gc_options::GcOptions;
+use crate::indexed::{Indexed, Keyed};
 use crate::legacy_gc::{LegacyGc, MutatorEntries};
 use crate::machine::*;
 use crate::owned_tables::Owners;
@@ -654,6 +655,23 @@ struct RecordInfo {
     usable: bool,
 }
 
+impl Keyed for RecordInfo {
+    type Key = String;
+    fn key(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// An enum with the types its values carry, by case.
+type EnumShape = (usize, Vec<Vec<ValueType>>);
+
+impl Keyed for EnumShape {
+    type Key = usize;
+    fn key(&self) -> usize {
+        self.0
+    }
+}
+
 /// The value type of one list element of element type `elem`.
 /// A scalar value held directly in a GP register (not a heap pointer).
 /// The GC's uniform pointer representation requires these to be boxed
@@ -1257,7 +1275,8 @@ struct ChainSlots {
 struct GenericFunction {
     name: String,
     params: Vec<String>,
-    body: Expr,
+    /// Shared, since it is looked at for every call.
+    body: Rc<Expr>,
     /// The return type when the annotation names one this backend models.
     declared_return: Option<ValueType>,
     /// The annotations as written. A return type this backend cannot model on
@@ -1267,6 +1286,13 @@ struct GenericFunction {
     /// what `def pairWithNext<'m>(xs: 'm<Int>): 'm<Int>` says.
     param_annotations: Vec<Option<String>>,
     return_annotation: Option<String>,
+}
+
+impl Keyed for GenericFunction {
+    type Key = String;
+    fn key(&self) -> String {
+        self.name.clone()
+    }
 }
 
 #[derive(Clone)]
@@ -1288,7 +1314,7 @@ struct FunctionInfo {
     /// the first call.
     global_params: Option<Vec<Hidden>>,
     ret: ValueType,
-    body: Expr,
+    body: Rc<Expr>,
 }
 
 /// A record declaration with no layout of its own: either generic, or with a
@@ -1301,6 +1327,13 @@ struct GenericRecord {
     params: Vec<String>,
     /// Field names with their annotations, as written.
     fields: Vec<(String, String)>,
+}
+
+impl Keyed for GenericRecord {
+    type Key = String;
+    fn key(&self) -> String {
+        self.name.clone()
+    }
 }
 
 /// The compile-time bindings a lambda was written under.
@@ -1371,14 +1404,14 @@ struct TypedCall {
 #[derive(Default)]
 struct Emitter<M: Machine> {
     asm: M,
-    functions: Vec<(String, FunctionInfo)>,
+    functions: Indexed<(String, FunctionInfo)>,
     /// Indices of functions reached from compiled code; only these
     /// are emitted (the stdlib prelude declares many functions the
     /// subset cannot compile — they only fail if actually called).
     pending: Vec<usize>,
     /// Nominal record declarations plus interned structural shapes;
     /// `ValueType::Record` carries an index into this table.
-    records: Vec<RecordInfo>,
+    records: Indexed<RecordInfo>,
     /// The records whose rendering is currently being emitted, so a record
     /// that holds itself is rejected instead of printed forever.
     printing_records: Vec<u32>,
@@ -1576,11 +1609,14 @@ struct Emitter<M: Machine> {
     /// They are compiled once per distinct tuple of argument types, keyed in
     /// `specializations`, because the parameter types only exist at the call
     /// site.
-    generic_functions: Vec<GenericFunction>,
+    generic_functions: Indexed<GenericFunction>,
     /// The calls of them whose result `static_type_under` is working out.
     typed_calls: Vec<TypedCall>,
     specializations: HashMap<(usize, Vec<ValueType>), usize>,
-    lambdas: Vec<(Vec<String>, Expr)>,
+    /// The same, by the generic function and the types of what it takes as
+    /// values.
+    specialized: HashMap<(usize, Vec<ValueType>), Vec<usize>>,
+    lambdas: Vec<(Vec<String>, Rc<Expr>)>,
     /// The environment each lambda was interned under, indexed as `lambdas`.
     lambda_envs: Vec<CapturedEnv>,
     /// The function activation being compiled (0: the program's own frame).
@@ -1607,11 +1643,14 @@ struct Emitter<M: Machine> {
     /// no single layout, so an instantiation is interned when one is named --
     /// `#GPoint<Int, Int>` in a field's type, or a constructor whose arguments
     /// pin the parameters down.
-    generic_records: Vec<GenericRecord>,
+    generic_records: Indexed<GenericRecord>,
     /// Generic enum declarations: the enum's name and its variants in
     /// declaration order, each with how many fields it carries. The order is
     /// the tag, so it has to be the declaration's.
-    generic_enums: Vec<(String, Vec<(String, usize)>)>,
+    generic_enums: Indexed<(String, Vec<(String, usize)>)>,
+    /// The enum that a constructor belongs to, its tag and how many fields it
+    /// has. Of several with one name, the last declared.
+    enum_variants: HashMap<String, (usize, usize, usize)>,
     /// Where the roots of the values without fields are kept, by their tag.
     shared_cases: Vec<(usize, Address<M>)>,
     /// Whether each enum has type parameters, i.e. whether its payloads vary
@@ -1638,7 +1677,7 @@ struct Emitter<M: Machine> {
     /// Interned shapes: the enum's index in `generic_enums`, and what each
     /// variant carries here. `Never` means "not known from this value", which
     /// is what a nullary constructor says about the other variants' payloads.
-    enum_shapes: Vec<(usize, Vec<Vec<ValueType>>)>,
+    enum_shapes: Indexed<EnumShape>,
     /// The pairs of enum shapes that `merge_types` is at work on, with the
     /// shape the result will be if one leads back to itself.
     merging: Vec<(u32, u32, Option<u32>)>,
@@ -1692,7 +1731,7 @@ struct Emitter<M: Machine> {
     /// those found on the way that were not (see `generator_closures`).
     must_box: HashSet<String>,
     wants_box: HashSet<String>,
-    closures: Vec<ClosureDef>,
+    closures: Indexed<ClosureDef>,
     fresh_names: usize,
     global_uses: Rc<GlobalUses>,
     /// Program bindings that some function reads or assigns.
@@ -1903,16 +1942,13 @@ impl<M: Machine> Emitter<M> {
         }
         if let Some(index) = self
             .records
-            .iter()
-            .position(|record| record.usable && !record.name.is_empty() && record.name == bare)
+            .places(bare)
+            .find(|place| !bare.is_empty() && self.records[*place].usable)
         {
             return Ok(ValueType::Record(index as u32));
         }
         // An enum this backend compiles itself, named by its declaration.
-        if let Some(enum_index) = self
-            .generic_enums
-            .iter()
-            .rposition(|(declared, _)| declared == bare)
+        if let Some(enum_index) = self.generic_enums.places(bare).next_back()
             && !self.enum_is_generic[enum_index]
             && let Some(shape) = self.canonical_enum_shape(enum_index, span)
         {
@@ -1957,9 +1993,11 @@ impl<M: Machine> Emitter<M> {
                 let resolved = self.annotation_type(&annotation, span)?;
                 typed.push((field, resolved));
             }
-            if let Some(index) = self.records.iter().position(|record| {
-                record.usable && record.name.is_empty() && record.fields == typed
-            }) {
+            if let Some(index) = self
+                .records
+                .places("")
+                .find(|place| self.records[*place].usable && self.records[*place].fields == typed)
+            {
                 return Ok(ValueType::Record(index as u32));
             }
             self.records.push(RecordInfo {
@@ -2021,8 +2059,8 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<ValueType, Diagnostic> {
         let Some(GenericRecord { params, fields, .. }) = self
             .generic_records
-            .iter()
-            .find(|record| record.name == name && record.params.len() == arguments.len())
+            .with(name)
+            .find(|record| record.params.len() == arguments.len())
             .cloned()
         else {
             return Err(unsupported(span, &format!("record `{name}`")));
@@ -2070,8 +2108,8 @@ impl<M: Machine> Emitter<M> {
         }
         if let Some(index) = self
             .records
-            .iter()
-            .position(|record| record.usable && record.name == name && record.fields == typed)
+            .places(name)
+            .find(|place| self.records[*place].usable && self.records[*place].fields == typed)
         {
             return Ok(ValueType::Record(index as u32));
         }
@@ -2105,7 +2143,7 @@ impl<M: Machine> Emitter<M> {
             return false;
         }
         met.push(place);
-        let Some(record) = self.generic_records.iter().find(|r| r.name == name) else {
+        let Some(record) = self.generic_records.with(name).next() else {
             return false;
         };
         let Some(param) = record.params.get(at) else {
@@ -2200,10 +2238,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[String],
         span: Span,
     ) -> Option<u32> {
-        let enum_index = self
-            .generic_enums
-            .iter()
-            .rposition(|(declared, _)| declared == name)?;
+        let enum_index = self.generic_enums.places(name).next_back()?;
         if !self.enum_is_generic[enum_index] {
             return None;
         }
@@ -2295,16 +2330,7 @@ impl<M: Machine> Emitter<M> {
     /// (the user's `enum Maybe { case Some(..) }` over the prelude's
     /// `Option`), so the search runs from the last declaration back.
     fn enum_variant(&self, name: &str) -> Option<(usize, usize, usize)> {
-        self.generic_enums
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(enum_index, (_, variants))| {
-                variants
-                    .iter()
-                    .position(|(variant, _)| variant == name)
-                    .map(|tag| (enum_index, tag, variants[tag].1))
-            })
+        self.enum_variants.get(name).copied()
     }
 
     /// The names of the cases without fields that have this tag in some enum.
@@ -2337,7 +2363,7 @@ impl<M: Machine> Emitter<M> {
                     return None;
                 }
                 let name = record.name.clone();
-                if !self.generic_records.iter().any(|known| known.name == name) {
+                if !self.generic_records.has(&name) {
                     return Some(name);
                 }
                 // `Pair<Int, String>` and `Pair<Int, Int>` share a name.
@@ -2383,8 +2409,8 @@ impl<M: Machine> Emitter<M> {
         }
         let known = self
             .records
-            .iter()
-            .position(|record| record.usable && record.name == name && record.fields == fields);
+            .places(name)
+            .find(|place| self.records[*place].usable && self.records[*place].fields == fields);
         let index = known.unwrap_or_else(|| {
             self.records.push(RecordInfo {
                 declared: Vec::new(),
@@ -2408,11 +2434,7 @@ impl<M: Machine> Emitter<M> {
     /// the name stands for a type that takes in every such value.
     fn applied_record_name(&mut self, index: u32, span: Span) -> Option<String> {
         let RecordInfo { name, fields, .. } = self.records[index as usize].clone();
-        let declaration = self
-            .generic_records
-            .iter()
-            .find(|record| record.name == name)?
-            .clone();
+        let declaration = self.generic_records.with(&name).next()?.clone();
         let mut arguments = Vec::with_capacity(declaration.params.len());
         for param in &declaration.params {
             let given = declaration.fields.iter().zip(&fields);
@@ -2552,11 +2574,8 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn intern_shape(&mut self, enum_index: usize, shape: Vec<Vec<ValueType>>) -> u32 {
-        if let Some(index) = self
-            .enum_shapes
-            .iter()
-            .position(|(which, known)| *which == enum_index && *known == shape)
-        {
+        let mut known = self.enum_shapes.places(&enum_index);
+        if let Some(index) = known.find(|place| self.enum_shapes[*place].1 == shape) {
             return index as u32;
         }
         self.enum_shapes.push((enum_index, shape));
@@ -2688,8 +2707,9 @@ impl<M: Machine> Emitter<M> {
         };
         let generic = self
             .generic_functions
-            .iter()
-            .rposition(|generic| generic.name == *name && generic.params.len() == spine[0].len())?;
+            .places(name)
+            .rev()
+            .find(|place| self.generic_functions[*place].params.len() == spine[0].len())?;
         // Peel one lambda per applied level, collecting their parameters.
         let mut params = self.generic_functions[generic].params.clone();
         let mut body = self.generic_functions[generic].body.clone();
@@ -2706,7 +2726,7 @@ impl<M: Machine> Emitter<M> {
                 return None;
             }
             params.extend(level.iter().cloned());
-            body = (**inner).clone();
+            body = Rc::new((**inner).clone());
         }
         let flattened: Vec<Expr> = spine
             .iter()
@@ -2715,8 +2735,8 @@ impl<M: Machine> Emitter<M> {
         let curried = format!("{name}#curried{}", params.len());
         let index = match self
             .generic_functions
-            .iter()
-            .position(|generic| generic.name == curried && generic.params.len() == params.len())
+            .places(&curried)
+            .find(|place| self.generic_functions[*place].params.len() == params.len())
         {
             Some(index) => index,
             None => {
@@ -3136,16 +3156,17 @@ impl<M: Machine> Emitter<M> {
             }
             fields.push((name.clone(), merged));
         }
-        let index =
-            match self.records.iter().position(|record| {
-                record.usable && record.name == left.name && record.fields == fields
-            }) {
-                Some(index) => index,
-                None => {
-                    self.records.push(RecordInfo { fields, ..left });
-                    self.records.len() - 1
-                }
-            };
+        let index = match self
+            .records
+            .places(&left.name)
+            .find(|place| self.records[*place].usable && self.records[*place].fields == fields)
+        {
+            Some(index) => index,
+            None => {
+                self.records.push(RecordInfo { fields, ..left });
+                self.records.len() - 1
+            }
+        };
         Some(ValueType::Record(index as u32))
     }
 
@@ -3854,8 +3875,8 @@ impl<M: Machine> Emitter<M> {
     fn intern_structural_record(&mut self, fields: Vec<(String, ValueType)>) -> u32 {
         if let Some(index) = self
             .records
-            .iter()
-            .position(|record| record.usable && record.name.is_empty() && record.fields == fields)
+            .places("")
+            .find(|place| self.records[*place].usable && self.records[*place].fields == fields)
         {
             return index as u32;
         }
@@ -4402,14 +4423,14 @@ impl<M: Machine> Emitter<M> {
                 // `#Pair(1.5, 2.5)` made of it.
                 let inferred = self
                     .generic_records
-                    .iter()
-                    .any(|record| record.name == *name && record.fields.len() == arguments.len());
+                    .with(name)
+                    .any(|record| record.fields.len() == arguments.len());
                 let concrete = if inferred {
                     None
                 } else {
                     self.records
-                        .iter()
-                        .position(|record| record.usable && record.name == *name)
+                        .places(name)
+                        .find(|place| self.records[*place].usable)
                 };
                 let Some(index) = concrete else {
                     // A generic record's constructor pins its parameters down
@@ -4419,10 +4440,8 @@ impl<M: Machine> Emitter<M> {
                         fields: declared, ..
                     }) = self
                         .generic_records
-                        .iter()
-                        .find(|record| {
-                            record.name == *name && record.fields.len() == arguments.len()
-                        })
+                        .with(name)
+                        .find(|record| record.fields.len() == arguments.len())
                         .cloned()
                     {
                         let mut typed = Vec::with_capacity(arguments.len());
@@ -8761,18 +8780,14 @@ impl<M: Machine> Emitter<M> {
     /// in place to every depth.
     fn emit_text_by_call(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
         const NAME: &str = "$text";
-        let function = match self
-            .generic_functions
-            .iter()
-            .position(|function| function.name == NAME)
-        {
+        let function = match self.generic_functions.places(NAME).next() {
             Some(function) => function,
             None => {
                 let value = crate::en_ident("value", span);
                 self.generic_functions.push(GenericFunction {
                     name: NAME.to_owned(),
                     params: vec!["value".to_owned()],
-                    body: crate::en_call("toString", vec![value], span),
+                    body: Rc::new(crate::en_call("toString", vec![value], span)),
                     declared_return: Some(ValueType::Str),
                     param_annotations: vec![None],
                     return_annotation: None,
@@ -11685,8 +11700,8 @@ impl<M: Machine> Emitter<M> {
             },
             Expr::RecordConstructor { name, .. } => self
                 .records
-                .iter()
-                .position(|record| record.usable && &record.name == name)
+                .places(name)
+                .find(|place| self.records[*place].usable)
                 .map(|index| ValueType::Record(index as u32)),
             // `p.x` on a record: the field's declared type, which is what
             // picks `show(p.x)`'s instance inside `instance Show<Point>`.
@@ -11705,7 +11720,7 @@ impl<M: Machine> Emitter<M> {
                 let Expr::Identifier { name, .. } = callee.as_ref() else {
                     return None;
                 };
-                let mut matching = self.functions.iter().filter(|(n, _)| n == name);
+                let mut matching = self.functions.with(name);
                 let first = matching.next()?;
                 // Only unambiguous when the name has exactly one definition.
                 matching.next().is_none().then_some(first.1.ret)
@@ -12301,20 +12316,21 @@ impl<M: Machine> Emitter<M> {
             } => {
                 if let Some(index) = self
                     .records
-                    .iter()
-                    .position(|record| record.usable && record.name == *name)
+                    .places(name)
+                    .find(|place| self.records[*place].usable)
                     .filter(|_| {
-                        !self.generic_records.iter().any(|record| {
-                            record.name == *name && record.fields.len() == arguments.len()
-                        })
+                        !self
+                            .generic_records
+                            .with(name)
+                            .any(|record| record.fields.len() == arguments.len())
                     })
                 {
                     return Some(ValueType::Record(index as u32));
                 }
                 let declared = self
                     .generic_records
-                    .iter()
-                    .find(|record| record.name == *name && record.fields.len() == arguments.len())
+                    .with(name)
+                    .find(|record| record.fields.len() == arguments.len())
                     .cloned()?;
                 let mut typed = Vec::with_capacity(arguments.len());
                 for (argument, (field, annotation)) in arguments.iter().zip(&declared.fields) {
@@ -12688,9 +12704,11 @@ impl<M: Machine> Emitter<M> {
                             .flat_map(|group| group.iter().cloned())
                             .collect();
                         let curried = format!("{name}#curried{}", flattened.len());
-                        if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
-                            generic.name == curried && generic.params.len() == flattened.len()
-                        }) {
+                        if let Some(generic) =
+                            self.generic_functions.places(&curried).rev().find(|place| {
+                                self.generic_functions[*place].params.len() == flattened.len()
+                            })
+                        {
                             let (params, body) = {
                                 let generic = &self.generic_functions[generic];
                                 (generic.params.clone(), generic.body.clone())
@@ -13163,9 +13181,11 @@ impl<M: Machine> Emitter<M> {
                 // A generic def's result is its body's, inferred with the
                 // parameters bound to these argument types -- the same thing
                 // the specialisation itself will do.
-                if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
-                    generic.name == *name && generic.params.len() == arguments.len()
-                }) {
+                if let Some(generic) =
+                    self.generic_functions.places(name).rev().find(|place| {
+                        self.generic_functions[*place].params.len() == arguments.len()
+                    })
+                {
                     let specialised = self.generic_functions[generic].clone();
                     if let Some(declared) = specialised.declared_return {
                         return Some(declared);
@@ -13188,17 +13208,11 @@ impl<M: Machine> Emitter<M> {
                         })
                         .collect();
                     let mut registered = self
-                        .specializations
-                        .iter()
-                        .filter(|((which, _), _)| *which == generic)
-                        .map(|(_, index)| &self.functions[*index].1)
-                        .filter(|info| {
-                            info.params
-                                .iter()
-                                .map(|(_, ty)| *ty)
-                                .eq(values.iter().copied())
-                        })
-                        .map(|info| info.ret);
+                        .specialized
+                        .get(&(generic, values))
+                        .into_iter()
+                        .flatten()
+                        .map(|index| self.functions[*index].1.ret);
                     if let Some(first) = registered.next()
                         && registered.all(|ret| ret == first)
                     {
@@ -13436,7 +13450,7 @@ impl<M: Machine> Emitter<M> {
         // The program's bindings that the body reads, or a lambda it calls.
         // `passed` also has the lambdas those lambdas call, whose reads they
         // need just as much.
-        let reached: Vec<(Vec<String>, Expr)> = passed
+        let reached: Vec<(Vec<String>, Rc<Expr>)> = passed
             .iter()
             .copied()
             .chain(
@@ -13451,7 +13465,7 @@ impl<M: Machine> Emitter<M> {
         let global_params = self.push_globals(
             reached
                 .iter()
-                .map(|(params, body)| (params.as_slice(), body)),
+                .map(|(params, body)| (params.as_slice(), &**body)),
             in_registers,
             &mut rooted,
         );
@@ -13626,6 +13640,7 @@ impl<M: Machine> Emitter<M> {
                 // Registered *before* its body is emitted, so a recursive
                 // call inside the body finds this specialisation instead of
                 // specialising again forever.
+                let by_values = (key.0, signature.iter().map(|(_, ty)| *ty).collect());
                 self.functions.push((
                     format!("{name}#{}", self.specializations.len()),
                     FunctionInfo {
@@ -13640,6 +13655,7 @@ impl<M: Machine> Emitter<M> {
                     },
                 ));
                 let index = self.functions.len() - 1;
+                self.specialized.entry(by_values).or_default().push(index);
                 self.specializations.insert(key, index);
                 index
             }
@@ -13998,11 +14014,8 @@ impl<M: Machine> Emitter<M> {
         let count: usize = groups.iter().map(|(arguments, _)| arguments.len()).sum();
         if crate::builtin_callable_arity(target) == Some(count)
             && groups.iter().all(|(arguments, _)| !arguments.is_empty())
-            && !self.functions.iter().any(|(known, _)| known == target)
-            && !self
-                .generic_functions
-                .iter()
-                .any(|known| known.name == target)
+            && !self.functions.has(target)
+            && !self.generic_functions.has(target)
         {
             let arguments = groups
                 .iter()
@@ -14087,7 +14100,7 @@ impl<M: Machine> Emitter<M> {
                 .collect(),
             frame: self.frame_id,
         };
-        self.lambdas.push((params, body));
+        self.lambdas.push((params, Rc::new(body)));
         self.lambda_envs.push(env);
         self.lambdas.len() - 1
     }
@@ -14118,7 +14131,7 @@ impl<M: Machine> Emitter<M> {
                 params: inner_params,
                 body: inner_body,
                 ..
-            } = &lambda_body
+            } = &*lambda_body
             else {
                 return Ok(None);
             };
@@ -14146,11 +14159,7 @@ impl<M: Machine> Emitter<M> {
         // A def whose return type this backend cannot model -- `(Int) => Int`
         // is one -- is kept whole as a generic function and specialised per
         // call, so that is where a lambda-returning def lives.
-        let Some(generic) = self
-            .generic_functions
-            .iter()
-            .position(|function| function.name == *name)
-        else {
+        let Some(generic) = self.generic_functions.places(name).next() else {
             return Ok(None);
         };
         let function = self.generic_functions[generic].clone();
@@ -14158,7 +14167,7 @@ impl<M: Machine> Emitter<M> {
             return Ok(None);
         }
         // The body, past any wrapping block that only produces it.
-        let mut body = &function.body;
+        let mut body = &*function.body;
         while let Expr::Block { expressions, .. } = body {
             if expressions.len() != 1 {
                 break;
@@ -14483,9 +14492,8 @@ impl<M: Machine> Emitter<M> {
                 (function || matches!(ty, Some(ValueType::Closure(_))), ty)
             })
             .collect();
-        let concrete = self.functions.iter().any(|(own, info)| {
-            own == name
-                && info.params.len() == types.len()
+        let concrete = self.functions.with(name).any(|(_, info)| {
+            info.params.len() == types.len()
                 && info
                     .params
                     .iter()
@@ -14497,8 +14505,8 @@ impl<M: Machine> Emitter<M> {
         }
         let generic: Vec<Vec<Option<String>>> = self
             .generic_functions
-            .iter()
-            .filter(|generic| generic.name == *name && generic.params.len() == types.len())
+            .with(name)
+            .filter(|generic| generic.params.len() == types.len())
             .map(|generic| generic.param_annotations.clone())
             .collect();
         for annotations in generic {
@@ -14575,15 +14583,14 @@ impl<M: Machine> Emitter<M> {
                     .map(|index| self.lambdas[index].0.len())
                     .or_else(|| {
                         self.functions
-                            .iter()
-                            .find(|(n, _)| n == name)
+                            .with(name)
+                            .next()
                             .map(|(_, info)| info.params.len())
                     })
                     .or_else(|| {
                         self.generic_functions
-                            .iter()
-                            .rev()
-                            .find(|generic| generic.name == *name)
+                            .with(name)
+                            .next_back()
                             .map(|generic| generic.params.len())
                     })
                     .or_else(|| {
@@ -15040,12 +15047,12 @@ impl<M: Machine> Emitter<M> {
     /// concrete or generic? Asked before turning a method call into one.
     fn function_exists(&self, name: &str, arity: usize) -> bool {
         self.functions
-            .iter()
-            .any(|(n, info)| n == name && info.params.len() == arity)
+            .with(name)
+            .any(|(_, info)| info.params.len() == arity)
             || self
                 .generic_functions
-                .iter()
-                .any(|generic| generic.name == name && generic.params.len() == arity)
+                .with(name)
+                .any(|generic| generic.params.len() == arity)
     }
 
     fn function_call(
@@ -15067,19 +15074,16 @@ impl<M: Machine> Emitter<M> {
         // definition keeps the old path exactly, and an unresolvable
         // overload falls back to the innermost one, whose parameter check
         // then produces the diagnostic.
-        let candidates: Vec<usize> = self
-            .functions
-            .iter()
-            .enumerate()
-            .filter(|(_, (n, _))| n == name)
-            .map(|(index, _)| index)
-            .collect();
+        let candidates: Vec<usize> = self.functions.places(name).collect();
         let Some(&fallback) = candidates.last() else {
             // No concrete definition: a def whose signature was not fully
             // annotated is compiled per call site instead.
-            if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
-                generic.name == name && generic.params.len() == arguments.len()
-            }) {
+            if let Some(generic) = self
+                .generic_functions
+                .places(name)
+                .rev()
+                .find(|place| self.generic_functions[*place].params.len() == arguments.len())
+            {
                 self.tail.restore(in_tail_position, arguments);
                 return self.emit_generic_function_call(generic, arguments, span);
             }
@@ -15108,8 +15112,8 @@ impl<M: Machine> Emitter<M> {
                 // variable, so it is compiled per call site like any other
                 // signature that is not fully annotated.
                 None => {
-                    if let Some(generic) = self.generic_functions.iter().rposition(|generic| {
-                        generic.name == name && generic.params.len() == arguments.len()
+                    if let Some(generic) = self.generic_functions.places(name).rev().find(|place| {
+                        self.generic_functions[*place].params.len() == arguments.len()
                     }) {
                         self.tail.restore(in_tail_position, arguments);
                         return self.emit_generic_function_call(generic, arguments, span);
@@ -15164,7 +15168,7 @@ impl<M: Machine> Emitter<M> {
             }
             self.push_argument(is_heap_pointer(ty), &mut rooted);
         }
-        let globals = self.push_globals([(names.as_slice(), &body)], in_registers, &mut rooted);
+        let globals = self.push_globals([(names.as_slice(), &*body)], in_registers, &mut rooted);
         self.settle_globals(index, globals, span)?;
         if in_tail_position && self.emit_tail_call(label, &rooted, ret) {
             self.pending.push(index);
@@ -15206,13 +15210,7 @@ impl<M: Machine> Emitter<M> {
         let is_table_function = name
             .split_once('#')
             .is_some_and(|(name, _)| SHORT.contains(&name));
-        let known = |name: &str| {
-            self.functions.iter().any(|(known, _)| known == name)
-                || self
-                    .generic_functions
-                    .iter()
-                    .any(|known| known.name == name)
-        };
+        let known = |name: &str| self.functions.has(name) || self.generic_functions.has(name);
         is_table_function || !calls_functions(body, &known)
     }
 
@@ -15305,7 +15303,7 @@ impl<M: Machine> Emitter<M> {
         let outer_site = std::mem::replace(&mut self.error_site, outer_site);
         let body_ty = self.expression(&body)?;
         self.error_site = outer_site;
-        if !matches!(body, Expr::Block { .. }) {
+        if !matches!(*body, Expr::Block { .. }) {
             self.emit_look_after(body.span());
         }
         let tail = std::mem::replace(&mut self.tail, saved_tail);
@@ -15625,11 +15623,9 @@ impl<M: Machine> Emitter<M> {
                     // One for a function of the program is a function that
                     // calls it: what that reads is known by the function's
                     // name, and a lambda with this name in it can go anywhere.
-                    let is_defined = self.functions.iter().any(|(known, _)| *known == target)
+                    let is_defined = self.functions.has(&target)
                         || self
-                            .generic_functions
-                            .iter()
-                            .any(|known| known.name == target);
+                            .generic_functions.has(&target);
                     if !self.at_top_level()
                         && is_defined
                         && let Some((params, body)) =
@@ -15943,6 +15939,12 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             ..
         } = expression
         {
+            let enum_index = emitter.generic_enums.len();
+            // Backwards: of two cases with one name, the first counts.
+            for (tag, variant) in variants.iter().enumerate().rev() {
+                let place = (enum_index, tag, variant.params.len());
+                emitter.enum_variants.insert(variant.name.clone(), place);
+            }
             emitter.generic_enums.push((
                 name.clone(),
                 variants
@@ -15998,8 +16000,8 @@ fn collect_records<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
         }
         let index = emitter
             .records
-            .iter()
-            .position(|record| record.name == *name)
+            .places(name)
+            .next()
             .expect("registered in pass 1");
         emitter.records[index].fields = typed;
         emitter.records[index].declared =
@@ -16098,7 +16100,7 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
             emitter.generic_functions.push(GenericFunction {
                 name: name.clone(),
                 params: params.clone(),
-                body: body.as_ref().clone(),
+                body: Rc::new(body.as_ref().clone()),
                 declared_return: concrete_return,
                 param_annotations: param_annotations
                     .iter()
@@ -16126,7 +16128,7 @@ fn collect_functions<M: Machine>(expr: &Expr, emitter: &mut Emitter<M>) {
                 capture_params: Vec::new(),
                 global_params: None,
                 ret,
-                body: body.as_ref().clone(),
+                body: Rc::new(body.as_ref().clone()),
             },
         ));
     }
