@@ -172,6 +172,44 @@ fn a_function_given_to_c_ends_with_the_call() {
     let _ = fs::remove_dir_all(directory);
 }
 
+// The list of calls ends where the library called the function.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_error_in_a_function_given_to_c_says_where_it_is() {
+    let source = r#"extern "libc.so.6" def search(key: Long, base: Long, n: Long, size: Long, f: (Long, Long) => Int): Long = "bsearch"
+val xs = Array#fromList([1])
+def look(place: Int): Int = {
+  println("asked")
+  xs[place]
+}
+def ask(place: Int): Int = {
+  search(1L, 4096L, 4L, 4L, (a: Long, b: Long) => {
+    val found = look(place)
+    found + 1
+  })
+  place + 1
+}
+println(ask(-1))
+"#;
+    let directory = library_directory("error");
+    let path = directory.join("error.kl");
+    fs::write(&path, source).expect("source should be written");
+    let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+        .arg(&path)
+        .output()
+        .expect("klassic should run");
+    let name = path.display();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "{name}:5:3: look: index -1 is out of range for an array of size 1\n  \
+             at {name}:9:17 in ask\n  at {name}:1:1 in search\n"
+        )
+    );
+    assert!(!output.status.success());
+    let _ = fs::remove_dir_all(directory);
+}
+
 #[test]
 fn a_foreign_type_that_cannot_cross_is_an_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_klassic"))

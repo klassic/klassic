@@ -3154,7 +3154,10 @@ private def backendClearNodes(id: Int): Unit = {
   guiTakeOut(guiLateTrees, id)
 }
 
-private def backendNodeText(id: Int, node: Int): Unit = guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
+// A tree that is late gets all its titles again.
+private def backendNodeText(id: Int, node: Int): Unit = if(!guiContains(guiLateTrees, id)) {
+  guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
+}
 
 // Its first icon moves the titles of all nodes.
 private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!first) backendNodeText(id, node) else if(!guiContains(guiLateTrees, id)) {
@@ -3176,11 +3179,12 @@ private def guiFreshTree(id: Int): Unit = if(guiContains(guiLateTrees, id)) {
   val pool = poolPush()
   val view = guiHandle(id)
   guiMuted += 1
+  // First of all, since the view asks for nodes it knew of whatever else it is told.
+  guiSay0(view, "reloadData")
   if(guiMakesNodeSifts) {
     // It keeps open what was open.
     sendAA(view, selector("collapseItem:collapseChildren:"), 0L, 1L)
   }
-  guiSay0(view, "reloadData")
   foreach(node in guiNodesUnder(id, -1)) { guiOpenAgain(id, node) }
   if(guiInts[id][pValue] >= 0) {
     backendChoose(id)
@@ -4153,6 +4157,7 @@ private def backendPrintBegin(owner: Int, title: String, file: String): (Int, In
     val panel = guiGet(objcClass("NSPrintPanel"), "printPanel")
     // Copies, the range of pages, the size of the paper and how it lies
     guiSet(panel, "setOptions:", 15L)
+    guiFreshTrees()
     val good = sendA(panel, selector("runModalWithPrintInfo:"), guiPrintInfo) == 1L
     guiSet(guiHandle(owner), "makeKeyAndOrderFront:", 0L)
     good
@@ -4251,6 +4256,7 @@ private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array
     guiSet(panel, "setAllowsMultipleSelection:", guiOneLong(what == guiOpenFiles))
   }
   // NSModalResponseOK
+  guiFreshTrees()
   val good = guiGet(panel, "runModal") == 1L
   val found: Array<String> = Array#empty()
   if(good) {
