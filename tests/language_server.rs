@@ -585,9 +585,9 @@ fn it_offers_fixes() {
             edit(0, 20, 20, ", range"),
         ),
         (
-            "module m\nval a = [1].headOr(2)\n",
-            "Import `std.list`",
-            edit(1, 0, 0, "\nimport std.list\n"),
+            "module m\nval a = \"a\".toBytes()\n",
+            "Import `std.bytes`",
+            edit(1, 0, 0, "\nimport std.bytes\n"),
         ),
         (
             "import std.list\nimport std.math\nprintln([1].headOr(2))",

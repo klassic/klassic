@@ -6748,12 +6748,15 @@ impl TypeChecker {
     /// The same for a method or a field of a `target`.
     fn member_hint(&mut self, target: &Type, field: &str) -> String {
         let resolved = self.resolve(target);
-        if let Some(instead) = habits::member(&resolved, field)
-            && stdlib_module_extending(&display_type(&resolved), field).is_none()
-        {
+        let is_missing = stdlib_module_extending(&display_type(&resolved), field).is_none();
+        // A module that has the method says so, by the message that asks for
+        // its import; a guess at another name would hide that.
+        if !is_missing {
+            return String::new();
+        }
+        if let Some(instead) = habits::member(&resolved, field) {
             return format!("; {instead}");
         }
-        let is_missing = stdlib_module_extending(&display_type(&resolved), field).is_none();
         if let Some(meant) = habits::method(&resolved, field)
             && is_missing
         {
@@ -8894,6 +8897,63 @@ fn stdlib_module_with_type(name: &str) -> Option<&'static str> {
 
 /// Which module of the standard library has the method `name` for the type
 /// written as `receiver`.
+/// Whether the written type `receiver` is one that the extension header `ty`
+/// stands for. A lowercase name in `ty` (`a` in `List<List<a>>`) is any type.
+fn type_matches(ty: &str, receiver: &str) -> bool {
+    fn tokens(text: &str) -> Vec<&str> {
+        let mut tokens = Vec::new();
+        let mut start = None;
+        for (at, c) in text.char_indices() {
+            if c.is_alphanumeric() || c == '_' {
+                start.get_or_insert(at);
+                continue;
+            }
+            if let Some(from) = start.take() {
+                tokens.push(&text[from..at]);
+            }
+            if !c.is_whitespace() {
+                tokens.push(&text[at..at + c.len_utf8()]);
+            }
+        }
+        if let Some(from) = start {
+            tokens.push(&text[from..]);
+        }
+        tokens
+    }
+    /// The length of the type that starts `tokens`: a name and its arguments.
+    fn type_len(tokens: &[&str]) -> usize {
+        if tokens.get(1) != Some(&"<") {
+            return tokens.len().min(1);
+        }
+        let mut depth = 0usize;
+        for (at, token) in tokens.iter().enumerate() {
+            match *token {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return at + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        tokens.len()
+    }
+    fn go(pattern: &[&str], actual: &[&str]) -> bool {
+        match (pattern.first(), actual.first()) {
+            (None, None) => true,
+            (Some(first), Some(_)) if first.starts_with(char::is_lowercase) => {
+                let taken = type_len(actual);
+                taken > 0 && go(&pattern[1..], &actual[taken..])
+            }
+            (Some(first), Some(second)) if first == second => go(&pattern[1..], &actual[1..]),
+            _ => false,
+        }
+    }
+    go(&tokens(ty), &tokens(receiver))
+}
+
 fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
     let method = format!("  def {name}(");
     let mut modules: Vec<_> = klassic_runtime::STDLIB_MODULES.iter().collect();
@@ -8906,13 +8966,7 @@ fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
                     .split_once("(this: ")
                     .and_then(|(_, rest)| rest.strip_suffix(") {"))
                     .unwrap_or_default();
-                // `List<a>` is every list.
-                here = match ty.split_once('<') {
-                    Some((head, arguments)) if !arguments.contains(char::is_uppercase) => {
-                        receiver.split('<').next() == Some(head)
-                    }
-                    _ => ty == receiver,
-                };
+                here = type_matches(ty, receiver);
             } else if here && line.starts_with(&method) {
                 return Some(module.path);
             }
