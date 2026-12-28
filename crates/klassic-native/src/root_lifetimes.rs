@@ -65,10 +65,14 @@ pub(crate) enum Event {
 pub(crate) struct FlowLog {
     pub(crate) on: bool,
     events: Vec<(usize, Event)>,
+    /// How often a label was bound or code taken back so far, noted also when
+    /// the log is not `on`.
+    pub(crate) labels: usize,
 }
 
 impl FlowLog {
     pub(crate) fn note(&mut self, at: usize, event: Event) {
+        self.labels += usize::from(matches!(event, Event::Bind(_)));
         if self.on {
             self.events.push((at, event));
         }
@@ -85,6 +89,7 @@ impl FlowLog {
     /// The code from `end` on was taken back: a push at most, or something that
     /// has no events. What was noted at `end` before it stays.
     pub(crate) fn undo_to(&mut self, end: usize) {
+        self.labels += 1;
         while self.events.last().is_some_and(|(at, _)| *at > end) {
             self.events.pop();
         }

@@ -15,6 +15,7 @@
 //! `x0..`, trap via `svc #0x80`. BSD numbers: `exit` = 1, `write` = 4.
 
 use klassic_span::collections::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use klassic_span::{Diagnostic, Span};
@@ -47,6 +48,8 @@ pub(crate) use generator_calls::GlobalUses;
 mod generator_closures;
 #[path = "generator_debug.rs"]
 mod generator_debug;
+#[path = "generator_escape.rs"]
+mod generator_escape;
 #[path = "generator_exits.rs"]
 mod generator_exits;
 #[path = "generator_ffi.rs"]
@@ -676,6 +679,21 @@ fn nullable(elem: ListElem) -> ValueType {
     match elem_value_type(elem) {
         ty @ (ValueType::Null | ValueType::Nullable(_)) => ty,
         _ => ValueType::Nullable(elem),
+    }
+}
+
+/// Registers that hold what is in slots of the frame, at one place in the code.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    slots: Vec<(Reg, u32)>,
+    /// The end of the code there, and the labels bound by then.
+    end: usize,
+    labels: usize,
+}
+
+impl Held {
+    fn changes(&mut self, register: Reg) {
+        self.slots.retain(|(known, _)| *known != register);
     }
 }
 
@@ -1402,15 +1420,35 @@ struct Emitter<M: Machine> {
     /// into loops, and the calls of those around the code being emitted.
     inlined: Vec<generator_inline::Declared>,
     inlined_at: Vec<Span>,
+    /// Values without an object, by the slot that stands for them.
+    parts: HashMap<u32, Rc<generator_escape::ValueInParts>>,
+    /// The next declaration is one of those.
+    declares_parts: bool,
+    /// The values that need an object after all, by their places.
+    whole: Rc<RefCell<HashSet<Span>>>,
+    /// The functions written out around the code being emitted, and how much
+    /// more may be in the function being compiled.
+    written_out: Vec<String>,
+    /// The body of the function being compiled, whether it calls itself, and
+    /// how many loops in it are around the current place.
+    emitting: Option<Span>,
+    is_recursive: bool,
+    loops: u32,
+    /// Not for a debugger, which shows a frame for each call.
+    writes_out: bool,
+    room_to_write_out: usize,
     trace: generator_trace::Trace,
     /// Present if the program is measured.
     profile: Option<generator_profile::Profile<M>>,
     /// What a run-time error raised by the code being emitted names.
     error_site: ErrorSite,
     debug: generator_debug::DebugNotes,
+    /// What registers hold right here, which need not be read from the frame
+    /// again.
+    held: Held,
     /// Where the code that turned a comparison into x0 begins and ends, and
-    /// what it asked for.
-    condition: Option<(usize, usize, Cond)>,
+    /// what it asked for, and what was held before it.
+    condition: Option<(usize, usize, Cond, Held)>,
     /// Functions whose body can only stop the program, such as `head([])`.
     diverging_functions: HashSet<usize>,
     /// The call of the builtin whose own program is being emitted.
@@ -3201,6 +3239,9 @@ impl<M: Machine> Emitter<M> {
             }
             _ => {}
         }
+        if let Some(parts) = self.parts.get(&slot).cloned() {
+            return self.emit_pattern_of_parts(&parts, pattern, next, bound, span);
+        }
         if let Pattern::LiteralNull { .. } = pattern {
             if !may_be_null(ty) {
                 return Ok(false);
@@ -3638,22 +3679,32 @@ impl<M: Machine> Emitter<M> {
         scrutinee: &Expr,
         arms: &[MatchArm],
         span: Span,
+        into: Option<&Rc<generator_escape::ValueInParts>>,
     ) -> Result<ValueType, Diagnostic> {
         let mark = self.open_temp_roots();
+        let parts = self.matched_parts(scrutinee, arms)?;
         if let Expr::Identifier { name, .. } = scrutinee
             && let Some((offset, _)) = self.lookup(name)
         {
             self.matched_enum_slots.insert(offset);
         }
-        let mut scrutinee_ty = self.expression(scrutinee)?;
+        let mut scrutinee_ty = match &parts {
+            Some(parts) => parts.ty,
+            None => self.expression(scrutinee)?,
+        };
         if scrutinee_ty == ValueType::Never {
             self.close_temp_roots(mark);
             return Ok(ValueType::Never);
         }
-        let mut value = self.reserve_locals(8);
-        self.store_slot(Reg::X0, value);
-        if is_heap_pointer(scrutinee_ty) {
-            self.emit_root_frame_slot(value);
+        let mut value = match &parts {
+            Some(parts) => parts.slot,
+            None => self.reserve_locals(8),
+        };
+        if parts.is_none() {
+            self.store_slot(Reg::X0, value);
+            if is_heap_pointer(scrutinee_ty) {
+                self.emit_root_frame_slot(value);
+            }
         }
         // Behind `case null` the value is there, and kept as such.
         let present = match scrutinee_ty {
@@ -3670,7 +3721,8 @@ impl<M: Machine> Emitter<M> {
             _ => None,
         };
         // Several arms look at the tag: read it once.
-        let tag = (matches!(scrutinee_ty, ValueType::Enum(_))
+        let tag = (parts.is_none()
+            && matches!(scrutinee_ty, ValueType::Enum(_))
             && !self.mentions_null
             && arms
                 .iter()
@@ -3720,7 +3772,8 @@ impl<M: Machine> Emitter<M> {
             for (name, slot, ty) in &bound {
                 self.bind_slot(name, *ty, *slot);
                 // The scrutinee's own slot is a root already.
-                if is_heap_pointer(*ty) && *slot != value {
+                // So is that of a field of a value in parts.
+                if is_heap_pointer(*ty) && *slot != value && self.root_at(*slot).is_none() {
                     self.emit_root_frame_slot(*slot);
                 }
             }
@@ -3735,7 +3788,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(next, BranchKind::Unconditional);
                 self.asm.bind(holds);
             }
-            let arm_ty = self.expression(&arm.body)?;
+            let arm_ty = self.expression_into(&arm.body, into)?;
             self.pop_binding_scopes();
             let roots = self.scope_root_counts.pop().expect("emitter root scope");
             self.drop_frame_roots(roots);
@@ -3821,6 +3874,8 @@ impl<M: Machine> Emitter<M> {
         let offset = self.next_local_offset;
         self.homes
             .retain(|slot, _| !(offset..offset + bytes).contains(slot));
+        self.parts
+            .retain(|slot, _| !(offset..offset + bytes).contains(slot));
         self.next_local_offset += bytes;
         self.max_local_offset = self.max_local_offset.max(self.next_local_offset);
         offset
@@ -3836,6 +3891,7 @@ impl<M: Machine> Emitter<M> {
             .map(|slot| slot.offset + 8)
             .fold(offset, u32::max);
         self.next_local_offset = offset;
+        self.parts.retain(|slot, _| *slot < offset);
         self.matched_enum_slots.retain(|slot| *slot < offset);
         self.boxed_mutable_slots.retain(|slot| *slot < offset);
         self.mutable_slots.retain(|slot| *slot < offset);
@@ -4331,7 +4387,7 @@ impl<M: Machine> Emitter<M> {
                 scrutinee,
                 arms,
                 span,
-            } => self.emit_match(scrutinee, arms, *span),
+            } => self.emit_match(scrutinee, arms, *span, None),
             Expr::MapLiteral { entries, .. } => self.map_literal(entries),
             // Nominal construction `#Point(3, 4)`.
             Expr::RecordConstructor {
@@ -4448,6 +4504,9 @@ impl<M: Machine> Emitter<M> {
                         return self.expression(&read);
                     }
                 }
+                if let Some(ty) = self.field_in_parts(target, field) {
+                    return Ok(ty);
+                }
                 let target_ty = self.present_expression(target)?;
                 if target_ty == ValueType::Never {
                     return Ok(target_ty);
@@ -4479,7 +4538,7 @@ impl<M: Machine> Emitter<M> {
                 self.expression_inner(&lookup)
             }
             Expr::Call { span, .. } if let Some((_, body, _)) = inlined_call(expr) => {
-                self.emit_inlined(body, *span)
+                self.emit_inlined(body, *span, None)
             }
             Expr::Call {
                 callee,
@@ -4824,63 +4883,8 @@ impl<M: Machine> Emitter<M> {
                 then_branch,
                 else_branch: Some(else_branch),
                 span,
-            } => {
-                // A condition settled while compiling takes only its own
-                // branch. The other one is unreachable for *this*
-                // specialisation, and compiling it anyway is what refuses a
-                // generic helper written as `if (isEmpty(xs)) xs else
-                // <something about head(xs)>` when it is called with `[]`.
-                if let Some(taken) = self.static_condition(condition, &mut Vec::new(), 0) {
-                    return self.expression(if taken { then_branch } else { else_branch });
-                }
-                let else_label = self.asm.new_label();
-                let end_label = self.asm.new_label();
-                self.emit_branch_unless(condition, else_label)?;
-                let then_ty = self.expression(then_branch)?;
-                self.asm.branch(end_label, BranchKind::Unconditional);
-                self.asm.bind(else_label);
-                let else_ty = self.expression(else_branch)?;
-                let merged = self
-                    .merge_types(then_ty, else_ty)
-                    .ok_or_else(|| unsupported(*span, "if branches with different types"))?;
-                self.emit_join(&[(end_label, then_ty)], else_ty, merged);
-                Ok(merged)
-            }
-            // A block in expression position: statements, then the
-            // value of the final expression (the enum lowering leans
-            // on this shape heavily).
-            Expr::Block { expressions, .. } => {
-                let Some((last, init)) = expressions.split_last() else {
-                    self.asm.mov_imm64(Reg::X0, 0);
-                    return Ok(ValueType::Unit);
-                };
-                self.push_binding_scopes();
-                self.scope_root_counts.push(0);
-                self.collect_block_widenings(expressions);
-                let mut ends = false;
-                for expression in init {
-                    self.statement(expression)?;
-                    ends = self.never_passes(expression, &mut Vec::new(), 0);
-                    if ends {
-                        break;
-                    }
-                }
-                let ty = if ends {
-                    ValueType::Never
-                } else {
-                    let ty = self.expression(last)?;
-                    self.emit_look_after(last.span());
-                    ty
-                };
-                self.pending_widenings.pop();
-                self.pop_binding_scopes();
-                // The block's value is already in x0 and nothing allocates
-                // between here and its use, so dropping the block's roots
-                // now is safe (and the slots themselves are dead).
-                let roots = self.scope_root_counts.pop().expect("emitter root scope");
-                self.drop_frame_roots(roots);
-                Ok(ty)
-            }
+            } => self.emit_if(condition, then_branch, else_branch, *span, None),
+            Expr::Block { expressions, .. } => self.emit_block(expressions, None),
             Expr::Lambda { .. } => self.emit_function_value(expr),
 
             Expr::VarDecl { .. }
@@ -4894,6 +4898,88 @@ impl<M: Machine> Emitter<M> {
             }
             other => Err(unsupported(other.span(), "this expression")),
         }
+    }
+
+    /// An `if` whose value is wanted, in x0 or in parts.
+    fn emit_if(
+        &mut self,
+        condition: &Expr,
+        then_branch: &Expr,
+        else_branch: &Expr,
+        span: Span,
+        into: Option<&Rc<generator_escape::ValueInParts>>,
+    ) -> Result<ValueType, Diagnostic> {
+        // A condition settled while compiling takes only its own
+        // branch. The other one is unreachable for *this*
+        // specialisation, and compiling it anyway is what refuses a
+        // generic helper written as `if (isEmpty(xs)) xs else
+        // <something about head(xs)>` when it is called with `[]`.
+        if let Some(taken) = self.static_condition(condition, &mut Vec::new(), 0) {
+            return self.expression_into(if taken { then_branch } else { else_branch }, into);
+        }
+        let else_label = self.asm.new_label();
+        let end_label = self.asm.new_label();
+        self.emit_branch_unless(condition, else_label)?;
+        // The only way to the other branch is from here, unless the
+        // condition has parts that branch themselves.
+        let held = match condition {
+            Expr::Binary {
+                op: BinaryOp::LogicalAnd | BinaryOp::LogicalOr,
+                ..
+            }
+            | Expr::Unary { .. } => Held::default(),
+            _ => self.held_here(),
+        };
+        let then_ty = self.expression_into(then_branch, into)?;
+        self.asm.branch(end_label, BranchKind::Unconditional);
+        self.asm.bind(else_label);
+        self.hold_on(held);
+        let else_ty = self.expression_into(else_branch, into)?;
+        let merged = self
+            .merge_types(then_ty, else_ty)
+            .ok_or_else(|| unsupported(span, "if branches with different types"))?;
+        self.emit_join(&[(end_label, then_ty)], else_ty, merged);
+        Ok(merged)
+    }
+
+    /// A block in expression position: statements, then the value of the final
+    /// expression (the enum lowering leans on this shape heavily).
+    fn emit_block(
+        &mut self,
+        expressions: &[Expr],
+        into: Option<&Rc<generator_escape::ValueInParts>>,
+    ) -> Result<ValueType, Diagnostic> {
+        let Some((last, init)) = expressions.split_last() else {
+            self.asm.mov_imm64(Reg::X0, 0);
+            return Ok(ValueType::Unit);
+        };
+        self.push_binding_scopes();
+        self.scope_root_counts.push(0);
+        self.collect_block_widenings(expressions);
+        let mut ends = false;
+        for (at, expression) in init.iter().enumerate() {
+            self.declares_parts = self.is_declared_in_parts(expression, &expressions[at + 1..]);
+            self.statement(expression)?;
+            ends = self.never_passes(expression, &mut Vec::new(), 0);
+            if ends {
+                break;
+            }
+        }
+        let ty = if ends {
+            ValueType::Never
+        } else {
+            let ty = self.expression_into(last, into)?;
+            self.emit_look_after(last.span());
+            ty
+        };
+        self.pending_widenings.pop();
+        self.pop_binding_scopes();
+        // The block's value is already in x0 and nothing allocates
+        // between here and its use, so dropping the block's roots
+        // now is safe (and the slots themselves are dead).
+        let roots = self.scope_root_counts.pop().expect("emitter root scope");
+        self.drop_frame_roots(roots);
+        Ok(ty)
     }
 
     /// The text of `pieces` one after another, as a new string in x0. Every
@@ -5515,6 +5601,12 @@ impl<M: Machine> Emitter<M> {
             {
                 return Ok(ValueType::Int);
             }
+            if let Expr::Int { value, .. } = rhs
+                && let Ok(value @ 0..4096) = u32::try_from(*value)
+                && let Some(ty) = self.emit_with_constant(op, lhs_ty, value)
+            {
+                return Ok(ty);
+            }
             self.load_plain_operand(Reg::X1, rhs);
             return self.same_type_operation(op, lhs_ty, span);
         }
@@ -5686,6 +5778,37 @@ impl<M: Machine> Emitter<M> {
         self.same_type_operation(op, lhs_ty, span)
     }
 
+    /// Compare the integer in x0 with a small constant, add or subtract it.
+    /// Answers None, having done nothing, for other operations.
+    fn emit_with_constant(&mut self, op: BinaryOp, ty: ValueType, value: u32) -> Option<ValueType> {
+        if ty != ValueType::Int {
+            return None;
+        }
+        let cond = match op {
+            BinaryOp::Add | BinaryOp::Subtract => {
+                if op == BinaryOp::Add {
+                    self.asm.add_reg_imm(Reg::X0, Reg::X0, value);
+                } else {
+                    self.asm.sub_reg_imm(Reg::X0, Reg::X0, value);
+                }
+                self.emit_int_range_check();
+                return Some(ValueType::Int);
+            }
+            BinaryOp::Less => Cond::Lt,
+            BinaryOp::LessEqual => Cond::Le,
+            BinaryOp::Greater => Cond::Gt,
+            BinaryOp::GreaterEqual => Cond::Ge,
+            BinaryOp::Equal => Cond::Eq,
+            BinaryOp::NotEqual => Cond::Ne,
+            _ => return None,
+        };
+        let held = self.held_here();
+        self.asm.cmp_imm(Reg::X0, value);
+        self.hold_on(held);
+        self.emit_condition(cond);
+        Some(ValueType::Bool)
+    }
+
     /// The type of an operand that one instruction reads into any register: a
     /// constant, or a number or truth value in a slot of the frame.
     pub(super) fn plain_operand(&self, expr: &Expr) -> Option<ValueType> {
@@ -5706,16 +5829,19 @@ impl<M: Machine> Emitter<M> {
 
     /// Read a `plain_operand` into `register`. Changes nothing else.
     pub(super) fn load_plain_operand(&mut self, register: Reg, expr: &Expr) {
+        let mut held = self.held_here();
+        held.changes(register);
         match expr {
             Expr::Int { value, .. } => self.asm.mov_imm64(register, *value as u64),
             Expr::Double { value, .. } => self.asm.mov_imm64(register, value.to_bits()),
             Expr::Bool { value, .. } => self.asm.mov_imm64(register, u64::from(*value)),
             Expr::Identifier { name, .. } => {
                 let (slot, _) = self.lookup(name).expect("a plain operand has a slot");
-                self.load_slot(register, slot);
+                return self.load_slot(register, slot);
             }
             _ => unreachable!("not a plain operand"),
         }
+        self.hold_on(held);
     }
 
     /// Divide the integer in x0 by a constant, or take the remainder, without
@@ -5776,15 +5902,16 @@ impl<M: Machine> Emitter<M> {
     /// x0 = whether `cond` holds after a comparison. A branch on it right
     /// behind (`branch_if`) takes the comparison's flags instead.
     fn emit_condition(&mut self, cond: Cond) {
+        let held = self.held_here();
         let start = self.asm.code_end();
         self.asm.cset(Reg::X0, cond);
-        self.condition = Some((start, self.asm.code_end(), cond));
+        self.condition = Some((start, self.asm.code_end(), cond, held));
     }
 
     /// Go to `label` when the condition just evaluated into x0 is `value`. x0 is
     /// lost.
     fn branch_if(&mut self, value: bool, label: Label) {
-        if let Some((start, end, cond)) = self.condition.take()
+        if let Some((start, end, cond, held)) = self.condition.take()
             && self.asm.code_end() == end
             && self.asm.undo_to(start)
         {
@@ -5793,6 +5920,8 @@ impl<M: Machine> Emitter<M> {
             } else {
                 self.asm.branch_unless(label, cond);
             }
+            // A branch changes no register.
+            self.hold_on(held);
         } else if value {
             self.asm.branch(label, BranchKind::CompareNonZero(Reg::X0));
         } else {
@@ -6913,6 +7042,9 @@ impl<M: Machine> Emitter<M> {
     /// `ldr reg, [x29, #offset]`, through the RootCell when the slot is a
     /// rooted generational temporary. Preserves every other register.
     fn load_slot(&mut self, reg: Reg, offset: u32) {
+        if let Some(parts) = self.parts.get(&offset).cloned() {
+            self.note_whole(&parts);
+        }
         let root = self.root_at(offset);
         if let Some(root) = root {
             self.note(Event::Read(root.number));
@@ -6922,10 +7054,40 @@ impl<M: Machine> Emitter<M> {
             Some(Home::Double(home)) => return self.asm.fmov_x_from_d(reg, *home),
             None => {}
         }
-        self.asm.load_local(reg, offset);
         if root.is_some_and(|root| root.in_cell) {
+            self.asm.load_local(reg, offset);
             self.emit_cell_value(reg);
+            return;
         }
+        let mut held = self.held_here();
+        match held.slots.iter().find(|(_, slot)| *slot == offset) {
+            Some((register, _)) if *register == reg => {}
+            Some((register, _)) => self.asm.mov_reg(reg, *register),
+            None => self.asm.load_local(reg, offset),
+        }
+        held.changes(reg);
+        held.slots.push((reg, offset));
+        self.hold_on(held);
+    }
+
+    /// What registers hold at the end of the code so far: nothing if other code
+    /// came since that was noted, or a label that something may jump to.
+    fn held_here(&mut self) -> Held {
+        let here = (self.asm.code_end(), self.asm.flow().labels);
+        if (self.held.end, self.held.labels) == here {
+            self.held.clone()
+        } else {
+            Held::default()
+        }
+    }
+
+    /// `held` still holds at the end of the code so far.
+    fn hold_on(&mut self, held: Held) {
+        self.held = Held {
+            end: self.asm.code_end(),
+            labels: self.asm.flow().labels,
+            ..held
+        };
     }
 
     /// `str reg, [x29, #offset]`, through the RootCell when the slot is a
@@ -6941,7 +7103,11 @@ impl<M: Machine> Emitter<M> {
             self.note(Event::Write(root.number));
         }
         if !root.is_some_and(|root| root.in_cell) {
+            let mut held = self.held_here();
             self.asm.store_local(reg, offset);
+            held.slots.retain(|(_, slot)| *slot != offset);
+            held.slots.push((reg, offset));
+            self.hold_on(held);
             return;
         }
         if reg == Reg::X0 {
@@ -8641,11 +8807,17 @@ impl<M: Machine> Emitter<M> {
                 ),
             ));
         }
+        let mark = self.open_temp_roots();
         self.push_binding_scopes();
         let slot = self.declare_local("$value", ty);
         self.store_slot(Reg::X0, slot);
+        // The function may be written out here and read it more than once.
+        if is_heap_pointer(ty) {
+            self.emit_root_frame_slot(slot);
+        }
         self.function_call(&function, &[crate::en_ident("$value", span)], span)?;
         self.pop_binding_scopes();
+        self.close_temp_roots(mark);
         Ok(true)
     }
 
@@ -12029,7 +12201,9 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(elem_ty) {
             self.emit_root_frame_slot(param_slot);
         }
+        self.loops += 1;
         let made = each(self, elem, param_slot, chain)?;
+        self.loops -= 1;
         self.pop_binding_scopes();
         let roots = self.scope_root_counts.pop().expect("emitter root scope");
         self.drop_frame_roots(roots);
@@ -13626,7 +13800,9 @@ impl<M: Machine> Emitter<M> {
         if is_heap_pointer(elem_ty) {
             self.emit_root_frame_slot(elem_slot);
         }
+        self.loops += 1;
         let folded = self.expression(body)?;
+        self.loops -= 1;
         let folded = self.unbox_nullable_for(folded, acc_ty);
         if !self.fits(folded, acc_ty) {
             return Err(unsupported(
@@ -14746,7 +14922,9 @@ impl<M: Machine> Emitter<M> {
             .flatten()
             .map(|(name, (slot, ty))| (*slot, (name.clone(), *ty)))
             .collect();
+        self.loops += 1;
         self.statement(body)?;
+        self.loops -= 1;
         // A call in the body picks from the functions known when it was
         // compiled. One the body itself makes out of what the last turn left
         // would be taken for one of those.
@@ -14940,6 +15118,9 @@ impl<M: Machine> Emitter<M> {
                 }
             }
         };
+        if !in_tail_position && let Some(ty) = self.call_written_out(name, arguments, span, None)? {
+            return Ok(ty);
+        }
         let (label, params, ret) = {
             let info = &self.functions[index].1;
             (info.label, info.params.clone(), info.ret)
@@ -15060,6 +15241,17 @@ impl<M: Machine> Emitter<M> {
         let outer_function = self.begin_traced_function(name);
         let saved_captures = std::mem::take(&mut self.capture_slots);
         let saved_exits = std::mem::take(&mut self.exits);
+        let saved_emitting = self.emitting.replace(body.span());
+        let saved_loops = std::mem::take(&mut self.loops);
+        let own_name = self.functions[index]
+            .0
+            .split('#')
+            .next()
+            .unwrap_or_default();
+        let own_name = std::iter::once(own_name.to_owned()).collect();
+        let is_recursive = crate::expr_references_any_name(&body, &own_name);
+        let saved_recursive = std::mem::replace(&mut self.is_recursive, is_recursive);
+        self.room_to_write_out = generator_inline::IN_FUNCTION;
         self.asm.align(16);
         self.begin_flow(label);
         self.asm.bind(label);
@@ -15090,6 +15282,7 @@ impl<M: Machine> Emitter<M> {
         // as an unrelated slot in the next, and the widening guard read it as
         // "already matched". The set belongs to one activation of one body.
         let saved_matched = std::mem::take(&mut self.matched_enum_slots);
+        let saved_parts = std::mem::take(&mut self.parts);
         let saved_boxed = std::mem::take(&mut self.boxed_mutable_slots);
         let saved_mutable = std::mem::take(&mut self.mutable_slots);
         let saved_borrowed = std::mem::take(&mut self.borrowed_slots);
@@ -15137,6 +15330,7 @@ impl<M: Machine> Emitter<M> {
         });
         self.next_local_offset = saved_offset;
         self.max_local_offset = saved_max;
+        self.parts = saved_parts;
         self.matched_enum_slots = saved_matched;
         self.boxed_mutable_slots = saved_boxed;
         self.mutable_slots = saved_mutable;
@@ -15147,6 +15341,9 @@ impl<M: Machine> Emitter<M> {
         self.frame_id = saved_frame;
         self.capture_slots = saved_captures;
         self.exits = saved_exits;
+        self.emitting = saved_emitting;
+        self.loops = saved_loops;
+        self.is_recursive = saved_recursive;
         // A body narrower than the registered return type is fine: two shapes
         // of one enum have the same representation, and the wider one is what
         // callers were told. Merging is how "narrower" is decided, since what a
@@ -15208,6 +15405,9 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn statement(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
+        if self.at_top_level() {
+            self.room_to_write_out = generator_inline::IN_FUNCTION;
+        }
         let site = self.error_site_at(expr.span());
         let outer = std::mem::replace(&mut self.error_site, site);
         self.debug_line(Some(self.error_site.span));
@@ -15262,9 +15462,13 @@ impl<M: Machine> Emitter<M> {
         // A declaration in the enclosing scope gets one cell even if its
         // initializer is conditional or runs on every iteration. Discover
         // these roots while emitting the body, then wire up the entry jump.
+        let mut held = self.held_here();
         let entry = self.asm.jump_placeholder();
         let body = self.asm.new_label();
         self.asm.bind(body);
+        // The code that the jump leads to keeps x0.
+        held.slots.retain(|(register, _)| *register == Reg::X0);
+        self.hold_on(held);
         let id = self.tail.open_deferral();
         let outer = self.deferred_cells.replace(DeferredCells {
             id,
@@ -15301,7 +15505,9 @@ impl<M: Machine> Emitter<M> {
                 self.push_binding_scopes();
                 self.scope_root_counts.push(0);
                 self.collect_block_widenings(expressions);
-                for expression in expressions {
+                for (at, expression) in expressions.iter().enumerate() {
+                    self.declares_parts =
+                        self.is_declared_in_parts(expression, &expressions[at + 1..]);
                     self.statement(expression)?;
                 }
                 self.pending_widenings.pop();
@@ -15456,6 +15662,9 @@ impl<M: Machine> Emitter<M> {
                     self.bind_scoped_dict(name, mapping);
                     return Ok(());
                 }
+                if std::mem::take(&mut self.declares_parts) && self.declare_in_parts(name, value)? {
+                    return Ok(());
+                }
                 // A unit-typed binding holds nothing worth storing, but the
                 // name still has to exist: `val t = thread(...)` is how a
                 // thread is written even when the handle is unused, and since
@@ -15602,7 +15811,9 @@ impl<M: Machine> Emitter<M> {
                 self.emit_gen_mutator_poll();
                 // The condition reads what the last turn assigned, too.
                 self.widen_loop_mutables(body);
+                self.loops += 1;
                 self.emit_branch_unless(condition, end_label)?;
+                self.loops -= 1;
                 self.loop_body(body)?;
                 self.asm.branch(loop_label, BranchKind::Unconditional);
                 self.asm.bind(end_label);
@@ -15968,6 +16179,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     };
     loop {
         let mut found = Found::default();
+        let whole = known.whole.borrow().len();
         let image = emit_program_knowing::<M>(
             expr,
             config,
@@ -15976,7 +16188,14 @@ pub(crate) fn emit_program<M: Machine + Default>(
             &known,
             &mut found,
             profile.as_deref_mut(),
-        )?;
+        );
+        if known.whole.borrow().len() > whole {
+            // The code is wrong, and what was found out is of no use.
+            known.roots_are_known = !config.gc_generational || config.keep_variables;
+            known.roots_in_cells = None;
+            continue;
+        }
+        let image = image?;
         if !found.wants_box.is_subset(&known.must_box) {
             known.must_box.extend(found.wants_box);
         } else if let Some(image) = image {
@@ -16095,6 +16314,9 @@ impl Mentions {
 struct Known {
     /// The `mutable` bindings that are captured by function values.
     must_box: HashSet<String>,
+    /// The values that cannot be in parts (`generator_escape.rs`), to which an
+    /// attempt adds itself.
+    whole: Rc<RefCell<HashSet<Span>>>,
     /// Whether this attempt is to give an executable. Otherwise it is to find
     /// out which roots need cells.
     roots_are_known: bool,
@@ -16257,8 +16479,10 @@ fn emit_program_knowing<M: Machine + Default>(
         uses_attempt,
         keeps_records: uses_attempt || facts.mentions.cleanup,
         mutable_names: facts.mentions.mutable.clone(),
+        writes_out: !config.keep_variables,
         assigned_by_functions: facts.assigned_by_functions.clone(),
         must_box: known.must_box.clone(),
+        whole: Rc::clone(&known.whole),
         owners: facts.owners.clone(),
         roots_in_cells: known.roots_in_cells.clone(),
         statement_calls: statement_calls(expr),

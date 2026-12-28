@@ -108,6 +108,12 @@ pub(super) fn merge_closure_sets(left: ClosureSet, right: ClosureSet) -> Closure
     closure_set(left.iter().chain(right).copied().collect())
 }
 
+/// Whether a function with these parameters jumps to the function that a value
+/// stands for. Its body is not in its `FunctionInfo`.
+pub(super) fn is_dispatcher(params: &[(String, ValueType)]) -> bool {
+    params.first().is_some_and(|(name, _)| name == SELF)
+}
+
 /// Whether `name` is the function a closure's body was compiled as. It takes
 /// everything it reads from the closure.
 pub(super) fn is_closure_function(name: &str) -> bool {

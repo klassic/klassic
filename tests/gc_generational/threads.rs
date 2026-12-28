@@ -354,10 +354,11 @@ thread(() => {
     while (!leave) { sleep(1) }
 })
 mutable i = 0
-while (i < 4) { i = number(Reading(i)) + 1 }
+mutable latest = Reading(0)
+while (i < 4) { latest = Reading(i); i = number(latest) + 1 }
 start = true
 while (!stored) { sleep(1) }
-while (i < 50) { i = number(Reading(i)) + 1 }
+while (i < 50) { latest = Reading(i); i = number(latest) + 1 }
 println(number(sample))
 leave = true
 "#;
