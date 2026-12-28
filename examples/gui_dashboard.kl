@@ -1,0 +1,106 @@
+// A project at a glance: numbers that matter, a week with appointments to drag about,
+// and a board with cards that wander from "To do" to "Done".
+import std.gui
+import std.date.{parseDate}
+
+val win = window("Dashboard", 1080, 660)
+val places = navigation(win)
+val news = statusBar(win, "Drag appointments and cards to where they belong")
+
+// ---- the overview
+
+val overview = page(places, "Overview").icon("home").padding(24).spacing(16)
+val top = row(overview).spacing(12)
+heading(top, "Version 1.4").align("center")
+badge(top, "On time", "success").align("center")
+spacer(top)
+foreach(name in ["Ada Lovelace", "Grace Hopper", "Alan Turing"]) {
+  avatar(top, name, 32).align("center")
+}
+
+val phases = steps(overview, ["Plan", "Build", "Test", "Release"], 1)
+
+val numbers = row(overview).spacing(16)
+def number(title: String, text: String, change: String, look: String, values: List<Double>): Widget = {
+  val made = statistic(card(numbers).padding(16).grow(), title, text)
+  setChange(made, change, look)
+  setValues(made, values)
+  made
+}
+number("Downloads", "48,250", "+12.4%", "success", [3.0, 4.0, 3.5, 5.0, 6.0, 5.5, 7.0, 8.2])
+number("Open bugs", "12", "-4", "success", [19.0, 18.0, 18.0, 16.0, 17.0, 14.0, 12.0])
+number("Build time", "3:40", "+0:25", "warning", [3.1, 3.0, 3.2, 3.2, 3.4, 3.3, 3.7])
+
+val lower = row(overview).spacing(16).grow()
+val progress = card(lower).padding(16).spacing(12)
+label(progress, "Tasks done").font(11, true)
+val ring = gauge(progress, 0, 140)
+
+val chart = card(lower).padding(16).spacing(8)
+label(chart, "Work done in a week").font(11, true)
+columnChart(chart, ["Wk 48", "Wk 49", "Wk 50", "Wk 51", "Wk 52"], [("Done", [6.0, 9.0, 7.0, 11.0, 8.0]), ("New", [8.0, 5.0, 9.0, 6.0, 3.0])]).width(320)
+
+val facts = card(lower).padding(16).spacing(12).grow()
+label(facts, "Topics").font(11, true)
+tagField(facts, ["compiler", "windows", "documentation"]).placeholder("Add a topic")
+label(facts, "How was the last version?").font(11, true)
+rating(facts, 4)
+
+// ---- the week
+
+val week = page(places, "Schedule").icon("calendar").padding(24)
+val plan = schedule(week)
+val first = date(plan)
+// The day that many days after the first one that is shown
+def day(after: Int): String = (parseDate(first) + after).toString()
+addAppointment(plan, "Stand-up", day(1), "09:00", "09:30", "success")
+addAppointment(plan, "Design review", day(1), "10:00", "11:30")
+addAppointment(plan, "Call with Kyoto", day(1), "10:30", "12:00", "warning")
+addAppointment(plan, "Lunch", day(2), "12:00", "13:00", "#8E44AD")
+addAppointment(plan, "Testing", day(3), "09:30", "12:30")
+addAppointment(plan, "Release", day(4), "14:00", "16:00", "danger")
+onNewAppointment(plan, (date, from, to) => {
+  prompt(win, "What is planned from #{from} to #{to}?") match {
+    case Some(title) => select(plan, addAppointment(plan, title, date, from, to))
+    case None => ()
+  }
+})
+onMoveAppointment(plan, (number) => {
+  val moved = appointment(plan, number)
+  setText(news, "#{moved.title} is on #{moved.date} from #{moved.from} to #{moved.to} now")
+})
+
+// ---- the board
+
+val tasks = page(places, "Tasks").icon("list").padding(24).spacing(12)
+val columns = ["To do", "Doing", "Review", "Done"]
+val work = board(tasks, columns)
+addCard(work, 0, "Write the release notes", "Ada", "accent")
+addCard(work, 0, "Translate the new pages", "Grace")
+addCard(work, 0, "Ask three customers what they think of the first version", "Alan", "warning")
+addCard(work, 1, "Search in tables", "Grace", "accent")
+addCard(work, 1, "Crash when a file is empty", "Alan", "danger")
+addCard(work, 2, "Installer for Windows", "Ada", "success")
+addCard(work, 3, "Dark colors", "Grace", "success")
+addCard(work, 3, "New icon", "Ada")
+
+val entry = row(tasks).spacing(8)
+val wish = textField(entry).placeholder("A new task").grow()
+def addTask(): Unit = if(text(wish) != "") {
+  addCard(work, 0, text(wish))
+  setText(wish, "")
+  count()
+}
+onEnter(wish, () => addTask())
+button(entry, "Add", () => addTask()).primary()
+
+// How much of the work is done
+def count(): Unit = {
+  val all = range(0, size(columns)).map((column) => size(cards(work, column)))
+  setValue(ring, all[3] * 100 / all.sum())
+}
+onMoveCard(work, (card) => count())
+count()
+
+show(win)
+run()

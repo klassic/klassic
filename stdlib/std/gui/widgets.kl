@@ -363,7 +363,7 @@ def setTooltip(widget: Widget, text: String): Unit = {
 
 private def guiNamedAfterLabel(id: Int): Boolean = {
   val kind = guiKind(id)
-  guiEdits(id) || guiIsSlider(kind) || guiIsNumber(kind) || guiIsDrop(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind) || guiIsProgress(kind) || (kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)
+  guiEdits(id) || guiIsSlider(kind) || guiIsNumber(kind) || guiIsDrop(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind) || guiIsProgress(kind) || (kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) || guiHasFigureValue(id)
 }
 
 // The label in front of a widget that shares its row, column or grid, or -1.
@@ -391,6 +391,10 @@ private def guiSpokenName(id: Int): String = {
   if(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
     // Its text is what is chosen.
     if(name == "") "" else if(guiTexts[id][tText] == "") name else name + ", " + guiTexts[id][tText]
+  } else if(guiIsFigure(id)) {
+    val says = guiFigureSays(id)
+    val own = if(name == "") guiTexts[id][tTip] else name
+    if(own == "") says else if(says == "") own else own + ", " + says
   } else if(name == "" && (guiIsCanvas(kind) || guiIsImage(kind) || kind == guiButtonKind && guiTexts[id][tText] == "")) guiTexts[id][tTip]
   else name
 }
@@ -413,7 +417,7 @@ def setAccessibleName(widget: Widget, name: String): Unit = {
 // What an empty text field says about itself, or a list, a table or a tree in which
 // nothing is shown.
 def setPlaceholder(field: Widget, text: String): Unit = {
-  val id = guiCheck(field)
+  val id = guiPart(guiCheck(field))
   if(guiKind(id) != guiTextFieldKind && !guiHasLines(id)) {
     __fail("gui: this widget is not a text field, a list box, a table or a tree")
   }
@@ -458,6 +462,8 @@ def setText(widget: Widget, text: String): Unit = {
     guiShowDocs(guiDocsOfPage(id))
   } else if(guiIsTray(guiKind(id))) {
     backendTray(id)
+  } else if(guiIsFigure(id)) {
+    guiFigureChanged(id)
   } else {
     backendSetText(id)
     if(guiIsRich(id)) {
@@ -515,14 +521,14 @@ def isChecked(widget: Widget): Boolean = guiInts[guiMarkable(widget)][pValue] ==
 private def guiCounts(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
-  if(!guiIsSlider(kind) && !guiIsNumber(kind) && !guiIsProgress(kind)) {
+  if(!guiIsSlider(kind) && !guiIsNumber(kind) && !guiIsProgress(kind) && !guiHasFigureValue(id)) {
     __fail("gui: this widget has no value")
   }
   id
 }
 
-def setValue(widget: Widget, value: Int): Unit = {
-  val id = guiCounts(widget)
+def setValue(widget: Widget, value: Int): Unit = if(guiHasFigureValue(guiCounts(widget))) guiSetFigure(widget.id, guiBetween(value, 0, guiFigureAt(widget.id).most)) else {
+  val id = widget.id
   guiInts[id][pValue] = guiBetween(value, guiInts[id][pLow], guiInts[id][pHigh])
   guiMuted += 1
   backendSetValue(id)
@@ -532,8 +538,8 @@ def setValue(widget: Widget, value: Int): Unit = {
 def value(widget: Widget): Int = guiInts[guiCounts(widget)][pValue]
 
 // Let a progress bar show that something goes on, for work of which nobody knows
-// how much is left, or let it show its value again.
-def setBusy(bar: Widget, busy: Boolean = true): Unit = {
+// how much is left, or let it show its value again. A `spinner` turns or is not seen.
+def setBusy(bar: Widget, busy: Boolean = true): Unit = if(guiIsSpinner(guiCheck(bar))) guiSpin(bar.id, busy) else {
   val id = guiCheckKind(bar, guiProgressKind, "a progress bar")
   if(guiInts[id][pFlag] != guiOne(busy)) {
     guiInts[id][pFlag] = guiOne(busy)
@@ -566,6 +572,9 @@ def setEnabled(widget: Widget, enabled: Boolean = true): Unit = {
     guiInts[id][pEnabled] = guiOne(enabled)
     if(guiHandle(id) != 0L) {
       backendEnable(id)
+    }
+    if(guiIsFigure(id)) {
+      guiFigureStale(id)
     }
   }
 }
@@ -683,6 +692,9 @@ def onFocus(widget: Widget, handler: (Boolean) => Unit): Unit = {
   guiOn(id, aFocus, () => {
     if(guiMakesTimes && !backendFocused(id)) {
       guiSettleTime(id)
+    }
+    if(guiIsFigure(id)) {
+      guiFigureHeard(id)
     }
     handler(backendFocused(id))
   })
@@ -1037,6 +1049,8 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   guiOn(id, aSize, () => {
     if(guiIsChart(id)) {
       guiChartStale(id)
+    } else if(guiIsFigure(id)) {
+      guiFigureStale(id)
     }
     handler(
       if(window) backendInner(id, true) else guiInts[id][pW],

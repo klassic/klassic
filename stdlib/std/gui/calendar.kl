@@ -327,12 +327,13 @@ private def guiCalendarOf(picker: Widget): Int = {
   at
 }
 
-def date(picker: Widget): String = {
+// The date of a calendar or a date picker, or the first day that a `schedule` shows.
+def date(picker: Widget): String = if(guiScheduleAt(guiCheck(picker)) >= 0) guiDateFrom(guiScheduleOf(picker).shown) else {
   val at = guiCalendarOf(picker)
   if(at >= 0) guiCalendars[at].chosen[0] else guiTexts[picker.id][tText]
 }
 
-def setDate(picker: Widget, date: String): Unit = {
+def setDate(picker: Widget, date: String): Unit = if(guiScheduleAt(guiCheck(picker)) >= 0) guiShowFrom(guiScheduleOf(picker), if(guiCheckDate(date) == "") guiToday() else guiReadDate(date)) else {
   val at = guiCalendarOf(picker)
   guiCheckDate(date)
   if(at >= 0) {

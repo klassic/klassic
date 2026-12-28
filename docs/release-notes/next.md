@@ -10,6 +10,11 @@ More for `std.gui`:
 - Pictures can be part of the program: `embeddedPicture(FileInput#embedded("logo.png"))`
   goes wherever the path of a picture does. `setIcon(window, picture)` gives a window
   an icon.
+- `schedule` shows days with appointments that the user drags to other times, and `board`
+  columns with cards that go from one to the other.
+- New small widgets: `spinner`, `gauge`, `rating`, `badge`, `avatar`, `breadcrumbs`, `steps`,
+  `statistic`, `sparkline` and `tagField`. `examples/gui_dashboard.kl` shows most of them.
+- `dragAt` does in a test what a user does who drags something.
 - `isVisible` and `isExpanded` tell what `setVisible` and `setExpanded` set, and
   `setPlaceholder` works on trees. What asks for a state begins with `is` everywhere now:
   `columnVisible` is `isColumnVisible`, `trayShown` is `isTrayVisible`. The old names still

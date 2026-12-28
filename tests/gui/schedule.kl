@@ -1,0 +1,85 @@
+// A schedule: appointments that the user moves and adds.
+import std.gui
+import std.result.{attempt}
+
+def tried(name: String, act: () => Unit): Unit = attempt(act) match {
+  case Ok(_) => println("#{name}: ok")
+  case Err(message) => println("#{name}: #{message}")
+}
+def settle(): Unit = foreach(n in range(0, 4)) step(false)
+
+val win = window("Schedule", 640, 600)
+val plan = schedule(win, "2026-12-30", 3, (number) => println("chosen #{number}"))
+onMoveAppointment(plan, (number) => {
+  val it = appointment(plan, number)
+  println("moved #{it.title} to #{it.date} #{it.from}-#{it.to}")
+})
+onNewAppointment(plan, (date, from, to) => println("new #{date} #{from}-#{to}"))
+onActivate(plan, (number) => println("open #{number}"))
+val meeting = addAppointment(plan, "Meeting", "2026-12-30", "09:00", "10:00")
+val lunch = addAppointment(plan, "Lunch", "2026-12-31", "12:00", "13:00", "success")
+val early = addAppointment(plan, "Early", "2026-12-30", "08:00", "08:30", "#8E44AD")
+val far = addAppointment(plan, "Far away", "2027-02-01", "23:00", "24:00")
+show(win)
+settle()
+println("#{date(plan)} #{appointments(plan)} #{selected(plan)}")
+
+// The hours begin 50 points below the top, at half past seven, 48 points each.
+println("-- the mouse")
+def heightOf(hour: Int, minute: Int): Int = 50 + (hour * 60 + minute - 450) * 48 / 60
+pressAt(plan, 100, heightOf(9, 20))
+settle()
+dragAt(plan, 100, heightOf(9, 20), 100, heightOf(11, 20))
+settle()
+dragAt(plan, 100, heightOf(11, 55), 100, heightOf(12, 25))
+settle()
+dragAt(plan, 100, heightOf(11, 20), 600, heightOf(11, 20))
+settle()
+dragAt(plan, 300, heightOf(9, 1), 300, heightOf(10, 31))
+settle()
+dragAt(plan, 100, heightOf(8, 5), 100, heightOf(8, 5))
+settle()
+setEnabled(plan, false)
+dragAt(plan, 100, heightOf(8, 5), 100, heightOf(10, 5))
+settle()
+setEnabled(plan, true)
+
+println("-- the keyboard")
+select(plan, lunch)
+foreach(key in ["Shift+Down", "Shift+Left", "Shift+Up", "Enter", "Up", "Up", "Down", "PageDown", "PageUp"]) {
+  pressKey(plan, key)
+  settle()
+  println("#{key}: #{selected(plan)} #{date(plan)}")
+}
+select(plan, far)
+settle()
+println(date(plan))
+pressKey(plan, "Shift+Down")
+settle()
+println(appointment(plan, far))
+
+println("-- the program")
+setAppointment(plan, lunch, "Late lunch", "2026-12-31", "13:00", "14:15", "danger")
+println(appointment(plan, lunch))
+removeAppointment(plan, far)
+println("#{appointments(plan)} #{selected(plan)}")
+setDate(plan, "2024-02-29")
+println(date(plan))
+settle()
+
+println("-- what is wrong")
+tried("no days", () => { schedule(win, days = 0); () })
+tried("backwards", () => { addAppointment(plan, "x", "2026-12-30", "10:00", "09:00"); () })
+tried("no date", () => { addAppointment(plan, "x", "", "10:00", "11:00"); () })
+tried("a wrong date", () => { addAppointment(plan, "x", "2026-02-30", "10:00", "11:00"); () })
+tried("a color", () => { addAppointment(plan, "x", "2026-12-30", "10:00", "11:00", "loud"); () })
+tried("a removed one", () => println(appointment(plan, far)))
+tried("choosing it", () => select(plan, far))
+tried("not a schedule", () => { addAppointment(win, "x", "2026-12-30", "10:00", "11:00"); () })
+tried("dragging a window", () => dragAt(win, 1, 1, 2, 2))
+setTheme("dark")
+settle()
+remove(plan)
+settle()
+close(win)
+println(openWindows())

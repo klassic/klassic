@@ -1366,7 +1366,8 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
             &output,
             &vec!["worker"; mutators],
             std::time::Duration::from_secs(60),
-            |gc| gc["old_sparse_moved_objects"] > 0,
+            // A sparse page may also move along with a Young flip.
+            |gc| gc["old_sparse_moved_objects"] > 0 && gc["old_only_collections"] > 0,
         )
     });
     let _ = fs::remove_file(output);

@@ -1,0 +1,73 @@
+// A board: cards that the user moves between columns.
+import std.gui
+import std.result.{attempt}
+
+def tried(name: String, act: () => Unit): Unit = attempt(act) match {
+  case Ok(_) => println("#{name}: ok")
+  case Err(message) => println("#{name}: #{message}")
+}
+def settle(): Unit = foreach(n in range(0, 4)) step(false)
+
+val win = window("Board", 640, 400)
+val work = board(win, ["To do", "Doing", "Done"], (card) => println("chosen #{card}"))
+def all(): String = "#{cards(work, 0)} #{cards(work, 1)} #{cards(work, 2)}"
+onMoveCard(work, (card) => println("moved #{cardTitle(work, card)} to #{cardColumn(work, card)}: #{all()}"))
+onActivate(work, (card) => println("open #{card}"))
+foreach(name in ["one", "two", "three"]) addCard(work, 0, name)
+val four = addCard(work, 1, "four", "with a detail", "danger")
+show(win)
+settle()
+
+println("-- the mouse")
+pressAt(work, 60, 60)
+settle()
+dragAt(work, 60, 60, 300, 380)
+settle()
+dragAt(work, 60, 60, 60, 390)
+settle()
+dragAt(work, 60, 60, 600, 200)
+settle()
+dragAt(work, 60, 380, 600, 200)
+settle()
+setEnabled(work, false)
+dragAt(work, 60, 60, 300, 380)
+settle()
+setEnabled(work, true)
+println(all())
+
+println("-- the keyboard")
+select(work, four)
+foreach(key in ["Shift+Down", "Shift+Up", "Shift+Left", "Shift+Right", "Shift+Right", "Shift+Right", "Enter", "Up", "Left", "Left", "Down"]) {
+  pressKey(work, key)
+  settle()
+  println("#{key}: #{selected(work)} #{all()}")
+}
+
+println("-- the program")
+moveCard(work, 0, 2, 0)
+moveCard(work, 1, 2, 9)
+setCard(work, 2, "THREE", "changed", "success")
+println("#{cardTitle(work, 2)} #{all()}")
+removeCard(work, selected(work))
+println("#{selected(work)} #{all()}")
+foreach(n in range(0, 30)) addCard(work, 1, "漢字とかなの長い題名 #{n} and more words for a second line")
+settle()
+select(work, 33)
+settle()
+setWindowSize(win, 200, 160)
+settle()
+
+println("-- what is wrong")
+tried("no columns", () => { board(win, []); () })
+tried("a column", () => { addCard(work, 3, "x"); () })
+tried("a color", () => { addCard(work, 0, "x", "", "loud"); () })
+tried("a removed card", () => println(cardTitle(work, 99)))
+tried("choosing it", () => select(work, 99))
+tried("moving it", () => moveCard(work, 1, -1))
+tried("not a board", () => println(cards(win, 0)))
+setTheme("dark")
+settle()
+remove(work)
+settle()
+close(win)
+println(openWindows())
