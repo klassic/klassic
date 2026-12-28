@@ -31,6 +31,7 @@ programs:
 | `gui_counter.kl` | the one above |
 | `gui_gallery.kl` | every kind of widget, in the theme and the color you choose |
 | `gui_expenses.kl` | an application: a table with search and sorting, a dialog that checks what is typed, a chart, files, unsaved changes |
+| `gui_budget.kl` | a year on one sheet: groups, totals, and names that stay in view while the months are scrolled |
 | `gui_files.kl` | a file browser: tiles, a tree with columns that is filled as it is opened |
 | `gui_notes.kl` | a list and an editor that saves by itself |
 | `gui_editor.kl` | a word processor: texts in tabs, colors and sizes, buttons that follow the cursor |
@@ -327,6 +328,9 @@ onActivate(people, (row) => println("open #{row}"))
   title. `setColumnOrder(table, [2, 0])` and `setColumnVisible(table, 1, false)` do
   so from the program; `columnOrder` and `columnVisible` tell how things are, to
   be kept for the next time. The numbers of the columns stay as they are.
+- `setFrozenColumns(table, 1)` keeps the first column in view while the user scrolls
+  the others to the side. It counts the columns that are shown, from the left. They
+  scroll along like the others while the table is too narrow for more than them.
 - `filterRows(table, words)` shows only the rows in which all of the words stand, in
   any column. Given what a `searchField` holds, that is a search:
   `searchField(win, "", (words) => filterRows(people, words))`.

@@ -300,6 +300,9 @@ private mutable guiMakesDocs = false
 private mutable guiMakesSifts = false
 private mutable guiMakesGroups = false
 private mutable guiMakesTotals = false
+private mutable guiMakesFrozen = false
+// The room that columns which stay at the left have to leave to the others
+private val guiLeastBeside = 80
 // How high the line with the totals of a table is
 private val guiSumsTall = 30
 // Lines with arrows are in tables of nodes and in those whose rows are in groups.

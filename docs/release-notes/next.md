@@ -3,9 +3,13 @@ More for `std.gui`:
 - Tables show only the rows with certain words (`filterRows`, `filterRowsBy`), put
   them in groups that open and close (`groupRows`), and have a line with totals
   below (`setTotals`). `shownRows` lists the rows that are shown.
+- `setFrozenColumns(table, 1)` keeps the first columns of a wide table in view while the
+  others are scrolled to the side; `examples/gui_budget.kl` shows it. On Windows the
+  wheel scrolls tables to the side with the Shift key.
 - Pictures can be part of the program: `embeddedPicture(FileInput#embedded("logo.png"))`
   goes wherever the path of a picture does. `setIcon(window, picture)` gives a window
   an icon.
+- On macOS the text of a chosen row is white in tables with groups or colored cells.
 
 Faster programs:
 

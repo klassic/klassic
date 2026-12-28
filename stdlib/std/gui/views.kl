@@ -485,15 +485,32 @@ private def guiDrawSums(id: Int): Unit = {
   if(width > 4) {
     fillRoundRect(strip, 0, 0, width, guiSumsTall, 6, "border")
     fillRoundRect(strip, 1, 1, width - 2, guiSumsTall - 2, 5, "card")
-    val texts = Array#fromList(guiSums[id])
+    val kept = if(guiMakesFrozen) guiFrozenIn(id) else Array#empty()
     foreach(column in guiSeenColumns(id)) {
-      if(column < texts.size() && texts[column] != "") {
-        val left = backendColumnLeft(id, column)
-        val wide = backendColumnWidth(id, column)
-        val words = guiCutWords(texts[column], size, true, wide - backendCellEdge(false) - backendCellEdge(true))
-        val from = if(guiEnds[id][column]) left + wide - backendCellEdge(true) - textWidth(words, size, true) else left + backendCellEdge(false)
-        drawText(strip, from, (guiSumsTall - size * 3 / 2) / 2 - 1, words, size, "text", true)
+      if(!guiContains(kept, column)) {
+        guiDrawSum(id, strip, column, size)
       }
     }
+    if(guiMakesFrozen && backendFrozenWide(id) > 0) {
+      val over = backendFrozenWide(id)
+      fillRoundRect(strip, 0, 0, over, guiSumsTall, 6, "border")
+      fillRoundRect(strip, 1, 1, over, guiSumsTall - 2, 5, "card")
+      fillRect(strip, over - 6, 1, 6, guiSumsTall - 2, "card")
+      fillRect(strip, over, 1, 1, guiSumsTall - 2, "border")
+    }
+    foreach(column in kept) {
+      guiDrawSum(id, strip, column, size)
+    }
+  }
+}
+
+private def guiDrawSum(id: Int, strip: Widget, column: Int, size: Int): Unit = {
+  val texts = Array#fromList(guiSums[id])
+  if(column < texts.size() && texts[column] != "") {
+    val left = backendColumnLeft(id, column)
+    val wide = backendColumnWidth(id, column)
+    val words = guiCutWords(texts[column], size, true, wide - backendCellEdge(false) - backendCellEdge(true))
+    val from = if(guiEnds[id][column]) left + wide - backendCellEdge(true) - textWidth(words, size, true) else left + backendCellEdge(false)
+    drawText(strip, from, (guiSumsTall - size * 3 / 2) / 2 - 1, words, size, "text", true)
   }
 }

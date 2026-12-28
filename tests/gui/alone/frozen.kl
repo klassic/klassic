@@ -1,0 +1,15 @@
+// Only a table whose first column stays when it is scrolled.
+import std.gui
+
+val win = window("Frozen", 400, 300)
+val list = table(win, ["What", "One", "Two", "Three"], (row) => println("chosen #{row}"))
+setRows(list, [["Pen", "1", "2", "3"], ["Tea", "4", "5", "6"]])
+setColumnWidths(list, [120, 200, 200, 200])
+setFrozenColumns(list, 1)
+show(win)
+step(false)
+choose(list, 1)
+step(false)
+pressKey(list, "Right")
+step(false)
+println("#{frozenColumns(list)} #{selected(list)} #{columnWidths(list)}")
