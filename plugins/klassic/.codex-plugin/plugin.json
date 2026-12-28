@@ -1,6 +1,6 @@
 {
   "name": "klassic",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Write, check, run and test Klassic programs with the compiler at hand",
   "author": {
     "name": "The Klassic contributors",
