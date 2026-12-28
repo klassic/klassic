@@ -18014,19 +18014,19 @@ fn builds_native_executable_for_assertion_runtime_errors() {
             "repeat(\"a\", -1)\n",
             1,
             1,
-            "repeat expects a non-negative integer index",
+            "repeat expects a non-negative count",
         ),
         (
             "sleep(-1)\n",
             1,
             1,
-            "sleep expects a non-negative integer index",
+            "sleep expects a non-negative number of milliseconds",
         ),
         (
             "mutable millis = -1\nsleep(millis)\n",
             2,
             1,
-            "sleep expects a non-negative integer index",
+            "sleep expects a non-negative number of milliseconds",
         ),
     ];
     for (index, (source, line, column, expected_message)) in cases.iter().enumerate() {
@@ -27734,8 +27734,7 @@ fn repeat_rejects_a_negative_run_time_count() {
         .expect("binary should run");
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("repeat expects a non-negative integer index")
+        String::from_utf8_lossy(&output.stderr).contains("repeat expects a non-negative count")
     );
 }
 
