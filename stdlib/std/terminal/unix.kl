@@ -27,7 +27,7 @@ private def terminalRead(memory: Long): Int = {
   if(count <= 0L) -1 else int(__peekWord(memory + 1024L) & 255L)
 }
 
-private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
+private def terminalSetMode(memory: Long, lines: Boolean, raw: Boolean = false): Array<Long> = {
   val before: Array<Long> = Array#empty()
   if(__net("control", 0L, terminalGet, memory) >= 0L) {
     mutable at = 0L
@@ -36,11 +36,15 @@ private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
       at += 8L
     }
     terminalSilence(memory, lines)
+    if(raw) terminalControlKeys(memory)
     if(!lines) terminalWaitFor(memory, 1, 0)
     __net("control", 0L, terminalSet, memory)
   }
   before
 }
+
+private def terminalRaw(memory: Long): Array<Long> = terminalSetMode(memory, false, true)
+private def terminalRestoreRaw(memory: Long, before: Array<Long>): Unit = terminalReset(memory, before)
 
 private def terminalReset(memory: Long, before: Array<Long>): Unit = {
   mutable at = 0L

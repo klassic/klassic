@@ -13,6 +13,20 @@ private def terminalModeOf(fd: Int): Long = {
 
 private def terminalIs(fd: Int): Boolean = terminalModeOf(fd) >= 0L
 
+private def terminalRaw(memory: Long): Array<Long> = {
+  val input = terminalModeOf(0)
+  val output = terminalModeOf(1)
+  // Clear processed, line and echo input. Ask for VT output even with NO_COLOR.
+  if(input >= 0L) { __net("SetConsoleMode", terminalHandle(0), input & -8L) }
+  if(output >= 0L) { __net("SetConsoleMode", terminalHandle(1), output | 5L) }
+  Array#fromList([input, output])
+}
+
+private def terminalRestoreRaw(memory: Long, before: Array<Long>): Unit = {
+  if(before[1] >= 0L) { __net("SetConsoleMode", terminalHandle(1), before[1]) }
+  if(before[0] >= 0L) { __net("SetConsoleMode", terminalHandle(0), before[0]) }
+}
+
 // ENABLE_VIRTUAL_TERMINAL_PROCESSING, which Windows has since version 10 and wants to be
 // asked for.
 private def terminalUnderstandsColors(): Boolean = {

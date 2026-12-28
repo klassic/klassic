@@ -362,6 +362,18 @@ def confirm(question: String, default: Boolean = false): Boolean = {
   false
 }
 
+// Give a full-screen application control of Ctrl-C, Ctrl-S, Ctrl-Q, Ctrl-V
+// and the other editing keys. Keep output processing (in particular newlines).
+// Use readKey or eachKey inside the block as usual.
+def withRawTerminal(run: () => Unit): Unit = {
+  if(!isInputTerminal()) return run()
+  val memory = terminalMemory()
+  {
+    val before = terminalRaw(memory)
+    run() cleanup terminalRestoreRaw(memory, before)
+  } cleanup terminalRelease(memory)
+}
+
 // The next key that somebody presses, without waiting for Enter: the character it
 // types, or one of "enter", "tab", "backspace", "escape", "up", "down", "left", "right",
 // "home", "end", "page up", "page down", "insert", "delete", "f1" to "f12", and
@@ -444,7 +456,28 @@ private def terminalSpecialKey(memory: Long): String = {
       c = terminalRead(memory)
     }
   }
-  if(c == 126) terminalNumbered.getOrElse(number, "escape")
+  if(c == 126 && number == 200) terminalPaste(memory)
+  else if(c == 126) terminalNumbered.getOrElse(number, "escape")
   else if(c < 0) "escape"
   else terminalLettered.getOrElse(fromCodePoint(c), "escape")
+}
+
+// A bracketed paste is one event, even when its text includes control keys.
+// Return to blocking reads after the short wait for the escape sequence.
+private def terminalPaste(memory: Long): String = {
+  terminalAwaitKey(memory)
+  val end = terminalEscape + "[201~"
+  val bytes: Array<Byte> = Array#empty()
+  mutable matched = 0
+  while(matched < 6) {
+    val c = terminalRead(memory)
+    if(c < 0) return "escape"
+    bytes.push(uint8(c))
+    matched = if(c == String#byteAt(end, matched)) matched + 1 else if(c == 27) 1 else 0
+  }
+  while(matched > 0) {
+    bytes.pop()
+    matched -= 1
+  }
+  "paste:" + textOf(bytes)
 }
