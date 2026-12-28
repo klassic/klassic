@@ -1,0 +1,45 @@
+// Whatever is done with the nodes of a tree is done with those of a table of nodes:
+// both have to show, open and choose the same ones. SEED tries other steps.
+import std.gui
+import std.result.{attempt}
+
+mutable state = if(hasEnv("SEED")) String#parseLong(getEnv("SEED")) * 7919L + 1L else 1L
+def any(n: Int): Int = { state = (state * 1103515245L + 12345L) % 2147483648L; int(state / 65536L % long(n)) }
+val names = ["ada", "kyoto", "ada kyoto", "letters", "trip", "osaka", "a"]
+val win = window("Alike", 420, 420)
+val plain = tree(win).grow()
+val table = treeTable(win, ["Name"]).grow()
+show(win)
+def look(it: Widget): String = {
+  mutable all = ""
+  foreach(n in range(0, 60)) all += attempt(() => if(isExpanded(it, n)) "+" else "-") match { case Ok(t) => t; case Err(m) => "." }
+  "#{shownRows(it)} #{selected(it)} #{all}"
+}
+mutable round = 0
+mutable bad = 0
+while(round < 300 && bad < 3) {
+  val what = any(12)
+  val (a, b, w) = (any(20), any(20) - 1, names[any(size(names))])
+  val open = any(2) == 0
+  val answers = [plain, table].map((it) => attempt(() => what match {
+    case 0 | 1 | 2 => { addNode(it, b, w); () }
+    case 3 => removeNode(it, a)
+    case 4 => moveNode(it, a, b)
+    case 5 => setNodeText(it, a, w)
+    case 6 => setExpanded(it, a, open)
+    case 7 | 8 => filterRows(it, if(open) w else "")
+    case 9 => filterRowsBy(it, (n) => a > 14 || n % 3 != b % 3)
+    case 10 => select(it, b)
+    case _ => if(a == 0) clearNodes(it) else step(false)
+  }) match { case Ok(x) => "ok"; case Err(m) => m })
+  if(any(3) == 0) step(false)
+  val (p, t) = (look(plain), look(table))
+  if(p != t || answers[0] != answers[1]) {
+    bad += 1
+    println("#{round}: #{what} #{a} #{b} #{w} #{open} #{answers}\n  #{p}\n  #{t}")
+  }
+  round += 1
+}
+println("done #{bad}")
+close(win)
+run()

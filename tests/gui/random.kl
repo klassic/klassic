@@ -98,6 +98,8 @@ val changes: List<(Widget) => Unit> = [
   (w) => sortRows(w, any(3), coin())
   (w) => filterRows(w, ["", "a", "e l", "zz"][any(4)])
   (w) => { val left = any(3); filterRowsBy(w, (row) => row % 3 != left) }
+  (w) => { shownRows(w); () }
+  (w) => setPlaceholder(w, word())
   (w) => groupRows(w, any(4) - 1)
   (w) => { val all = rowGroups(w); if(size(all) > 0) setGroupOpen(w, all[any(size(all))], coin()) }
   (w) => setTotals(w, (rows) => ["#{size(rows)}", word()])

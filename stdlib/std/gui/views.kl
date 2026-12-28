@@ -1,5 +1,5 @@
-// ---- which rows of a list box or a table are shown: those with certain words,
-// in groups, and with totals below. The numbers of the rows stay those of the
+// ---- which rows of a list box, a table or a tree are shown: those with certain
+// words, in groups, and with totals below. The numbers of the rows stay those of the
 // program. A group is a line of its own, which `guiOrder` has as -1 for the first
 // one, -2 for the next and so on.
 
@@ -18,14 +18,20 @@ private val guiSummers: Array<Array<(List<Int>) => List<String>>> = Array#empty(
 private val guiSums: Array<List<String>> = Array#empty()
 private val guiSumPlaces: Array<List<Int>> = Array#empty()
 private val guiSiftInts: Array<Array<Int>> = Array#empty()
+// For a tree while only some of its nodes are shown: those under each node, as in
+// `guiBranches`, and which nodes were open before.
+private val guiLeftBranches: Array<Array<Array<Int>>> = Array#empty()
+private val guiWereOpen: Array<Array<Int>> = Array#empty()
 // Whether any of this is so for a widget, the column it is grouped by or -1, the
-// group whose line is chosen or -1, the canvas with the totals or -1, and whether
-// they have to be written again.
+// group whose line is chosen or -1, the canvas with the totals or -1, whether they
+// have to be written again, and whether the nodes above what is found have to be
+// opened.
 private val fSifted = 0
 private val fColumn = 1
 private val fHead = 2
 private val fStrip = 3
 private val fStale = 4
+private val fSought = 5
 
 private val guiSummed: Array<Int> = Array#empty()
 
@@ -42,7 +48,9 @@ private def guiSift(id: Int): Unit = {
     guiSummers.push(Array#empty())
     guiSums.push([])
     guiSumPlaces.push([])
-    guiSiftInts.push(Array#fromList([0, -1, -1, -1, 0]))
+    guiSiftInts.push(Array#fromList([0, -1, -1, -1, 0, 0]))
+    guiLeftBranches.push(Array#empty())
+    guiWereOpen.push(Array#empty())
   }
   guiSiftInts[id][fSifted] = 1
 }
@@ -57,8 +65,11 @@ private def guiFolds(id: Int): Boolean = guiIsOutline(id) || guiIsGrouped(id)
 private def guiIsHead(id: Int, line: Int): Boolean = guiMakesGroups && line >= 0 && line < guiOrder[id].size() && guiOrder[id][line] < 0
 
 private def guiForgetSift(id: Int): Unit = if(guiIsSifted(id)) {
-  guiSiftInts[id] = Array#fromList([0, -1, -1, -1, 0])
+  guiSiftInts[id] = Array#fromList([0, -1, -1, -1, 0, 0])
+  guiWanted[id] = Array#empty()
   guiKeeps[id] = Array#empty()
+  guiLeftBranches[id] = Array#empty()
+  guiWereOpen[id] = Array#empty()
   guiPassed[id] = Array#empty()
   guiGroupOf[id] = Array#empty()
   guiSummers[id] = Array#empty()
@@ -78,9 +89,14 @@ private def guiSiftAgain(id: Int): Unit = {
 // columns and in small or capital letters: what the user writes into a
 // `searchField` can be given as it is. "" shows all rows again. A chosen row that
 // is not shown any more is not chosen either; the handler does not run.
+//
+// The rows of a tree are its nodes. A word may also stand in a node above, so that
+// "letters ada" finds "ada.txt" in "Letters", and a folder that is found keeps
+// what is in it. The nodes above what is found are shown too, and open until all
+// nodes are shown again.
 def filterRows(list: Widget, words: String): Unit = {
-  val id = guiPlainOf(list)
-  guiSift(id)
+  val id = guiLinedOf(list)
+  guiSeekNodes(id)
   guiWanted[id] = Array#empty()
   foreach(word in split(replaceAll(toLowerCase(words), "　", " "), " ")) {
     if(word != "") {
@@ -90,26 +106,36 @@ def filterRows(list: Widget, words: String): Unit = {
   guiSiftAgain(id)
 }
 
-// Show only the rows for which `keep` answers true, given their numbers. This and
-// `filterRows` work together. It is asked again whenever the rows change, and with
-// `refreshRows`.
+// Show only the rows for which `keep` answers true, given their numbers, and in a
+// tree the nodes above them. This and `filterRows` work together. It is asked again
+// whenever the rows change, and with `refreshRows`.
 def filterRowsBy(list: Widget, keep: (Int) => Boolean): Unit = {
-  val id = guiPlainOf(list)
-  guiSift(id)
+  val id = guiLinedOf(list)
+  guiSeekNodes(id)
   guiKeeps[id] = Array#fromList([keep])
   guiSiftAgain(id)
 }
 
 // Look again at which rows are shown, and write the totals again, after a change
 // that the table does not know of.
-def refreshRows(list: Widget): Unit = guiSiftAgain(guiPlainOf(list))
+def refreshRows(list: Widget): Unit = {
+  val id = guiLinedOf(list)
+  if(guiNarrows(id)) {
+    guiSeekNodes(id)
+  }
+  guiSiftAgain(id)
+}
 
 // The numbers of the rows that `filterRows` and `filterRowsBy` leave, from the top
-// to the bottom. Those in closed groups are among them.
+// to the bottom. Those in closed groups and under closed nodes are among them.
 def shownRows(list: Widget): List<Int> = {
-  val id = guiRowsOf(list)
+  val id = guiLinedOf(list)
   guiTidy()
-  Array#toList(if(guiIsSifted(id)) guiPassed[id] else guiOrder[id])
+  if(guiHasNodes(id) && !guiNarrows(id)) {
+    val all: Array<Int> = Array#empty()
+    guiListNodes(all, guiSortedBranches(id), -1)
+    Array#toList(all)
+  } else Array#toList(if(guiIsSifted(id)) guiPassed[id] else guiOrder[id])
 }
 
 // The rows of `sorted` that are left.
@@ -118,23 +144,11 @@ private def guiPassing(id: Int, sorted: Array<Int>): Array<Int> = {
   val keeps = guiKeeps[id]
   if(wanted.size() == 0 && keeps.size() == 0) sorted else {
     val passed: Array<Int> = Array#empty()
-    val columns: Array<Int> = Array#empty()
-    foreach(column in guiSeenColumns(id)) {
-      if(guiCellKind(id, column) != guiTickCells) {
-        columns.push(column)
-      }
-    }
+    val columns = guiReadColumns(id)
     foreach(row in sorted) {
       mutable good = keeps.size() == 0 || keeps[0](row)
       if(good && wanted.size() > 0) {
-        val cells = guiRows[id][row]
-        mutable all = ""
-        foreach(column in columns) {
-          if(column < cells.size()) {
-            all = all + cells[column] + "\n"
-          }
-        }
-        all = toLowerCase(all)
+        val all = guiWordsOf(id, row, columns)
         foreach(word in wanted) {
           good = good && contains(all, word)
         }
@@ -145,6 +159,189 @@ private def guiPassing(id: Int, sorted: Array<Int>): Array<Int> = {
     }
     passed
   }
+}
+
+// The columns with texts that the user sees.
+private def guiReadColumns(id: Int): Array<Int> = {
+  val columns: Array<Int> = Array#empty()
+  foreach(column in guiSeenColumns(id)) {
+    if(guiCellKind(id, column) != guiTickCells) {
+      columns.push(column)
+    }
+  }
+  columns
+}
+
+// What stands in these columns of a row, in small letters.
+private def guiWordsOf(id: Int, row: Int, columns: Array<Int>): String = {
+  val cells = guiRows[id][row]
+  mutable all = ""
+  foreach(column in columns) {
+    if(column < cells.size()) {
+      all = all + cells[column] + "\n"
+    }
+  }
+  toLowerCase(all)
+}
+
+// ---- nodes with certain words
+
+// Whether something is said about which rows are shown.
+private def guiNarrows(id: Int): Boolean = guiIsSifted(id) && (guiWanted[id].size() > 0 || guiKeeps[id].size() > 0)
+
+// Whether a tree shows only some of its nodes.
+private def guiNarrowsNodes(id: Int): Boolean = guiMakesNodeSifts && guiHasNodes(id) && guiNarrows(id)
+
+// What is said about it is about to change. What the user opens from now on is
+// only open until all nodes are shown again.
+private def guiSeekNodes(id: Int): Unit = {
+  guiSift(id)
+  if(guiHasNodes(id)) {
+    guiMakesNodeSifts = true
+    guiSiftInts[id][fSought] = 1
+    if(!guiNarrows(id)) {
+      guiWereOpen[id] = Array#empty()
+      foreach(open in guiOpened[id]) {
+        guiWereOpen[id].push(open)
+      }
+    }
+  }
+}
+
+// The program has added a node to a tree that shows only some, or says whether it
+// is open, which then holds when all are shown again.
+private def guiNoteOpen(id: Int, node: Int, open: Boolean): Unit = if(guiNarrowsNodes(id)) {
+  if(node < guiWereOpen[id].size()) {
+    guiWereOpen[id][node] = guiOne(open)
+  } else {
+    guiWereOpen[id].push(guiOne(open))
+  }
+}
+
+// All nodes have gone; those that come are looked through anew.
+private def guiForgetNodes(id: Int): Unit = {
+  guiWereOpen[id] = Array#empty()
+  guiLeftBranches[id] = Array#empty()
+  guiSiftInts[id][fSought] = 1
+}
+
+// The nodes under `node`, or with -1 at the top, that are shown when it is open.
+private def guiNodesUnder(id: Int, node: Int): Array<Int> = if(!guiNarrowsNodes(id)) guiBranches[id][node + 1]
+  else if(node + 1 < guiLeftBranches[id].size()) guiLeftBranches[id][node + 1] else Array#empty()
+
+// Whether a node is shown when all above it are open.
+private def guiKeepsNode(id: Int, node: Int): Boolean = !guiNarrowsNodes(id) || guiContains(guiNodesUnder(id, guiUnder[id][node]), node)
+
+// The nodes of `under` from the top to the bottom
+private def guiListNodes(all: Array<Int>, under: Array<Array<Int>>, above: Int): Unit = foreach(node in under[above + 1]) {
+  all.push(node)
+  guiListNodes(all, under, node)
+}
+
+// The nodes of a tree that are shown, out of those that `under` has under each.
+private def guiSiftNodes(id: Int, under: Array<Array<Int>>): Array<Array<Int>> = {
+  val sought = guiSiftInts[id][fSought] == 1
+  if(guiUnder[id].size() > 0) {
+    guiSiftInts[id][fSought] = 0
+  }
+  guiSiftInts[id][fStale] = 1
+  guiPassed[id] = Array#empty()
+  guiMarkOne(id)
+  if(sought) {
+    mutable node = 0
+    while(node < guiWereOpen[id].size()) {
+      if(guiOpened[id][node] >= 0) {
+        guiOpened[id][node] = guiWereOpen[id][node]
+      }
+      node += 1
+    }
+  }
+  val left: Array<Array<Int>> = Array#empty()
+  if(guiNarrows(id)) {
+    while(left.size() < under.size()) {
+      left.push(Array#empty())
+    }
+    guiLeftBranches[id] = left
+    guiSiftUnder(id, under, -1, guiWanted[id], false, sought, if(guiIsOutline(id)) guiReadColumns(id) else Array#empty())
+    // What is not shown is not chosen.
+    val marks: Array<Int> = Array#empty()
+    foreach(mark in guiMarks[id]) {
+      if(guiKeepsNode(id, mark)) {
+        marks.push(mark)
+      }
+    }
+    guiMarks[id] = marks
+    if(guiInts[id][pValue] >= 0 && !guiKeepsNode(id, guiInts[id][pValue])) {
+      guiInts[id][pValue] = if(marks.size() > 0) marks[0] else -1
+    }
+  } else {
+    guiLeftBranches[id] = Array#empty()
+    guiWereOpen[id] = Array#empty()
+    guiListNodes(guiPassed[id], under, -1)
+  }
+  if(sought) {
+    // What is chosen stays in view.
+    foreach(mark in guiMarks[id]) {
+      guiOpenAbove(id, mark)
+    }
+  }
+  if(guiNarrows(id)) left else under
+}
+
+private def guiOpenAbove(id: Int, node: Int): Unit = if(node >= 0) {
+  mutable above = guiUnder[id][node]
+  while(above >= 0) {
+    guiOpened[id][above] = 1
+    above = guiUnder[id][above]
+  }
+}
+
+// Find what is shown under node `above`. `missing` are the words that do not stand
+// in it or above it, and `good` says whether it is one of those looked for. Answers 0
+// if nothing is shown, 2 if there is something to open it for, and 1 otherwise.
+private def guiSiftUnder(id: Int, under: Array<Array<Int>>, above: Int, missing: Array<String>, good: Boolean, open: Boolean, columns: Array<Int>): Int = {
+  val wanted = guiWanted[id]
+  val keeps = guiKeeps[id]
+  val shown = guiLeftBranches[id][above + 1]
+  mutable all = 0
+  foreach(node in under[above + 1]) {
+    val left: Array<String> = Array#empty()
+    mutable own = false
+    if(wanted.size() > 0) {
+      val words = if(guiIsOutline(id)) guiWordsOf(id, node, columns) else toLowerCase(guiTitles[id][node])
+      foreach(word in wanted) {
+        if(contains(words, word)) {
+          own = true
+        } else if(guiHasText(missing, word)) {
+          left.push(word)
+        }
+      }
+    }
+    val passes = left.size() == 0 && (keeps.size() == 0 || keeps[0](node))
+    guiPassed[id].push(node)
+    val inside = guiSiftUnder(id, under, node, left, passes, open, columns)
+    if(passes || inside > 0) {
+      shown.push(node)
+      val found = passes && (if(wanted.size() > 0) own else !good)
+      all = guiMost(all, if(found) 2 else guiMost(inside, 1))
+      if(open && inside == 2) {
+        guiOpened[id][node] = 1
+      }
+    } else {
+      guiPassed[id].pop()
+      ()
+    }
+  }
+  all
+}
+
+// Show the nodes of a tree, some of which have come or gone.
+private def guiShowNodes(id: Int): Unit = {
+  guiSiftNodes(id, guiBranches[id])
+  guiMuted += 1
+  backendShowNodes(id)
+  backendChoose(id)
+  guiMuted -= 1
 }
 
 // The lines of a widget with any of this, from its rows in order.
@@ -177,7 +374,7 @@ private def guiSifted(id: Int, sorted: Array<Int>): Array<Int> = {
 
 // The row that can be chosen when the program chooses `row`: itself, after its
 // group is opened, or -1 if it is not shown.
-private def guiToShown(id: Int, row: Int): Int = if(!guiIsSifted(id)) row else {
+private def guiToShown(id: Int, row: Int): Int = if(guiHasNodes(id)) (if(row >= 0 && !guiKeepsNode(id, row)) -1 else row) else if(!guiIsSifted(id)) row else {
   guiSiftInts[id][fHead] = -1
   if(row < 0) -1 else {
     guiTidy()
@@ -421,8 +618,7 @@ private def guiRowFrom(id: Int, line: Int): Int = {
 //
 // It is called again whenever the cells or the rows that are shown change.
 def setTotals(table: Widget, texts: (List<Int>) => List<String>): Unit = {
-  val id = guiPlainOf(table)
-  guiTableOf(table)
+  val id = guiTableOf(table)
   guiMakesTotals = true
   guiSift(id)
   guiSummers[id] = Array#fromList([texts])

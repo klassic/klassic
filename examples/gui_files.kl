@@ -1,5 +1,5 @@
 // Looks through the files of the computer, as tiles with icons or as a tree with
-// columns. A double click opens a folder, or a file in its own program.
+// columns, and searches them. A double click opens a folder, or a file in its own program.
 // `klassic gui_files.kl FOLDER` begins in a folder.
 import std.dir.{home, isDirectory, listFull}
 import std.file.{fileInfo}
@@ -70,29 +70,35 @@ button(bar, "", () => go(home())).icon("home").tooltip("Your own folder")
 val place = textField(bar, folder).grow()
 onEnter(place, () => go(place.text()))
 button(bar, "", () => read()).icon("refresh").tooltip("Read it again (F5)")
+val search = searchField(bar, "", (words) => seek(words)).placeholder("Search")
 segments(bar, ["Icons", "Details"], 0, (which) => view(which))
 
 val icons = tiles(win, [], (at) => tell(entries[at])).grow()
 onActivate(icons, (at) => enter(entries[at]))
-icons.placeholder("This folder is empty")
 val details = treeTable(win, ["Name", "Size", "Kind", "Changed"], (node) => tell(nodes[node])).grow()
 alignRight(details, 1)
 setColumnWidths(details, [0, 80, 80, 150])
 setCustomizable(details)
 onExpand(details, (node) => fill(node))
 onActivate(details, (node) => enter(nodes[node]))
-details.placeholder("This folder is empty")
 setVisible(details, false)
 val state = statusBar(win)
 
 shortcut(win, "Alt+Left", () => goBack())
 shortcut(win, "Alt+Up", () => go(dirname(folder)))
 shortcut(win, "F5", () => read())
+shortcut(win, "Ctrl+F", () => focus(search))
 
 def view(which: Int): Unit = {
   setVisible(icons, which == 0)
   setVisible(details, which == 1)
   focus(if(which == 0) icons else details)
+}
+
+// Show what has these words in its name; in the tree in what was opened too.
+def seek(words: String): Unit = foreach(all in [icons, details]) {
+  filterRows(all, words)
+  setPlaceholder(all, if(words == "") "This folder is empty" else "Nothing is found")
 }
 
 def tell(entry: Entry): Unit = state.setText(basename(entry.path) + (if(entry.folder) "" else ", " + sizeOf(entry)))
@@ -138,6 +144,8 @@ def fill(node: Int): Unit = if(!filled[node]) {
 
 def read(): Unit = {
   entries = entriesOf(folder)
+  setText(search, "")
+  seek("")
   setText(place, folder)
   setError(place, "")
   setItems(icons, entries.map((entry) => basename(entry.path)))

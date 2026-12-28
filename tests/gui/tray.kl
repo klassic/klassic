@@ -44,7 +44,7 @@ println(attempt(() => setIcon(tray, "no such")))
 println(attempt(() => trayIcon(win, "missing.png")))
 println(attempt(() => hide(tray)))
 println(attempt(() => hide(dialog(win, "Asks"))))
-println(attempt(() => trayShown(win)))
+println(attempt(() => isTrayVisible(win)))
 
 // One of its own that has only a name, and one that begins hidden.
 val other = window("Other", 200, 100)

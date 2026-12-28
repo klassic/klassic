@@ -44,6 +44,6 @@ New York	200
 Newton	3
 Tab bed	4 5
 2
-Err(gui: this widget is not a text field, a list box or a table)
+Err(gui: this widget is not a text field, a list box, a table or a tree)
 Top
 done

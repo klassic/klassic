@@ -410,11 +410,12 @@ def setAccessibleName(widget: Widget, name: String): Unit = {
   guiSpeak(id)
 }
 
-// What an empty text field says about itself, or a table or a list without rows.
+// What an empty text field says about itself, or a list, a table or a tree in which
+// nothing is shown.
 def setPlaceholder(field: Widget, text: String): Unit = {
   val id = guiCheck(field)
-  if(guiKind(id) != guiTextFieldKind && !guiIsTable(guiKind(id)) && !guiIsList(guiKind(id))) {
-    __fail("gui: this widget is not a text field, a list box or a table")
+  if(guiKind(id) != guiTextFieldKind && !guiHasLines(id)) {
+    __fail("gui: this widget is not a text field, a list box, a table or a tree")
   }
   guiTexts[id][tHint] = text
   backendHint(id)
@@ -550,7 +551,7 @@ private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
   backendSetValue(id)
 }
 
-def setEnabled(widget: Widget, enabled: Boolean): Unit = {
+def setEnabled(widget: Widget, enabled: Boolean = true): Unit = {
   val id = guiCheck(widget)
   if(guiKind(id) < guiLabelKind) {
     // What holds widgets hands it on.
@@ -572,7 +573,7 @@ def setEnabled(widget: Widget, enabled: Boolean): Unit = {
 def isEnabled(widget: Widget): Boolean = guiInts[guiCheck(widget)][pEnabled] == 1
 
 // Hide a widget, which then takes no room, or show it again.
-def setVisible(widget: Widget, visible: Boolean): Unit = {
+def setVisible(widget: Widget, visible: Boolean = true): Unit = {
   val id = guiCheck(widget)
   if(guiInts[id][pParent] < 0) {
     __fail("gui: a window is shown with `show` and closed with `close`")
@@ -580,6 +581,16 @@ def setVisible(widget: Widget, visible: Boolean): Unit = {
   guiInts[id][pShown] = guiOne(visible)
   guiRefresh(id)
   guiStain(id)
+}
+
+// What `setVisible` said last. The user only sees a widget if what it is in is
+// visible too.
+def isVisible(widget: Widget): Boolean = {
+  val id = guiCheck(widget)
+  if(guiInts[id][pParent] < 0) {
+    __fail("gui: a window is shown with `show` and closed with `close`")
+  }
+  guiInts[id][pShown] == 1
 }
 
 // Give a widget the keyboard.

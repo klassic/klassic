@@ -21,7 +21,9 @@ private def guiCheckRow(id: Int, row: Int): Unit = {
 
 // Show a row again that looks different now.
 private def guiShowRow(id: Int, row: Int): Unit = if(guiIsTree(guiKind(id))) {
-  backendNodeText(id, row)
+  if(guiKeepsNode(id, row)) {
+    backendNodeText(id, row)
+  }
 } else if(!guiContains(guiUntidy, id)) {
   val line = guiLineOf(id, row)
   if(line >= 0) {

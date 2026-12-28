@@ -1380,12 +1380,12 @@ private def backendHint(id: Int): Unit = {
   poolPop(pool)
 }
 
-// The label in a table or a list without rows
+// The label in a table, a list or a tree without rows
 private def guiPlaceNothing(id: Int): Unit = if(guiLongs[id][hNothing] != 0L) {
   val label = guiLongs[id][hNothing]
   val inner = sendForFrame(guiHandle(id), selector("bounds"))
   val high = sendForExtent(label, selector("intrinsicContentSize")).height
-  guiSet(label, "setHidden:", guiOneLong(guiShownRows(id) > 0))
+  guiSet(label, "setHidden:", guiOneLong(!guiIsBare(id)))
   sendR(label, selector("setFrame:"), GuiFrame { x = 16.0; y = (inner.height - high) / 2.0; width = inner.width - 32.0; height = high })
 }
 
@@ -3124,7 +3124,7 @@ private def guiNodeOf(item: Long): Int = if(item == 0L) -1 else guiSigned(guiGet
 // Which node is at `place` under `node`, or how many there are for -1; -1 for
 // a place without one.
 private def guiUnderNode(id: Int, node: Int, place: Int): Int = {
-  val branch = guiBranches[id][node + 1]
+  val branch = guiNodesUnder(id, node)
   if(place < 0) branch.size() else if(place < branch.size()) branch[place] else -1
 }
 
@@ -3139,6 +3139,7 @@ private def backendAddNode(id: Int, node: Int): Unit = {
   guiLateTree(id)
 }
 
+private def backendShowNodes(id: Int): Unit = guiLateTree(id)
 private def backendRemoveNode(id: Int, node: Int): Unit = guiLateTree(id)
 private def backendMoveNode(id: Int, node: Int): Unit = guiLateTree(id)
 
@@ -3153,7 +3154,10 @@ private def backendClearNodes(id: Int): Unit = {
   guiTakeOut(guiLateTrees, id)
 }
 
-private def backendNodeText(id: Int, node: Int): Unit = guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
+// A tree that is late gets all its titles again.
+private def backendNodeText(id: Int, node: Int): Unit = if(!guiContains(guiLateTrees, id)) {
+  guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
+}
 
 // Its first icon moves the titles of all nodes.
 private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!first) backendNodeText(id, node) else if(!guiContains(guiLateTrees, id)) {
@@ -3175,11 +3179,17 @@ private def guiFreshTree(id: Int): Unit = if(guiContains(guiLateTrees, id)) {
   val pool = poolPush()
   val view = guiHandle(id)
   guiMuted += 1
+  // First of all, since the view asks for nodes it knew of whatever else it is told.
   guiSay0(view, "reloadData")
-  foreach(node in guiBranches[id][0]) { guiOpenAgain(id, node) }
+  if(guiMakesNodeSifts) {
+    // It keeps open what was open.
+    sendAA(view, selector("collapseItem:collapseChildren:"), 0L, 1L)
+  }
+  foreach(node in guiNodesUnder(id, -1)) { guiOpenAgain(id, node) }
   if(guiInts[id][pValue] >= 0) {
     backendChoose(id)
   }
+  guiPlaceNothing(id)
   guiMuted -= 1
   poolPop(pool)
 }
@@ -4147,6 +4157,7 @@ private def backendPrintBegin(owner: Int, title: String, file: String): (Int, In
     val panel = guiGet(objcClass("NSPrintPanel"), "printPanel")
     // Copies, the range of pages, the size of the paper and how it lies
     guiSet(panel, "setOptions:", 15L)
+    guiFreshTrees()
     val good = sendA(panel, selector("runModalWithPrintInfo:"), guiPrintInfo) == 1L
     guiSet(guiHandle(owner), "makeKeyAndOrderFront:", 0L)
     good
@@ -4245,6 +4256,7 @@ private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array
     guiSet(panel, "setAllowsMultipleSelection:", guiOneLong(what == guiOpenFiles))
   }
   // NSModalResponseOK
+  guiFreshTrees()
   val good = guiGet(panel, "runModal") == 1L
   val found: Array<String> = Array#empty()
   if(good) {

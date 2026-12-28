@@ -24,7 +24,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::generator_closures::ClosureSet;
-use super::{Emitter, FunctionInfo, ListElem, ValueType, unsupported};
+use super::{Emitter, ErrorSite, FunctionInfo, ListElem, ValueType, unsupported};
 use crate::foreign_abi::{CStruct, CType, Convention, ForeignArg, Signature, StructResult};
 use crate::machine::{
     Address, BranchKind, Cond, ForeignFunction, Label, Machine, Reg, THREAD_REGISTER_CELLS,
@@ -66,6 +66,8 @@ struct PassedFunction<M: Machine> {
     current: Address<M>,
     /// Whether `__lasting` made it, for one function only.
     lasting: bool,
+    /// Where the program gives it away.
+    span: Span,
 }
 
 impl<M: Machine> Default for ForeignState<M> {
@@ -803,6 +805,7 @@ impl<M: Machine> Emitter<M> {
             body: label,
             current: self.asm.reserve_cells(1),
             lasting,
+            span,
         };
         self.foreign.functions.push(passed);
         Ok(number)
@@ -835,6 +838,7 @@ impl<M: Machine> Emitter<M> {
         }
         self.asm.push(Reg::X0);
         self.emit_reset_recovery();
+        self.error_site = ErrorSite::at(function.span);
 
         let given = self.asm.new_label();
         self.load_cell_address(Reg::X1, function.current);
@@ -862,6 +866,8 @@ impl<M: Machine> Emitter<M> {
             }
             self.push_argument(*ty == CType::Text, &mut rooted);
         }
+        // The library calls it, which has no place in the program.
+        self.error_site = ErrorSite::at(Span::new(0, 0));
         self.emit_call_with_pushed(function.body, &rooted);
         if function.result == CType::Single {
             self.emit_single_bits();
