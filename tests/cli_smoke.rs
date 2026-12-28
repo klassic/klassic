@@ -5323,7 +5323,7 @@ fn executables_name_their_functions_and_lines() {
     let library = "extern \"libc.so.6\" def getpid(): Int = \"getpid\"\nprintln(getpid() > 0)\n";
     for (extra, expected) in [("", "6\n"), (library, "6\ntrue\n")] {
         let source = format!(
-            "def area(w: Int, h: Int): Int = {{\n  val a = w * h\n  a / (w - 1)\n}}\n\nprintln(area(2, 3))\n{extra}"
+            "def area(w: Int, h: Int): Int = {{\n  val a = if(h > 1) area(w, h - 1) + w else w\n  a / (w - 1)\n}}\n\nprintln(area(2, 3))\n{extra}"
         );
         let (path, program, stripped) = (file("area.kl"), file("area"), file("stripped"));
         fs::write(&path, source).expect("source should write");
@@ -5383,7 +5383,7 @@ fn windows_executables_name_their_functions_and_lines() {
         assert!(run.stderr.is_empty(), "{name}: {run:?}");
         String::from_utf8(run.stdout).expect("the output is text")
     };
-    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  w * h\n";
+    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  if(h == 0) 0 else w + area(w, h - 1)\n";
     fs::write(&path, source).expect("source should write");
     let target = "x86_64-pc-windows-msvc";
     let klassic = env!("CARGO_BIN_EXE_klassic");
@@ -5419,7 +5419,7 @@ fn macos_executables_name_their_functions_and_lines() {
         assert!(run.status.success(), "{name}: {run:?}");
         String::from_utf8(run.stdout).expect("the output is text")
     };
-    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  w * h\n";
+    let source = "println(area(2, 3))\n\ndef area(w: Int, h: Int): Int =\n  if(h == 0) 0 else w + area(w, h - 1)\n";
     fs::write(&path, source).expect("source should write");
     let klassic = env!("CARGO_BIN_EXE_klassic");
     tool(klassic, &["build", &path, "-o", &program]);
@@ -30728,8 +30728,9 @@ fn native_enum_collection_element_survives_evacuation() {
     let program = "enum Opt { case Sm(v: Int); case Nn }\n\
          def churn(n: Int): Int = {\n\
            mutable i = 0\n\
+           mutable garbage = Nn\n\
            while (i < n) {\n\
-             val garbage = Sm(i)\n\
+             garbage = Sm(i)\n\
              i = i + 1\n\
            }\n\
            n\n\

@@ -13,15 +13,25 @@
 //! its parameters and its result, and a run-time error in there which call it
 //! belongs to, as if there were a frame.
 
+use std::rc::Rc;
+
 use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::generator_calls::global_key;
+use super::generator_closures::is_dispatcher;
+use super::generator_escape::ValueInParts;
 use super::generator_fusion::{applied, apply_lambdas};
-use super::{Emitter, ValueType, is_closure_function};
+use super::{Emitter, ValueType, is_closure_function, unsupported};
 use crate::expr_walk::{children, free_names, make_names_unique};
 use crate::machine::Machine;
+
+/// Expressions a function may consist of that is written out where it runs
+/// often, or anywhere else, and those written out in one function.
+const SMALL: usize = 40;
+const TINY: usize = 6;
+pub(super) const IN_FUNCTION: usize = 200;
 
 /// Begins the name of the call around a body.
 const INLINED: &str = "__inlined ";
@@ -100,7 +110,172 @@ pub(super) fn inlined_call(expr: &Expr) -> Option<(usize, &Expr, &[Expr])> {
     Some((number, body, arguments))
 }
 
+/// Whether `expr` can stand in another function as it is: no loop, nothing it
+/// assigns, no function of its own and no way out of the middle.
+pub(super) fn is_plain(expr: &Expr) -> bool {
+    !matches!(
+        expr,
+        Expr::While { .. }
+            | Expr::Foreach { .. }
+            | Expr::Assign { .. }
+            | Expr::VarDecl { mutable: true, .. }
+            | Expr::DefDecl { .. }
+            | Expr::Lambda { .. }
+            | Expr::Exit { .. }
+            | Expr::ExitTarget { .. }
+            | Expr::Cleanup { .. }
+    ) && children(expr).into_iter().all(is_plain)
+}
+
 impl<M: Machine> Emitter<M> {
+    /// The parameters and the body of the function that `name` means here, if
+    /// `call_written_out` would write it out.
+    pub(super) fn small_function(
+        &mut self,
+        name: &str,
+        arguments: usize,
+        span: Span,
+    ) -> Option<(Vec<String>, Expr)> {
+        if self.written_out.iter().any(|known| known == name)
+            || self.lookup(name).is_some()
+            || self.lookup_lambda(name).is_some()
+            || self.lookup_alias(name).is_some()
+        {
+            return None;
+        }
+        let callee = self.callee(name, arguments, span)?;
+        let size = size(&callee.body);
+        let is_small = size <= SMALL.min(self.room_to_write_out)
+            && is_plain(&callee.body)
+            && self.is_worth_writing_out(name, &callee.body);
+        (is_small && callee.declared.result.is_some()).then_some((callee.params, callee.body))
+    }
+
+    /// Emit the body of a small function in place of its call, if it can stand
+    /// there. A function that calls itself is written out in itself once, which
+    /// halves the calls of a recursion.
+    pub(super) fn call_written_out(
+        &mut self,
+        name: &str,
+        arguments: &[Expr],
+        span: Span,
+        into: Option<&Rc<ValueInParts>>,
+    ) -> Result<Option<ValueType>, Diagnostic> {
+        if !self.writes_out
+            || self.gc_gen.is_none()
+            || self.profile.is_some()
+            || self.guards > 0
+            || self.computing.is_some()
+            || self.written_out.iter().any(|known| known == name)
+            || arguments.iter().any(|argument| !is_plain(argument))
+        {
+            return Ok(None);
+        }
+        let mut taken = HashSet::default();
+        for argument in arguments {
+            taken.extend(free_names(argument));
+        }
+        let mut inliner = Inliner {
+            free: taken.clone(),
+            taken,
+            around: Vec::new(),
+            room: 0,
+            found: false,
+        };
+        if !self.is_function_here(name, &inliner) {
+            return Ok(None);
+        }
+        let Some(callee) = self.callee(name, arguments.len(), span) else {
+            return Ok(None);
+        };
+        let Callee {
+            params,
+            declared,
+            mut body,
+        } = callee;
+        let Some(result) = declared.result else {
+            return Ok(None);
+        };
+        let size = size(&body);
+        let saves_an_object = into.is_some()
+            || arguments
+                .iter()
+                .any(|argument| self.variable_in_parts(argument).is_some());
+        let most = if saves_an_object || self.runs_often() {
+            SMALL
+        } else {
+            TINY
+        };
+        if size > most.min(self.room_to_write_out)
+            || !is_plain(&body)
+            || !self.is_worth_writing_out(name, &body)
+        {
+            return Ok(None);
+        }
+        for (argument, declared) in arguments.iter().zip(&declared.parameters) {
+            if declared.is_none()
+                || self.static_type_under(argument, &mut Vec::new(), 0) != *declared
+            {
+                return Ok(None);
+            }
+        }
+        let mut names = HashMap::default();
+        for free in free_names(&body) {
+            if params.contains(&free) {
+                continue;
+            }
+            if self.global_uses.is_global(&free) {
+                if self.lookup_global(&free).is_none() {
+                    return Ok(None);
+                }
+                names.insert(free.clone(), global_key(&free));
+            } else if self.lookup(&free).is_some()
+                || self.lookup_lambda(&free).is_some()
+                || self.lookup_alias(&free).is_some()
+            {
+                return Ok(None);
+            }
+            // What the body calls keeps its name.
+            inliner.taken.insert(free);
+        }
+        let mut block = Vec::new();
+        for (param, argument) in params.iter().zip(arguments) {
+            // A variable that nothing assigns can stand in the body itself.
+            if let Expr::Identifier { name, .. } = argument
+                && !self.is_ever_assigned(name)
+                && self.lookup(name).is_some()
+            {
+                names.insert(param.clone(), name.clone());
+                continue;
+            }
+            // The arguments behind this one must not read it for theirs.
+            let mut copy = self.inlined.len();
+            let mut unique = klassic_syntax::another_name(param, copy);
+            while !inliner.taken.insert(unique.clone()) {
+                copy += 1;
+                unique = klassic_syntax::another_name(param, copy);
+            }
+            block.push(crate::en_vardecl(&unique, argument.clone(), span));
+            names.insert(param.clone(), unique);
+        }
+        make_names_unique(&mut body, &names, &mut inliner.taken);
+        self.room_to_write_out -= size;
+        self.inlined.push(declared);
+        block.push(Self::inlined_body(self.inlined.len() - 1, body, span));
+        let body = crate::en_block(block, span);
+        self.written_out.push(name.to_owned());
+        let actual = self.expression_into(&body, into);
+        self.written_out.pop();
+        let actual = self.unbox_nullable_for(actual?, result);
+        if !self.fits(actual, result) {
+            return Err(unsupported(
+                span,
+                "a function body of a different type than its return annotation",
+            ));
+        }
+        Ok(Some(result))
+    }
+
     /// The loop `expr` with the bodies of small functions in place of their
     /// calls, if it has such calls.
     pub(super) fn with_calls_inlined(&mut self, expr: &Expr) -> Option<Expr> {
@@ -296,6 +471,19 @@ impl<M: Machine> Emitter<M> {
             && self.lookup_alias(name).is_none()
     }
 
+    /// Whether the call of a function with this body is one to write out: a
+    /// recursion is only in itself. At the call that begins it, one call less
+    /// makes no difference.
+    fn is_worth_writing_out(&self, name: &str, body: &Expr) -> bool {
+        self.emitting == Some(body.span()) || !free_names(body).contains(name)
+    }
+
+    /// Whether the current place is in a loop or in a function that calls
+    /// itself. Elsewhere, what a call costs is not worth much code.
+    fn runs_often(&self) -> bool {
+        self.loops > 0 || self.is_recursive
+    }
+
     /// The only function a call of `name` can mean.
     fn callee(&mut self, name: &str, arguments: usize, span: Span) -> Option<Callee> {
         if is_closure_function(name) {
@@ -306,6 +494,7 @@ impl<M: Machine> Emitter<M> {
         match (concrete.next(), generic.next()) {
             (Some((_, info)), None) => {
                 let is_plain = concrete.next().is_none()
+                    && !is_dispatcher(&info.params)
                     && info.params.len() == arguments
                     && info.lambda_params.is_empty()
                     && info.dict_params.is_empty()
@@ -400,9 +589,10 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         body: &Expr,
         span: Span,
+        into: Option<&Rc<ValueInParts>>,
     ) -> Result<ValueType, Diagnostic> {
         self.inlined_at.push(span);
-        let value = self.expression(body);
+        let value = self.expression_into(body, into);
         self.inlined_at.pop();
         value
     }

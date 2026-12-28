@@ -1,0 +1,18 @@
+973
+circle 0
+rect 2
+n2-i3n2i3
+nothing
+circle 4
+label 41label 42label 43label 4
+label 7@7/label 7
+label 8@8/label 8
+label 8@8/label 8 and 8
+[Point { x = 3; y = 4 }, Point { x = 4; y = 3 }, Point { x = 4; y = 3 }]
+[Point { x = 4; y = 5 }, Point { x = 5; y = 4 }, Point { x = 4; y = 5 }]
+Point { x = 55; y = 165 }
+42
+25724
+true
+Named(n6, i7)
+32

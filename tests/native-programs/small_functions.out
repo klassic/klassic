@@ -1,0 +1,14 @@
+step true 0
+job11job1 1 2.0 false
+step false 1
+job77job7 0 21.0 true
+done false 3
+job72job7 0 6.0 true
+done false 3
+step true 0
+job44job4 1 14.0 true
+job55job5 0 20.0 true
+done false 5
+job55job5
+0
+[true, false, false]

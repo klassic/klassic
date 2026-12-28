@@ -108,6 +108,12 @@ pub(super) fn merge_closure_sets(left: ClosureSet, right: ClosureSet) -> Closure
     closure_set(left.iter().chain(right).copied().collect())
 }
 
+/// Whether a function with these parameters jumps to the function that a value
+/// stands for. Its body is not in its `FunctionInfo`.
+pub(super) fn is_dispatcher(params: &[(String, ValueType)]) -> bool {
+    params.first().is_some_and(|(name, _)| name == SELF)
+}
+
 /// Whether `name` is the function a closure's body was compiled as. It takes
 /// everything it reads from the closure.
 pub(super) fn is_closure_function(name: &str) -> bool {
@@ -508,6 +514,12 @@ impl<M: Machine> Emitter<M> {
         if let Some(global) = global_name(name) {
             return self.global_uses.is_mutable_global(global);
         }
+        self.is_ever_assigned(name)
+    }
+
+    /// Whether the program assigns a variable of this name, be it a scope entry
+    /// made by `global_key`.
+    pub(super) fn is_ever_assigned(&self, name: &str) -> bool {
         self.mutable_names.contains(plain_name(name))
     }
 

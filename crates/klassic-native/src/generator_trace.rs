@@ -34,6 +34,8 @@ struct CallSite {
     returns_to: Label,
     function: usize,
     span: Span,
+    /// The calls around it that have no frame, the innermost last.
+    inlined_at: Vec<Span>,
 }
 
 #[derive(Default)]
@@ -122,6 +124,7 @@ impl<M: Machine> Emitter<M> {
             returns_to,
             function: self.trace.function,
             span: self.error_site.span,
+            inlined_at: self.error_site.inlined_at.clone(),
         });
     }
 
@@ -330,10 +333,17 @@ impl<M: Machine> Emitter<M> {
             if site.kind != CallKind::Call {
                 continue;
             }
-            let text = match self.source.place_of_call(site.span) {
-                Some(place) => format!("  at {place}\n"),
-                None => String::new(),
-            };
+            // A call in a function that was written out stands for two lines, or
+            // one if they are the same.
+            let calls = std::iter::once(&site.span).chain(site.inlined_at.iter().rev());
+            let mut places: Vec<String> = calls
+                .filter_map(|span| self.source.place_of_call(*span))
+                .collect();
+            places.dedup();
+            let text: String = places
+                .iter()
+                .map(|place| format!("  at {place}\n"))
+                .collect();
             let (at, bytes) = match texts.get(&text) {
                 Some(known) => *known,
                 None => {

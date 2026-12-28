@@ -7,6 +7,16 @@ More for `std.gui`:
   goes wherever the path of a picture does. `setIcon(window, picture)` gives a window
   an icon.
 
+Faster programs:
+
+- Small functions are written out where they are called in loops and recursions,
+  and a function that calls itself does half of its calls: Fibonacci numbers take
+  a third less time.
+- A tuple, a record or a value of an `enum` that a function makes only to take
+  apart again needs no object: `val (q, r) = divide(a, b)` in a loop is 3 to 10
+  times as fast. The collector never sees such values.
+- Values that are in a register already are not read from memory again.
+
 Also new:
 
 - `klassic build --icon` takes ICO files too, and on Linux the windows of the program

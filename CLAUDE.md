@@ -125,7 +125,9 @@ external toolchain. One generator serves all targets
   `generator_recover.rs` (`attempt`: receiving run-time errors),
   `generator_exits.rs` (`break`, `continue`, `return`),
   `generator_loops.rs` (loops that only compute, with variables in registers),
-  `generator_inline.rs` (small functions written out in such loops),
+  `generator_inline.rs` (small functions written out where they are called),
+  `generator_escape.rs` (values that need no object, since they never leave
+  their function),
   `generator_fusion.rs` (`map`, `filter` and a fold as one such loop),
   `generator_parts.rs` (records in such loops, a variable for each field),
   `generator_net.rs` (the socket calls under `std.net`), `cipher_instructions.rs` (AES-GCM
