@@ -11,14 +11,19 @@
 //!   stays a small part of the allocation that causes it;
 //! - `CYCLE_FACTOR` times what the program allocates while a collection
 //!   runs, so that it does not catch up with the collector;
+//! - `1 << UNKNOWN_FACTOR_SHIFT` times the current size if the program filled
+//!   it before the Young lane was done, as nothing is known then;
 //! - no less than half of the current size, so that a single quiet interval
 //!   does not undo what was learned.
+//!
+//! A program that fills the semispace while the Young lane still traces would
+//! have to wait for the lane. `extend` gives it more of the range instead.
 //!
 //! Slots are bound to the lowest free pages (`collect::plan_young_destination`),
 //! so what a smaller semispace leaves alone is the upper part of the range.
 //! With a soft max or an uncommit policy (`bounds.rs`) the size is fixed:
 //! those have rules of their own for the memory in use.
-use super::{HeapGeometry, RT_MARK_TRIGGER_PAGES, Runtime, d, director, store_rt_imm, young_lane};
+use super::{HeapGeometry, Labels, RT_MARK_TRIGGER_PAGES, Runtime, d, director, store_rt_imm, young_lane};
 use crate::gc_abi::{HEAP_PAGE_BYTES, HEAP_PAGE_SHIFT};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -32,6 +37,12 @@ const START_BYTES: u64 = 32 << 20;
 /// log2 of the factor.
 const SURVIVOR_FACTOR_SHIFT: u8 = 3;
 const CYCLE_FACTOR: u64 = 4;
+/// log2 of the growth at a flip that does not know its survivors.
+const UNKNOWN_FACTOR_SHIFT: u8 = 2;
+/// log2 of the part of its size that a semispace grows by at once.
+const EXTENSION_SHIFT: u8 = 2;
+/// How often a semispace grew while it was in use.
+pub(super) const EXTENSIONS: usize = offset_of!(Runtime, young_extensions);
 
 /// Whether semispaces of this heap change their size.
 pub(super) fn varies(g: &HeapGeometry) -> bool {
@@ -85,11 +96,14 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr(R::V0, R::V3, d(super::collect::TENURE_YOUNG));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, whole);
-    // Without a cut the survivors are unknown: keep the size at least.
+    // Without a cut the program was faster than the trace: the survivors are
+    // unknown and may be all there is.
     a.mov_reg_reg(R::V7, R::V6);
+    a.shl_reg_imm8(R::V7, UNKNOWN_FACTOR_SHIFT);
     a.load_ptr(R::V0, R::V3, d(super::lane::YOUNG.valid));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, cycles);
+    a.mov_reg_reg(R::V7, R::V6);
     a.shr_reg_imm8(R::V7, 1);
     young_lane::marked_bytes(a, R::V0, R::V1);
     a.shr_reg_imm8(R::V0, HEAP_PAGE_SHIFT - SURVIVOR_FACTOR_SHIFT);
@@ -125,6 +139,70 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     // The watermark of the marks keeps its place in the new size.
     a.shr_reg_imm8(R::V7, 2);
     a.store_ptr(R::V3, d(RT_MARK_TRIGGER_PAGES), R::V7);
+    a.bind_text_label(done);
+}
+
+/// In the allocator's slow path, with the registry gate held and no free page
+/// left: if the Young lane has not finished, add pages to the semispace and
+/// jump to `retry`. No relocation is open then, so the pages bound from the
+/// top are complete, and all pages of the smaller space can count as bound
+/// from the bottom. The slots above it name free pages since the last flip
+/// (`collect::plan_young_destination`). Clobbers the caller-saved registers.
+pub(super) fn extend<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    retry: E::TextLabel,
+) {
+    let g = &l.geo;
+    if !varies(g) || l.worker.is_none() {
+        return;
+    }
+    let candidate = a.create_text_label();
+    let unfinished = a.create_text_label();
+    let no = a.create_text_label();
+    let done = a.create_text_label();
+    young_lane::if_unfinished(a, candidate);
+    a.jmp_label(done);
+    a.bind_text_label(candidate);
+    super::worker::lock(a, l);
+    for flag in [super::RT_PHASE_OPEN, super::RT_RC_STAGE] {
+        a.load_ptr(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, no);
+    }
+    young_lane::if_unfinished(a, unfinished);
+    a.jmp_label(no);
+    a.bind_text_label(unfinished);
+    // V6 = the pages now, V7 = then.
+    a.load_ptr(R::V6, R::V3, d(PAGES));
+    a.mov_reg_reg(R::V7, R::V6);
+    a.shr_reg_imm8(R::V7, EXTENSION_SHIFT);
+    a.add_reg_reg(R::V7, R::V6);
+    a.cmp_reg_u64(R::V7, g.half);
+    a.jcc_label(C::Above, no);
+    // Full means that both ends met: nobody moves them now.
+    a.load_ptr(R::V0, R::V3, d(super::RT_BOUNDS));
+    a.mov_reg_reg(R::V1, R::V0);
+    a.shr_reg_imm8(R::V1, 32);
+    a.shl_reg_imm8(R::V0, 32);
+    a.shr_reg_imm8(R::V0, 32);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::NotEqual, no);
+    a.store_ptr(R::V3, d(PAGES), R::V7);
+    a.load_ptr(R::V0, R::V3, d(super::RT_SPACE_BASE));
+    a.add_reg_reg(R::V6, R::V0);
+    a.add_reg_reg(R::V7, R::V0);
+    a.store_ptr(R::V3, d(super::RT_SPACE_END), R::V7);
+    a.store_ptr(R::V3, d(super::RT_NEXT_PAGE), R::V6);
+    a.shl_reg_imm8(R::V7, 32);
+    a.or_reg_reg(R::V7, R::V6);
+    super::lea_rt(a, R::V8, super::RT_BOUNDS);
+    a.atomic_store_release(R::V8, R::V7);
+    super::copy::bump(a, EXTENSIONS, R::V0);
+    super::worker::unlock(a, l);
+    a.jmp_label(retry);
+    a.bind_text_label(no);
+    super::worker::unlock(a, l);
     a.bind_text_label(done);
 }
 

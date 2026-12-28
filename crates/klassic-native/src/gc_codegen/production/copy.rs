@@ -447,6 +447,7 @@ fn mutator_young_copy<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, overflow);
     a.mov_reg_reg(R::V7, R::V0);
+    super::scan::note_mutator_copy(a, &l.geo);
     a.push_reg(R::V0);
     a.push_reg(R::V0);
     c.src.load(a, R::V6);

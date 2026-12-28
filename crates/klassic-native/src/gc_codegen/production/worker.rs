@@ -19,7 +19,7 @@
 use super::{
     Labels, RT_LOCK_NEXT, RT_LOCK_SERVING, RT_LOCK_WAITERS, RT_MARK_ACTIVE, RT_MARK_DONE,
     RT_PHASE_OPEN, RT_WORK_SEQ, RT_WORKER_ALIVE, RT_WORKER_DONE, RT_WORKER_SCANNED, Runtime, d,
-    lea_rt, load_runtime,
+    imm, lea_rt, load_runtime,
 };
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
@@ -51,6 +51,9 @@ const PAGE_SHIFT: u8 = 17;
 /// Free pages a relocation phase keeps beyond twice its backlog before the
 /// mutator starts assisting.
 const ASSIST_MARGIN_PAGES: i32 = 8;
+/// The most a mutator allocates between two quanta of help: about the bytes
+/// that `QUANTUM_OBJECTS` small objects take.
+const ASSIST_CREDIT_BYTES: u64 = 4096;
 
 /// A thread that is not the collector's but starts like one.
 #[derive(Clone, Copy)]
@@ -276,19 +279,21 @@ pub(super) fn unless_reclaim_short<E: PortableAsm>(a: &mut E, target: E::TextLab
 
 /// Jump to `target` unless the open relocation phase is falling behind:
 /// the free pages between the two copy chains are fewer than twice the
-/// backlog still to scan (unscanned mutator-chain pages, unscanned worker
+/// backlog still to scan (mutator pages with unscanned copies, unscanned worker
 /// pages and promoted bytes) plus a margin. Every scanned page can fill up
 /// to one page with copies while the mutator fills another, hence twice.
 /// The words are read without the lock; a torn reading costs one assist
 /// too many or too few. Clobbers V0, V1, V2.
 pub(super) fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
-    a.load_ptr(R::V0, R::V3, d(super::RT_NEXT_PAGE));
-    a.load_ptr(R::V1, R::V3, d(super::RT_CS_PAGE));
-    a.sub_reg_reg(R::V0, R::V1);
-    a.load_ptr(R::V1, R::V3, d(super::RT_CB_PAGE));
-    a.add_reg_reg(R::V0, R::V1);
-    super::copy::load_copy_low(a, R::V2);
-    a.sub_reg_reg(R::V0, R::V2);
+    free_and_needed(a);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::GreaterEqual, target);
+}
+
+/// V1 = the free pages between the two copy chains, V0 = those that
+/// `unless_behind` asks for. Clobbers V2.
+fn free_and_needed<E: PortableAsm>(a: &mut E) {
+    super::scan::backlog_pages(a);
     a.load_ptr(R::V1, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr(R::V2, R::V3, d(super::RT_OLD_SCAN));
     a.sub_reg_reg(R::V1, R::V2);
@@ -299,8 +304,44 @@ pub(super) fn unless_behind<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
     super::copy::load_copy_low(a, R::V1);
     a.load_ptr(R::V2, R::V3, d(super::RT_NEXT_PAGE));
     a.sub_reg_reg(R::V1, R::V2);
-    a.cmp_reg_reg(R::V1, R::V0);
-    a.jcc_label(C::GreaterEqual, target);
+}
+
+/// After a quantum of help: let this mutator allocate `ASSIST_CREDIT_BYTES`
+/// times free / needed pages before the next one. A mutator that helps at
+/// each allocation scans far more than it uses, and stands still for
+/// milliseconds; so it scans about as much as it allocates while there is
+/// room, and more the less is left. Clobbers V0..V2.
+fn pay_assist<E: PortableAsm>(a: &mut E) {
+    let some = a.create_text_label();
+    let bounded = a.create_text_label();
+    free_and_needed(a);
+    a.push_reg(R::V0);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.cmp_reg_imm32(R::V0, 0);
+    a.jcc_label(C::GreaterEqual, some);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(some);
+    a.shl_reg_imm8(R::V0, ASSIST_CREDIT_BYTES.trailing_zeros() as u8);
+    a.pop_reg(R::V1);
+    a.div_unsigned(R::V1);
+    a.cmp_reg_u64(R::V0, ASSIST_CREDIT_BYTES);
+    a.jcc_label(C::Below, bounded);
+    a.mov_imm64(R::V0, ASSIST_CREDIT_BYTES);
+    a.bind_text_label(bounded);
+    super::threads::ALLOCATED.load(a, R::V1);
+    a.add_reg_reg(R::V0, R::V1);
+    super::threads::PAID.store(a, R::V0);
+}
+
+/// Jump to `target` while this mutator allocates what `pay_assist` allowed.
+/// Clobbers V0 and V1.
+pub(super) fn if_paid<E: PortableAsm>(a: &mut E, target: E::TextLabel) {
+    super::threads::PAID.load(a, R::V0);
+    super::threads::ALLOCATED.load(a, R::V1);
+    a.sub_reg_reg(R::V0, R::V1);
+    a.sub_reg_imm8(R::V0, 1);
+    a.cmp_reg_u64(R::V0, ASSIST_CREDIT_BYTES);
+    a.jcc_label(C::Below, target);
 }
 
 /// In `quantum`, no phase open but a reclamation job is: with a live worker
@@ -323,6 +364,17 @@ pub(super) fn reclaim_handoff<E: PortableAsm>(
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mutator);
     unless_reclaim_short(a, done);
+    // One step for `ASSIST_CREDIT_BYTES` of small objects, not one for each.
+    if_paid(a, done);
+    super::threads::ALLOCATED.load(a, R::V0);
+    a.add_reg_imm32(R::V0, imm(ASSIST_CREDIT_BYTES));
+    super::threads::PAID.store(a, R::V0);
+    let sized = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(super::RT_RC_PACE));
+    a.cmp_reg_imm32(R::V0, imm(ASSIST_CREDIT_BYTES));
+    a.jcc_label(C::Above, sized);
+    super::store_rt_imm(a, super::RT_RC_PACE, ASSIST_CREDIT_BYTES);
+    a.bind_text_label(sized);
     super::pause::begin(a, l);
     lock(a, l);
     a.load_ptr(R::V0, R::V3, d(super::RT_RC_STAGE));
@@ -388,8 +440,8 @@ pub(super) fn mark_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
 /// In `quantum`: with a live worker the mutator finishes a phase the
 /// worker reported scanned (stopping the worker for it). While the worker
 /// is still scanning the mutator leaves it alone, unless the phase is
-/// falling behind (`unless_behind`): then every allocation adds one bounded
-/// quantum of its own, so the phase ends before the space does instead of
+/// falling behind (`unless_behind`): then allocations add bounded quanta
+/// of their own (`pay_assist`), so the phase ends before the space does instead of
 /// being completed in the next collection's pause. Without a worker, falls through to the mutator quantum.
 pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     if l.worker.is_none() {
@@ -455,6 +507,7 @@ pub(super) fn quantum_handoff<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     super::pace::assist_end(a, l);
     unlock(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_QUANTUM);
+    pay_assist(a);
     a.bind_text_label(relaxed);
     a.ret();
     // A pause that finishes the phase is a finish pause.

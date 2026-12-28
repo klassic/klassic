@@ -21,6 +21,7 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ),
         ("young_from_bytes", RT_YOUNG_FROM_BYTES),
         ("young_pages", super::young_size::PAGES),
+        ("young_extensions", super::young_size::EXTENSIONS),
         ("young_cycle_ewma_ns", director::CYCLE_NS),
         ("young_early_collections", director::EARLY_COLLECTIONS),
         (

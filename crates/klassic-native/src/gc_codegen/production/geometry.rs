@@ -164,6 +164,9 @@ pub(super) struct Layout {
     /// Per heap page Young relocation scan tops (`Runtime::young_scan_top` or a
     /// spilled array), from the runtime block.
     pub(super) young_scan_top: usize,
+    /// Per heap page the scan epoch of the last mutator copy into it
+    /// (`Runtime::young_copies` or a spilled array), from the runtime block.
+    pub(super) young_copies: usize,
     /// Per heap page unzeroed Young payload bytes (`Runtime::young_dirty` or a
     /// spilled array), from the runtime block.
     pub(super) young_dirty: usize,
@@ -365,6 +368,7 @@ impl Layout {
         reloc_starts: 0,
         verify_starts: 0,
         young_scan_top: 0,
+        young_copies: 0,
         young_dirty: 0,
         remset_page_moved: 0,
         pause_samples: 0,
@@ -415,6 +419,11 @@ fn layout(g: &HeapGeometry) -> Layout {
         heap_pages,
         RUNTIME_HEAP_PAGES,
         offset_of!(Runtime, young_scan_top),
+    );
+    let young_copies = place(
+        heap_pages,
+        RUNTIME_HEAP_PAGES,
+        offset_of!(Runtime, young_copies),
     );
     let young_dirty = place(
         heap_pages,
@@ -469,6 +478,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         reloc_starts,
         verify_starts,
         young_scan_top,
+        young_copies,
         young_dirty,
         remset_page_moved,
         pause_samples,

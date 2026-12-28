@@ -3,12 +3,16 @@
 //! Besides the frame cells live at the pause (`roots.rs`) and the previous
 //! remembered set (Old fields, `remset.rs`), three
 //! regions hold objects that may still contain from-space words:
-//! chain A, the to-space pages the mutator TLABs bind bottom-up (pause
-//! copies, load-barrier copies and fresh objects); chain B, the workers'
+//! chain A, the to-space pages the mutator TLABs bind bottom-up
+//! (load-barrier copies and fresh objects); chain B, the workers'
 //! private copy pages taken top-down; and the Old objects promoted during
 //! this collection, above the Old frontier or, for pointer objects copied
 //! into reused runs, on the phase's list (`old_holes.rs`). A pass scans
 //! all three; the scan is complete after a pass that scanned nothing.
+//! A fresh object needs no scan: what a mutator stores there went through a
+//! load barrier. So a page of chain A counts only once a mutator has copied an
+//! object into it (`note_mutator_copy`), and what a program allocates while a
+//! collection runs is no work for the collection.
 //! With a worker the mutator keeps adding to chain A and the promoted
 //! range while the worker scans: every header is written before the
 //! page's `allocated_top`. In Old, the scan waits for
@@ -26,6 +30,9 @@ use crate::gc_abi::{AllocationPage, OBJECT_INITIALIZING};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
+pub(super) const COPY_PAGES: usize = offset_of!(super::Runtime, copy_pages);
+const SEEN_A: usize = offset_of!(super::Runtime, seen_a);
+const SEEN_B: usize = offset_of!(super::Runtime, seen_b);
 const FIELDS_PER_BUDGET_UNIT: i32 = 32;
 pub(super) const RESUME_A: u8 = 1;
 pub(super) const RESUME_B: u8 = 2;
@@ -128,9 +135,65 @@ fn rewind_chain_b<E: PortableAsm>(a: &mut E) {
     a.store_ptr(R::V3, d(RT_CB_PAGE), R::V0);
 }
 
+/// In a mutator, between the reservation of a copy in its TLAB page and the
+/// store that publishes the page's top past it: the page has something to scan
+/// in this phase. Clobbers V1, V2 and V6.
+pub(super) fn note_mutator_copy<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let known = a.create_text_label();
+    super::threads::TLAB_PAGE.load(a, R::V1);
+    physical_page_word(a, R::V1, R::V1);
+    a.load_ptr(R::V2, R::V1, d(g.layout.young_copies));
+    a.load_ptr(R::V6, R::V3, d(RT_YOUNG_SCAN_EPOCH));
+    a.cmp_reg_reg(R::V2, R::V6);
+    a.jcc_label(C::Equal, known);
+    a.store_ptr(R::V1, d(g.layout.young_copies), R::V6);
+    a.mov_imm64(R::V6, 1);
+    a.add_shared_word(R::V3, d(COPY_PAGES), R::V6, R::V2);
+    a.bind_text_label(known);
+}
+
+/// V0 = pages of both copy chains that may still have something to scan.
+/// Clobbers V1 and V2.
+pub(super) fn backlog_pages<E: PortableAsm>(a: &mut E) {
+    let copies = a.create_text_label();
+    let chain_b = a.create_text_label();
+    let seen = a.create_text_label();
+    // Chain A above what the last pass saw, but no more than have copies.
+    a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+    a.load_ptr(R::V1, R::V3, d(SEEN_A));
+    a.sub_reg_reg(R::V0, R::V1);
+    a.load_ptr(R::V1, R::V3, d(COPY_PAGES));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Less, copies);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.bind_text_label(copies);
+    // Chain B grows downwards; its cursor returns to the top for each pass.
+    a.load_ptr(R::V1, R::V3, d(RT_CB_PAGE));
+    a.add_reg_imm32(R::V1, 1);
+    a.load_ptr(R::V2, R::V3, d(SEEN_B));
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, seen);
+    a.mov_reg_reg(R::V1, R::V2);
+    a.bind_text_label(seen);
+    load_copy_low(a, R::V2);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Below, chain_b);
+    a.add_reg_reg(R::V0, R::V1);
+    a.sub_reg_reg(R::V0, R::V2);
+    a.bind_text_label(chain_b);
+}
+
+/// The two chains: the mutators' pages and the workers'.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Chain {
+    A,
+    B,
+}
+
 /// V0 = Young page index. V1 returns its scanned frontier and V2 the
-/// published allocation frontier.
-pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+/// published allocation frontier; they are the same for a page of chain A
+/// without copies.
+pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry, chain: Chain) {
     let new_page = a.create_text_label();
     let known = a.create_text_label();
     page_ptr(a, R::V8, R::V0, R::V1);
@@ -147,8 +210,28 @@ pub(super) fn load_frontiers<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(new_page);
     a.load_ptr(R::V1, R::V8, d(offset_of!(AllocationPage, start)));
     a.bind_text_label(known);
-    a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
-    a.atomic_load_acquire(R::V2, R::V8);
+    if chain == Chain::B {
+        a.add_reg_imm32(R::V8, d(offset_of!(AllocationPage, allocated_top)));
+        a.atomic_load_acquire(R::V2, R::V8);
+        return;
+    }
+    let scan = a.create_text_label();
+    a.mov_reg_reg(R::V0, R::V8);
+    a.add_reg_imm32(R::V0, d(offset_of!(AllocationPage, allocated_top)));
+    a.atomic_load_acquire(R::V2, R::V0);
+    // Read after the top: a copy below it has marked the page before.
+    physical_page_word(a, R::V8, R::V0);
+    a.load_ptr(R::V8, R::V0, d(g.layout.young_copies));
+    a.load_ptr(R::V0, R::V3, d(RT_YOUNG_SCAN_EPOCH));
+    a.cmp_reg_reg(R::V8, R::V0);
+    a.jcc_label(C::Equal, scan);
+    // An Old-only phase leaves Young in place: its pages hold objects from
+    // before the phase.
+    a.load_ptr(R::V0, R::V3, d(super::sparse_old::OLD_ONLY));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::NotEqual, scan);
+    a.mov_reg_reg(R::V1, R::V2);
+    a.bind_text_label(scan);
 }
 
 fn store_frontier<E: PortableAsm>(a: &mut E, g: &HeapGeometry, page: usize, cursor: usize) {
@@ -198,8 +281,12 @@ pub(super) fn emit_cheney_init<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V1, 1 << 32);
     a.add_reg_reg(R::V0, R::V1);
     a.store_ptr(R::V3, d(RT_YOUNG_SCAN_EPOCH), R::V0);
+    super::store_rt_imm(a, COPY_PAGES, 0);
     rewind_chain_a(a);
+    a.store_ptr(R::V3, d(SEEN_A), R::V0);
     rewind_chain_b(a);
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr(R::V3, d(SEEN_B), R::V0);
 }
 
 pub(super) fn emit_cheneys<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
@@ -306,7 +393,7 @@ fn emit_cheney<E: PortableAsm>(
     a.load_ptr(R::V1, R::V3, d(RT_NEXT_PAGE));
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::AboveOrEqual, a_done);
-    load_frontiers(a, g);
+    load_frontiers(a, g, Chain::A);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, a_in);
     // Keep this page's frontier even when an earlier TLAB can still grow.
@@ -330,6 +417,8 @@ fn emit_cheney<E: PortableAsm>(
     store_frontier(a, g, RT_CS_PAGE, RT_CS_OFF);
     a.jmp_label(a_page);
     a.bind_text_label(a_done);
+    a.load_ptr(R::V0, R::V3, d(RT_CS_PAGE));
+    a.store_ptr(R::V3, d(SEEN_A), R::V0);
     rewind_chain_a(a);
 
     // Chain B: the workers' pages [copy_low, space_end) top-down. A
@@ -343,7 +432,7 @@ fn emit_cheney<E: PortableAsm>(
     load_copy_low(a, R::V1);
     a.cmp_reg_reg(R::V0, R::V1);
     a.jcc_label(C::Below, b_done);
-    load_frontiers(a, g);
+    load_frontiers(a, g, Chain::B);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::Below, b_in);
     a.load_ptr(R::V0, R::V3, d(RT_CB_PAGE));
@@ -366,6 +455,9 @@ fn emit_cheney<E: PortableAsm>(
     store_frontier(a, g, RT_CB_PAGE, RT_CB_OFF);
     a.jmp_label(b_page);
     a.bind_text_label(b_done);
+    a.load_ptr(R::V0, R::V3, d(RT_CB_PAGE));
+    a.add_reg_imm32(R::V0, 1);
+    a.store_ptr(R::V3, d(SEEN_B), R::V0);
 
     // Objects promoted during this collection.
     let old_object = a.create_text_label();

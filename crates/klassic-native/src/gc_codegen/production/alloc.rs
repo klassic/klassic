@@ -6,6 +6,8 @@ use super::*;
 pub(super) const LARGE_TRACE_RETRY: i8 = 1;
 const LARGE_SPARSE_RETRY: i8 = 2;
 const LARGE_FULL_RETRY: i8 = 3;
+/// The largest object that `beside_young_collection` places.
+const MAX_BESIDE_BYTES: u64 = 16 << 20;
 
 /// In `COPY_TOP`: `refill_tlab` binds a page and allocates nothing. Like a
 /// copy, it never collects. No address is that low.
@@ -229,6 +231,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             // the page cannot flip between the capacity check and the bump.
             let slow = a.create_text_label();
             let fits = a.create_text_label();
+            let paid = a.create_text_label();
             if let Some(hooks) = l.mutators {
                 a.call_label(hooks.poll);
             }
@@ -252,7 +255,13 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::NotEqual, fits);
             super::worker::unless_behind(a, fits);
+            super::worker::if_paid(a, paid);
             a.jmp_label(slow);
+            // Without a window for the rest of the page, which is not paid.
+            a.bind_text_label(paid);
+            emit_bump(a, l, slow);
+            a.pop_reg(R::V3);
+            a.ret();
             a.bind_text_label(idle);
             // A reclamation job is the worker's too, until space runs short.
             // Meanwhile only a Young trace can start.
@@ -265,6 +274,7 @@ pub(super) fn emit_alloc<E: PortableAsm>(
             a.test_reg_reg(R::V0, R::V0);
             a.jcc_label(C::Equal, slow);
             super::worker::unless_reclaim_short(a, watermark);
+            super::worker::if_paid(a, paid);
             a.jmp_label(slow);
             a.bind_text_label(no_job);
             for field in [RT_MARK_DONE, sparse_old::READY, mark::OLD_START_PENDING] {
@@ -529,6 +539,9 @@ pub(super) fn emit_alloc<E: PortableAsm>(
     threads::COPY_TOP.load(a, R::V0);
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, no_space);
+    if !stress {
+        super::young_size::extend(a, l, attempt);
+    }
     a.call_label(l.collect);
     // Evacuation may have bound a to-space page into the TLAB already, so
     // retry the allocation instead of binding another page here.
@@ -633,6 +646,8 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.mov_imm64(R::V0, 0);
     super::threads::LARGE_RETRY.store(a, R::V0);
     a.bind_text_label(attempt);
+    let bump = a.create_text_label();
+    beside_young_collection(a, l, bump);
     // Old to-space belongs to the in-flight relocation until it closes.
     // Keep this allocation's request across the collector's copy calls.
     let settled = a.create_text_label();
@@ -658,6 +673,7 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.and_reg_imm32(R::V2, -16);
     a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
     super::old_reuse::take(a, l, allocated_header);
+    a.bind_text_label(bump);
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
@@ -769,6 +785,52 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     super::store_rt_imm(a, RT_FORCE_FULL, 1);
     a.call_label(l.collect);
     a.jmp_label(attempt);
+}
+
+/// Jump to `bump`, with V2 = the footprint, if a large object can go behind the
+/// Old frontier while a Young collection relocates or reclaims: then its
+/// thread need not wait for the whole collection. Workers promote there in the
+/// same way, by a CAS on `old_top`, and the scan of the promoted range takes
+/// objects of any size. Old must have room for whatever Young can still
+/// promote, and an object that the closing pause could have to scan is bounded.
+/// Clobbers V0..V2 and V6..V9.
+fn beside_young_collection<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    bump: E::TextLabel,
+) {
+    if l.worker.is_none() {
+        return;
+    }
+    let g = &l.geo;
+    let open = a.create_text_label();
+    let no = a.create_text_label();
+    for flag in [RT_PHASE_OPEN, RT_RC_STAGE] {
+        a.load_ptr(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, open);
+    }
+    a.jmp_label(no);
+    a.bind_text_label(open);
+    for flag in [super::RT_FULL, sparse_old::LIMIT, sparse_old::OLD_ONLY] {
+        a.load_ptr(R::V0, R::V3, d(flag));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, no);
+    }
+    threads::ALLOC_SIZE.load(a, R::V2);
+    a.cmp_reg_u64(R::V2, MAX_BESIDE_BYTES);
+    a.jcc_label(C::Above, no);
+    a.add_reg_imm32(R::V2, 15);
+    a.and_reg_imm32(R::V2, -16);
+    a.add_reg_imm32(R::V2, d(size_of::<ObjectHeader>()));
+    super::reserve::load_capacity_end(a, g, R::V9);
+    a.load_ptr(R::V6, R::V3, d(RT_OLD_TOP));
+    a.add_reg_reg(R::V6, R::V2);
+    a.mov_imm64(R::V0, 2 * g.young_semi_bytes);
+    a.add_reg_reg(R::V6, R::V0);
+    a.cmp_reg_reg(R::V6, R::V9);
+    a.jcc_label(C::Below, bump);
+    a.bind_text_label(no);
 }
 
 fn source_access<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, op: u64) {
