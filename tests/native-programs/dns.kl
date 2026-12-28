@@ -66,13 +66,14 @@ def reply(server: UdpSocket, message: Datagram): Unit = {
 }
 
 // One port for messages and for connections: another program can have taken it for the
-// latter, so there may have to be another try.
+// former, so there may have to be another try. The connections come first, since Windows
+// keeps whole ranges of ports from them, and gives messages one port after the other.
 def openBoth(tries: Int): (UdpSocket, Listener) = {
-  val messages = udpSocket()
-  attempt(() => listen(messages.port)) match {
-    case Ok(connections) => (messages, connections)
+  val connections = listen(0)
+  attempt(() => udpSocket(connections.port)) match {
+    case Ok(messages) => (messages, connections)
     case Err(problem) => {
-      messages.close()
+      connections.close()
       if(tries == 0) __fail(problem)
       openBoth(tries - 1)
     }
