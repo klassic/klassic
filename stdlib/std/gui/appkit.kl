@@ -666,7 +666,9 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
       guiPaintHolders(kid, surface)
     } else if(guiIsFramed(kind) && !guiIsSide(kid) && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       val edge = if(numbers[pWrong] == 1) toneDanger else toneBorder
-      guiBoxed(numbers[pX], numbers[pY], numbers[pW], numbers[pH], 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
+      // The line with the totals of a table has a frame of its own.
+      val tall = if(guiStripOf(kid) < 0) numbers[pH] else numbers[pH] - guiSumsTall - 4
+      guiBoxed(numbers[pX], numbers[pY], numbers[pW], tall, 7, guiShade(numbers[pFill], guiToneOf(toneField)), guiToneOf(edge))
     } else if(guiIsBezel(kind) && numbers[pWrong] == 1 && numbers[pSeen] == 1 && numbers[pSurface] == surface) {
       guiBoxed(numbers[pX] - 1, numbers[pY] - 1, numbers[pW] + 2, numbers[pH] + 2, 7, -1, guiToneOf(toneDanger))
     }
@@ -1949,6 +1951,9 @@ private def backendColumnLeft(id: Int, column: Int): Int = {
   guiNearest(place.x - seen.x)
 }
 
+// How far the text of a cell is from the left or the right edge of its column.
+private def backendCellEdge(right: Boolean): Int = if(right) 5 else 9
+
 private def backendRows(id: Int): Unit = if(guiMakesRows()) {
   val pool = poolPush()
   val view = guiHandle(id)
@@ -2478,15 +2483,18 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
   // 3 to the right is the middle of a list of icons.
   guiShowSign(id, cell, sign, if(guiIsNarrow(id)) 3.0 else if(column == 0 && guiCheckable[id]) inward + double(guiTickRoom) else inward, bounds.height)
   val size = sendForExtent(words, selector("intrinsicContentSize"))
-  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = guiRoomFor(id, view, line, column, bounds.width - room); height = size.height })
+  sendR(words, selector("setFrame:"), GuiFrame { x = room; y = double(guiNearest((bounds.height - size.height) / 2.0)); width = if(column == 0 && guiIsHead(id, line)) 1000.0 else if(bounds.width - room > 1.0) bounds.width - room else 1.0; height = size.height })
+  if(guiMakesGroups) {
+    // A cell gets its size later. The width of the text goes along with it, but
+    // not that of a name, which must not end at the edge of the cell either.
+    // NSViewWidthSizable, NSViewMinYMargin | NSViewMaxYMargin
+    val isName = column == 0 && guiIsHead(id, line)
+    guiSet(words, "setAutoresizingMask:", if(isName) 40L else 42L)
+    if(guiKnows(cell, "setClipsToBounds:")) {
+      guiSet(cell, "setClipsToBounds:", guiOneLong(!isName))
+    }
+  }
   cell
-}
-
-// How wide the text of a cell can be. The name of a group goes on over the columns
-// beside it, which are empty.
-private def guiRoomFor(id: Int, view: Long, line: Int, column: Int, room: Double): Double = {
-  val wide = if(column == 0 && guiIsHead(id, line)) sendForFrame(view, selector("visibleRect")).width - 40.0 else room
-  if(wide > 1.0) wide else 1.0
 }
 
 // The arrow of a node, as the system makes them; answers how far what follows it

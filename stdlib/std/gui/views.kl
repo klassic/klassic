@@ -490,8 +490,8 @@ private def guiDrawSums(id: Int): Unit = {
       if(column < texts.size() && texts[column] != "") {
         val left = backendColumnLeft(id, column)
         val wide = backendColumnWidth(id, column)
-        val words = guiCutWords(texts[column], size, true, wide - 20)
-        val from = if(guiEnds[id][column]) left + wide - 12 - textWidth(words, size, true) else left + 12
+        val words = guiCutWords(texts[column], size, true, wide - backendCellEdge(false) - backendCellEdge(true))
+        val from = if(guiEnds[id][column]) left + wide - backendCellEdge(true) - textWidth(words, size, true) else left + backendCellEdge(false)
         drawText(strip, from, (guiSumsTall - size * 3 / 2) / 2 - 1, words, size, "text", true)
       }
     }

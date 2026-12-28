@@ -2366,6 +2366,9 @@ private def backendColumnLeft(id: Int, column: Int): Int = {
   left
 }
 
+// How far the text of a cell is from the left or the right edge of its column.
+private def backendCellEdge(right: Boolean): Int = 12
+
 private def guiAskedWidth(id: Int, column: Int): Int = if(!guiIsTable(guiKind(id))) -1 else if(guiIsHidden(id, column)) 0 else guiWidths[id][column]
 
 // A column without a width is one that is not shown.

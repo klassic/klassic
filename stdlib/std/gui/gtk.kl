@@ -2130,6 +2130,9 @@ private def backendColumnWidth(id: Int, column: Int): Int = gtkTreeViewColumnGet
 // Where a column begins, from the left edge of the table.
 private def backendColumnLeft(id: Int, column: Int): Int = gtkTreeViewColumnGetXOffset(guiColumnAt(id, column)) + 1 - int(gtkAdjustmentGetValue(gtkScrolledWindowGetHadjustment(guiLongs[id][hFrame])))
 
+// How far the text of a cell is from the left or the right edge of its column.
+private def backendCellEdge(right: Boolean): Int = 12
+
 private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = gtkTreeViewColumnSetVisible(guiColumnAt(id, column), guiOne(shown))
 
 private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
