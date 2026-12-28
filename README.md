@@ -99,6 +99,41 @@ The [language tour](https://klassic.github.io/klassic/tour/variables.html)
 walks through the whole surface — records, type classes, modules,
 cleanup clauses, and the `axiom`/`theorem` trust surface.
 
+## Desktop programs
+
+`std.gui` opens windows with the widgets of Windows, macOS and Linux (GTK 3):
+
+```klassic
+import std.gui
+
+val win = window("Release", 560)
+
+val numbers = row(win).spacing(12)
+val downloads = statistic(card(numbers).padding(16).grow(), "Downloads", "48,250")
+setChange(downloads, "+12.4%", "success")
+setValues(downloads, [3.0, 4.0, 3.5, 5.0, 6.0, 5.5, 7.0, 8.2])
+val done = gauge(card(numbers).padding(16), 60).align("center")
+
+val tasks = table(win, ["Task", "Owner"])
+addRow(tasks, ["Write the release notes", "Ada"])
+addRow(tasks, ["Translate the new pages", "Grace"])
+
+val line = row(win).spacing(8)
+val wish = textField(line).placeholder("A new task").grow()
+button(line, "Add", () => { addRow(tasks, [text(wish), "me"]); setText(wish, "") }).primary()
+
+val progress = slider(win, 0, 100, 60, (value) => setValue(done, value))
+
+run()
+```
+
+<img src="docs/book/src/media/widgets.webp" width="560" alt="The program above on Linux: a statistic with a sparkline, a gauge, a table, a text field with a button and a slider">
+
+There are also charts, trees, tabs, dialogs, a canvas, a schedule, a board and more.
+See [Desktop Programs](https://klassic.github.io/klassic/getting-started/desktop-programs.html),
+[Windows and Widgets](https://klassic.github.io/klassic/reference/gui.html) and the
+`gui_*.kl` programs in [`examples/`](examples).
+
 ## CLI
 
 ```bash
