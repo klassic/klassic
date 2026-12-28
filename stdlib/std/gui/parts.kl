@@ -171,6 +171,8 @@ private def guiFold(id: Int, open: Boolean): Unit = {
 // keyboard, see `guiKeyPart`.
 private def guiPart(id: Int): Int = if(guiCanTurn(id)) guiInts[id][pLow] else if(guiIsFold(id)) guiInts[id][pHigh]
 else if(guiMakesCalendar && guiCalendarAt(id) >= 0) guiCalendars[guiCalendarAt(id)].page.id
+else if(guiScheduleAt(id) >= 0) guiSchedules[guiScheduleAt(id)].page
+else if(guiTagFieldAt(id) >= 0) guiTagFields[guiTagFieldAt(id)].field.id
 else id
 
 // The part of a widget that has the keyboard.

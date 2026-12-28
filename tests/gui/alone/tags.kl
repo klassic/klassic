@@ -1,0 +1,10 @@
+// Only a field for tags.
+import std.gui
+
+val win = window("Tags", 400, 200)
+val topics = tagField(win, ["gui"], (words) => println(words))
+show(win)
+step(false)
+setTags(topics, ["gui", "code"])
+step(false)
+println(tags(topics))

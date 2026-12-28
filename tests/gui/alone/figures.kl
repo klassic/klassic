@@ -1,0 +1,12 @@
+// Only small widgets that draw themselves.
+import std.gui
+
+val win = window("Figures", 400, 300)
+val stars = rating(win, 2, (count) => println("rated #{count}"))
+spinner(win)
+avatar(win, "Ada Lovelace")
+show(win)
+step(false)
+pressKey(stars, "Right")
+step(false)
+println(value(stars))

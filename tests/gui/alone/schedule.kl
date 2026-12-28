@@ -1,0 +1,13 @@
+// Only a schedule.
+import std.gui
+
+val win = window("Schedule", 500, 500)
+val plan = schedule(win, "2026-12-30", 1, (number) => println("chosen #{number}"))
+addAppointment(plan, "Meeting", "2026-12-30", "09:00", "10:00")
+show(win)
+step(false)
+pressKey(plan, "Down")
+step(false)
+pressKey(plan, "Shift+Down")
+step(false)
+println(appointment(plan, 0))

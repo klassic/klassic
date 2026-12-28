@@ -24,7 +24,10 @@ private def guiStain(id: Int): Unit = {
 // The contents of widget `id` have a new size.
 private def guiResized(id: Int): Unit = {
   // The size of these is the program's choice.
-  if(!guiIsCanvas(guiKind(id)) && !guiIsImage(guiKind(id))) {
+  if(guiIsFigure(id)) {
+    guiMeasureFigure(id)
+    guiFigureStale(id)
+  } else if(!guiIsCanvas(guiKind(id)) && !guiIsImage(guiKind(id))) {
     guiInts[id][pNaturalWide] = -1
   }
   guiStain(id)
@@ -99,7 +102,7 @@ private def guiGrowsWide(id: Int): Boolean = {
     val kind = numbers[pKind]
     if(kind == guiColumnKind || kind == guiRowKind || guiIsGrid(kind)) guiAnyGrowsWide(id)
     // `grow` means both directions for a canvas.
-    else if(guiIsCanvas(kind) && numbers[pGrow] > 0) true
+    else if(guiIsCanvas(kind) && numbers[pGrow] > 0 || guiSpreads(id)) true
     else if(guiIsRadioGroup(kind) || guiIsPanel(kind) || kind == guiButtonKind || guiIsCheckbox(kind) || guiIsSwitch(kind) || guiIsRadio(kind) || guiIsCanvas(kind) || guiIsLink(kind) || guiIsImage(kind) || guiIsNumber(kind)) false
     else if(kind == guiLabelKind) numbers[pWrap] == 1
     else if(guiIsSpacer(kind)) parent >= 0 && guiIsRow(guiKind(parent))

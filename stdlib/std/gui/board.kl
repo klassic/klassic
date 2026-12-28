@@ -1,0 +1,472 @@
+// ---- cards in columns
+
+// Which cards each column holds, from the top, by their numbers. `titles`, `details`
+// and `colors` are by number. `tops` is how far each column is scrolled. `state` has
+// whether the user drags a card, which one, by which point of it, where the mouse is,
+// and the column and the place it would go to; and the card under the mouse.
+record GuiBoard { id: Int; names: Array<String>; columns: Array<Array<Int>>; titles: Array<String>; details: Array<String>; colors: Array<String>; tops: Array<Int>; state: Array<Int>; boxes: Array<Array<Int>> }
+
+private val dealDrags = 0
+private val dealCard = 1
+private val dealGripX = 2
+private val dealGripY = 3
+private val dealX = 4
+private val dealY = 5
+private val dealColumn = 6
+private val dealPlace = 7
+private val dealHot = 8
+private val guiBoardHead = 40
+private val guiBoardGap = 12
+
+private val guiBoards: Array<GuiBoard> = Array#empty()
+
+private def guiBoardAt(id: Int): Int = {
+  mutable at = if(guiMakesBoard) guiBoards.size() - 1 else -1
+  while(at >= 0 && guiBoards[at].id != id) {
+    at -= 1
+  }
+  at
+}
+
+private def guiBoardOf(board: Widget): GuiBoard = {
+  val at = guiBoardAt(guiCheck(board))
+  if(at < 0) {
+    __fail("gui: this widget is not a board")
+  }
+  guiBoards[at]
+}
+
+// Cards in `columns`, for work that goes from one to the next. The user drags them, or
+// moves them with Shift and the arrow keys. `selected`, `select`, `onSelect` and
+// `onActivate` work with the numbers that `addCard` answers.
+def board(parent: Widget, columns: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = {
+  if(size(columns) == 0) {
+    __fail("gui: a board has at least one column")
+  }
+  guiMakesBoard = true
+  val id = guiNewFigure(parent, guiBoardFigure, "", -1, [])
+  val made = GuiBoard { id; names = Array#fromList(columns); columns = Array#empty(); titles = Array#empty(); details = Array#empty(); colors = Array#empty(); tops = Array#new(size(columns), 0); state = Array#fromList([0, -1, 0, 0, 0, 0, 0, 0, -1]); boxes = Array#empty() }
+  foreach(name in columns) {
+    made.columns.push(Array#empty())
+  }
+  guiBoards.push(made)
+  guiInts[id][pGrow] = 1
+  guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
+  guiOn(id, aMouse, () => guiBoardMouse(made, guiNextMouse()))
+  guiOn(id, aKey, () => guiBoardKey(made, guiNextKey()))
+  guiInts[id][pLow] = 1
+  guiInts[id][pHigh] = 1
+  guiFigureChanged(id)
+  Widget { id }
+}
+
+private def guiBoardColumn(made: GuiBoard, column: Int): Int = if(column >= 0 && column < made.names.size()) column else __fail("gui: there is no column #{column}")
+
+// The column that a card is in, or -1 for one that has been removed.
+private def guiColumnWith(made: GuiBoard, card: Int): Int = {
+  mutable at = made.columns.size() - 1
+  while(at >= 0 && !guiContains(made.columns[at], card)) {
+    at -= 1
+  }
+  at
+}
+
+private def guiCardOf(made: GuiBoard, card: Int): Int = if(guiColumnWith(made, card) >= 0) card else __fail("gui: there is no card #{card}")
+
+// Put a card at the end of a column and answer its number. `detail` stands small below
+// the title, and `color` marks the card.
+def addCard(board: Widget, column: Int, title: String, detail: String = "", color: String = ""): Int = {
+  val made = guiBoardOf(board)
+  guiBoardColumn(made, column)
+  if(color != "") {
+    guiRgb(color)
+    ()
+  }
+  made.titles.push(title)
+  made.details.push(detail)
+  made.colors.push(color)
+  made.columns[column].push(made.titles.size() - 1)
+  guiFigureChanged(made.id)
+  made.titles.size() - 1
+}
+
+def setCard(board: Widget, card: Int, title: String, detail: String = "", color: String = ""): Unit = {
+  val made = guiBoardOf(board)
+  guiCardOf(made, card)
+  if(color != "") {
+    guiRgb(color)
+    ()
+  }
+  made.titles[card] = title
+  made.details[card] = detail
+  made.colors[card] = color
+  guiFigureChanged(made.id)
+}
+
+def cardTitle(board: Widget, card: Int): String = {
+  val made = guiBoardOf(board)
+  made.titles[guiCardOf(made, card)]
+}
+
+// Take a card away. The numbers of the others stay.
+def removeCard(board: Widget, card: Int): Unit = {
+  val made = guiBoardOf(board)
+  guiTakeOut(made.columns[guiColumnWith(made, guiCardOf(made, card))], card)
+  if(guiInts[made.id][pValue] == card) {
+    guiInts[made.id][pValue] = -1
+  }
+  if(made.state[dealCard] == card) {
+    made.state[dealDrags] = 0
+  }
+  guiFigureChanged(made.id)
+}
+
+// Put a card at `place` of a column, or at its end with -1.
+def moveCard(board: Widget, card: Int, column: Int, place: Int = -1): Unit = {
+  val made = guiBoardOf(board)
+  guiCardOf(made, card)
+  guiBoardColumn(made, column)
+  guiPutCard(made, card, column, if(place < 0) made.titles.size() else place)
+}
+
+// The column that a card is in, and the cards of a column from the top.
+def cardColumn(board: Widget, card: Int): Int = {
+  val made = guiBoardOf(board)
+  guiColumnWith(made, guiCardOf(made, card))
+}
+
+def cards(board: Widget, column: Int): List<Int> = {
+  val made = guiBoardOf(board)
+  Array#toList(made.columns[guiBoardColumn(made, column)])
+}
+
+// Call `handler` with the number of a card that the user has moved.
+def onMoveCard(board: Widget, handler: (Int) => Unit): Unit = {
+  val made = guiBoardOf(board)
+  guiOn(made.id, aDrop, () => handler(made.state[dealCard]))
+}
+
+private def guiPutCard(made: GuiBoard, card: Int, column: Int, place: Int): Unit = {
+  guiTakeOut(made.columns[guiColumnWith(made, card)], card)
+  val into = made.columns[column]
+  into.push(card)
+  mutable at = into.size() - 1
+  while(at > place) {
+    into[at] = into[at - 1]
+    into[at - 1] = card
+    at -= 1
+  }
+  guiFigureChanged(made.id)
+}
+
+private def guiTakeCard(id: Int, card: Int): Unit = {
+  val made = guiBoards[guiBoardAt(id)]
+  if(card != -1) {
+    guiCardOf(made, card)
+    guiUncoverCard(made, card)
+  }
+  guiInts[id][pValue] = card
+  guiFigureChanged(id)
+}
+
+private def guiSaysBoard(id: Int): String = if(guiBoardAt(id) < 0) "" else {
+  val made = guiBoards[guiBoardAt(id)]
+  val card = guiInts[made.id][pValue]
+  if(card < 0) join(Array#toList(made.names), ", ") else {
+    val column = guiColumnWith(made, card)
+    made.titles[card] + (if(made.details[card] == "") "" else ", " + made.details[card]) + ", " + (if(column < 0) "" else made.names[column])
+  }
+}
+
+// ---- drawing it
+
+private def guiBoardWide(made: GuiBoard): Int = guiMost((guiInts[made.id][pW] - guiBoardGap * (made.names.size() - 1)) / made.names.size(), 40)
+
+private def guiCardLines(made: GuiBoard, card: Int): Array<String> = guiWrapped(made.titles[card], 10, false, guiBoardWide(made) - 40, 3)
+private def guiCardTall(made: GuiBoard, card: Int): Int = 20 + guiMost(guiCardLines(made, card).size(), 1) * 18 + (if(made.details[card] == "") 0 else 18) + (if(made.colors[card] == "") 0 else 11)
+
+// How high the cards of a column are together
+private def guiCardsTall(made: GuiBoard, column: Int): Int = {
+  mutable tall = 8
+  foreach(card in made.columns[column]) {
+    tall += guiCardTall(made, card) + 8
+  }
+  tall
+}
+
+private def guiLowestCard(made: GuiBoard, column: Int): Int = guiMost(guiCardsTall(made, column) + guiBoardHead - guiInts[made.id][pH], 0)
+
+private def guiDrawBoard(id: Int): Unit = {
+  val made = guiBoards[guiBoardAt(id)]
+  val state = made.state
+  val height = guiInts[id][pH]
+  val wide = guiBoardWide(made)
+  val ground = guiMix(guiToneOf(toneText), guiBehind(id), 5)
+  guiNoBoxes(made.boxes)
+  mutable column = 0
+  while(column < made.names.size()) {
+    val left = column * (wide + guiBoardGap)
+    val target = state[dealDrags] == 1 && state[dealColumn] == column
+    val shade = if(target) guiMix(guiToneOf(toneAccent), ground, 8) else ground
+    made.tops[column] = guiBetween(made.tops[column], 0, guiLowestCard(made, column))
+    guiPutPath(id, guiRound(double(left), 0.0, double(wide), double(height), 10.0), 0.0, shade)
+    mutable y = guiBoardHead - made.tops[column]
+    mutable place = 0
+    foreach(card in made.columns[column]) {
+      if(state[dealDrags] == 0 || card != state[dealCard]) {
+        if(target && place == state[dealPlace]) {
+          y += guiDrawGap(made, left, y, wide)
+        }
+        guiDrawCard(made, card, left + 8, y, wide - 16, false)
+        made.boxes.push(Array#fromList([card, column, y, guiCardTall(made, card)]))
+        y += guiCardTall(made, card) + 8
+        place += 1
+      }
+    }
+    if(target && place <= state[dealPlace]) {
+      guiDrawGap(made, left, y, wide)
+      ()
+    }
+    // The name over what is scrolled out, and an edge below
+    guiPutPath(id, guiRound(double(left), 0.0, double(wide), double(guiBoardHead) - 4.0, 10.0), 0.0, shade)
+    guiPutBox(id, double(left), 12.0, double(wide), double(guiBoardHead) - 14.0, shade)
+    guiPutBox(id, double(left) + 8.0, double(height) - 8.0, double(wide) - 16.0, 8.0, shade)
+    val count = "#{made.columns[column].size()}"
+    val name = guiFigureCut(made.names[column], 10, true, wide - 40 - textWidth(count, 9))
+    guiFigureInk(id, left + 14, 20, name, 10, true, guiToneOf(toneText))
+    guiFigureInk(id, left + wide - 14 - textWidth(count, 9), 20, count, 9, false, guiToneOf(toneMuted))
+    if(guiLowestCard(made, column) > 0) {
+      val room = height - guiBoardHead - 8
+      val long = guiMost(room * room / guiMost(guiCardsTall(made, column), 1), 20)
+      guiPutPath(id, guiRound(double(left + wide) - 6.0, double(guiBoardHead + (room - long) * made.tops[column] / guiLowestCard(made, column)), 4.0, double(long), 2.0), 0.0, guiToneOf(toneEdge))
+    }
+    column += 1
+  }
+  if(state[dealDrags] == 1) {
+    guiDrawCard(made, state[dealCard], state[dealX] - state[dealGripX], state[dealY] - state[dealGripY], wide - 16, true)
+  } else if(guiFigureFocused(id) && guiInts[id][pValue] < 0) {
+    guiFigureFrame(id, 0, 0, guiInts[id][pW], height, 10)
+  }
+}
+
+// Where a card that is dragged would go
+private def guiDrawGap(made: GuiBoard, left: Int, y: Int, wide: Int): Int = {
+  val tall = guiCardTall(made, made.state[dealCard])
+  guiPutPath(made.id, guiRound(double(left) + 9.0, double(y) + 1.0, double(wide) - 18.0, double(tall) - 2.0, 7.0), 1.5, guiMix(guiToneOf(toneAccent), guiBehind(made.id), 55))
+  tall + 8
+}
+
+private def guiDrawCard(made: GuiBoard, card: Int, left: Int, top: Int, wide: Int, floats: Boolean): Unit = {
+  val id = made.id
+  val tall = guiCardTall(made, card)
+  if(top + tall > 0 && top < guiInts[id][pH]) {
+    val chosen = guiInts[id][pValue] == card
+    val x = double(left)
+    val y = double(top)
+    if(floats) {
+      guiPutPath(id, guiRound(x - 2.0, y + 1.0, double(wide) + 4.0, double(tall) + 4.0, 9.0), 0.0, guiMix(0, guiBehind(id), if(guiDark) 45 else 16))
+    }
+    guiPutPath(id, guiRound(x, y, double(wide), double(tall), 7.0), 0.0, guiToneOf(if(chosen) toneAccent else if(made.state[dealHot] == card) toneEdge else toneBorder))
+    val edge = if(chosen) 2.0 else 1.0
+    guiPutPath(id, guiRound(x + edge, y + edge, double(wide) - 2.0 * edge, double(tall) - 2.0 * edge, 7.0 - edge), 0.0, guiToneOf(toneCard))
+    mutable line = top + 10
+    if(made.colors[card] != "") {
+      guiPutPath(id, guiRound(x + 12.0, y + 11.0, 32.0, 5.0, 2.5), 0.0, guiShade(guiRgb(made.colors[card]), 0))
+      line += 11
+    }
+    foreach(words in guiCardLines(made, card)) {
+      guiFigureInk(id, left + 12, line + 9, words, 10, false, guiToneOf(toneText))
+      line += 18
+    }
+    if(made.details[card] != "") {
+      guiFigureInk(id, left + 12, line + 9, guiFigureCut(made.details[card], 9, false, wide - 24), 9, false, guiToneOf(toneMuted))
+    }
+  }
+}
+
+// ---- working with it
+
+private def guiCardUnder(made: GuiBoard, x: Int, y: Int): Int = {
+  val wide = guiBoardWide(made)
+  mutable at = if(y < guiBoardHead) -1 else made.boxes.size() - 1
+  while(at >= 0) {
+    val box = made.boxes[at]
+    val left = box[1] * (wide + guiBoardGap) + 8
+    if(x >= left && x < left + wide - 16 && y >= box[2] && y < box[2] + box[3]) {
+      return at
+    }
+    at -= 1
+  }
+  -1
+}
+
+private def guiPickCard(made: GuiBoard, card: Int): Unit = if(guiInts[made.id][pValue] != card) {
+  guiInts[made.id][pValue] = card
+  guiFigureChanged(made.id)
+  guiRaise(made.id, aMain)
+}
+
+// Where the card goes that the mouse holds: among the others by its middle
+private def guiAimCard(made: GuiBoard, x: Int, y: Int): Unit = {
+  val state = made.state
+  val card = state[dealCard]
+  val middle = y - state[dealGripY] + guiCardTall(made, card) / 2
+  state[dealX] = x
+  state[dealY] = y
+  state[dealColumn] = guiBetween(x / (guiBoardWide(made) + guiBoardGap), 0, made.names.size() - 1)
+  mutable place = 0
+  mutable top = guiBoardHead - made.tops[state[dealColumn]]
+  foreach(other in made.columns[state[dealColumn]]) {
+    if(other != card) {
+      val tall = guiCardTall(made, other)
+      if(top + tall / 2 < middle) {
+        place += 1
+      }
+      top += tall + 8
+    }
+  }
+  state[dealPlace] = place
+}
+
+private def guiBoardMouse(made: GuiBoard, event: MouseEvent): Unit = if(guiInts[made.id][pEnabled] == 1) {
+  val id = made.id
+  val state = made.state
+  val box = guiCardUnder(made, event.x, event.y)
+  if(event.action == "wheel") {
+    val column = guiBetween(event.x / (guiBoardWide(made) + guiBoardGap), 0, made.names.size() - 1)
+    made.tops[column] = guiBetween(made.tops[column] - event.wheel * 48, 0, guiLowestCard(made, column))
+    guiFigureStale(id)
+  } else if(event.action == "press" && event.button == "left") {
+    guiFigureAt(id).state[3] = 0
+    guiFigureStale(id)
+    state[dealCard] = if(box < 0) -1 else made.boxes[box][0]
+    guiPickCard(made, state[dealCard])
+    if(box >= 0) {
+      state[dealGripX] = event.x - made.boxes[box][1] * (guiBoardWide(made) + guiBoardGap) - 8
+      state[dealGripY] = event.y - made.boxes[box][2]
+      state[dealX] = event.x
+      state[dealY] = event.y
+      if(event.clicks == 2) {
+        guiRaise(id, aActivate)
+      }
+    }
+  } else if(event.action == "drag" && state[dealCard] >= 0) {
+    // A hand that shakes moves nothing.
+    val far = abs(event.x - state[dealX]) + abs(event.y - state[dealY]) > 5
+    if(state[dealDrags] == 1 || far) {
+      state[dealDrags] = 1
+      if(event.y < guiBoardHead) {
+        made.tops[state[dealColumn]] = guiMost(made.tops[state[dealColumn]] - 10, 0)
+      } else if(event.y > guiInts[id][pH] - 20) {
+        made.tops[state[dealColumn]] = guiFewest(made.tops[state[dealColumn]] + 10, guiLowestCard(made, state[dealColumn]))
+      }
+      guiAimCard(made, event.x, event.y)
+      guiFigureStale(id)
+    }
+  } else if(event.action == "release" && state[dealDrags] == 1) {
+    state[dealDrags] = 0
+    guiGiveCard(made, state[dealCard], state[dealColumn], state[dealPlace])
+  } else if(state[dealDrags] == 0) {
+    val hot = if(event.action == "leave" || box < 0) -1 else made.boxes[box][0]
+    if(state[dealHot] != hot) {
+      state[dealHot] = hot
+      guiFigureStale(id)
+    }
+  }
+}
+
+private def guiPlaceIn(cards: Array<Int>, card: Int): Int = {
+  mutable at = cards.size() - 1
+  while(at >= 0 && cards[at] != card) {
+    at -= 1
+  }
+  at
+}
+
+// The user has moved a card.
+private def guiGiveCard(made: GuiBoard, card: Int, column: Int, place: Int): Unit = {
+  val before = guiColumnWith(made, card)
+  val at = guiPlaceIn(made.columns[before], card)
+  guiPutCard(made, card, column, place)
+  if(before != column || at != guiPlaceIn(made.columns[column], card)) {
+    made.state[dealCard] = card
+    guiUncoverCard(made, card)
+    guiRaise(made.id, aDrop)
+  }
+}
+
+private def guiUncoverCard(made: GuiBoard, card: Int): Unit = if(guiInts[made.id][pH] > guiBoardHead) {
+  val column = guiColumnWith(made, card)
+  mutable top = 0
+  mutable found = false
+  foreach(other in made.columns[column]) {
+    found = found || other == card
+    if(!found) {
+      top += guiCardTall(made, other) + 8
+    }
+  }
+  val low = top + guiCardTall(made, card) + 16 + guiBoardHead - guiInts[made.id][pH]
+  made.tops[column] = guiFewest(guiMost(made.tops[column], low), top)
+}
+
+private def guiBoardKey(made: GuiBoard, event: KeyEvent): Unit = {
+  val id = made.id
+  val key = event.key
+  val card = guiInts[id][pValue]
+  guiFigureAt(id).state[3] = 1
+  guiFigureStale(id)
+  if(key == "Escape") {
+    if(made.state[dealDrags] == 1) {
+      made.state[dealDrags] = 0
+      made.state[dealCard] = -1
+    } else {
+      guiLeaveDialog(id)
+    }
+  }
+  else if(guiInts[id][pEnabled] == 0) ()
+  else if(key == "Enter" || key == "Space") guiRaise(id, aActivate)
+  else {
+    val across = if(key == "Left") -1 else if(key == "Right") 1 else 0
+    val down = if(key == "Up") -1 else if(key == "Down") 1 else 0
+    if(across != 0 || down != 0) {
+      if(card < 0) guiFirstCard(made) else {
+        val column = guiColumnWith(made, card)
+        val place = guiPlaceIn(made.columns[column], card)
+        val next = column + across
+        if(event.shift) {
+          if(next >= 0 && next < made.names.size() && place + down >= 0 && (across != 0 || place + down < made.columns[column].size())) {
+            guiGiveCard(made, card, next, place + down)
+          }
+        } else if(down != 0) {
+          if(place + down >= 0 && place + down < made.columns[column].size()) {
+            guiTurnToCard(made, made.columns[column][place + down])
+          }
+        } else {
+          // The next column that has any
+          mutable to = next
+          while(to >= 0 && to < made.names.size() && made.columns[to].size() == 0) {
+            to += across
+          }
+          if(to >= 0 && to < made.names.size()) {
+            guiTurnToCard(made, made.columns[to][guiFewest(place, made.columns[to].size() - 1)])
+          }
+        }
+      }
+    }
+  }
+}
+
+private def guiTurnToCard(made: GuiBoard, card: Int): Unit = {
+  guiUncoverCard(made, card)
+  guiPickCard(made, card)
+}
+
+private def guiFirstCard(made: GuiBoard): Unit = {
+  mutable column = 0
+  while(column < made.names.size() && made.columns[column].size() == 0) {
+    column += 1
+  }
+  if(column < made.names.size()) {
+    guiTurnToCard(made, made.columns[column][0])
+  }
+}
