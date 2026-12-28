@@ -200,6 +200,7 @@ pub(super) struct Runtime {
     /// which the running full collection stops taking new ones.
     pub(super) old_lab_tail_bytes: u64,
     pub(super) old_lab_tail_limit: u64,
+    pub(super) old_lab_used_from: u64,
     pub(super) old_run_bytes: u64,
     pub(super) old_runs_rejected: u64,
     pub(super) old_neutralized: u64,
@@ -507,6 +508,12 @@ pub(super) struct Runtime {
     pub(super) young_marks_started: u64,
     pub(super) young_marks_completed: u64,
     pub(super) young_marks_abandoned: u64,
+    /// Times the Young semispace grew instead of waiting for the lane.
+    pub(super) young_extensions: u64,
+    /// Heap offsets up to which the scanner thread touched Young, and Old
+    /// behind its frontier (`touch_ahead.rs`).
+    pub(super) touched_young: u64,
+    pub(super) touched_old: u64,
     pub(super) young_marked: u64,
     /// The primary worker's next lane when both have work (collector lock).
     pub(super) mark_lane_turn: u64,
@@ -597,6 +604,16 @@ pub(super) struct Runtime {
     /// `young_marks_started` when this mutator marked its whole TLAB page.
     pub(super) black_page: u64,
     pub(super) window: u64,
+    pub(super) paid: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_copy_pages: [u64; 8],
+    /// Mutator pages with copies in the open relocation phase, and the ends
+    /// of both copy chains as of the last pass over them (`scan.rs`).
+    pub(super) copy_pages: u64,
+    pub(super) seen_a: u64,
+    pub(super) seen_b: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_copy_pages: [u64; 8],
     /// `threads::sum_allocated`, as of its last call.
     pub(super) allocated_total: u64,
     /// The next collection must be Full because a large allocation did
@@ -614,14 +631,22 @@ pub(super) struct Runtime {
     pub(super) young_pressure_trace: u64,
     /// The pending large allocation's collection retry stage.
     pub(super) large_retry: u64,
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_before_threads: [u64; 8],
     /// The thread records, after every scalar a pause reads so that they
     /// keep the offsets (and pages) they had before threads existed.
     pub(super) threads: [u64; threads::MAX_THREADS as usize * threads::RECORD_WORDS],
+    /// Keeps the words around it off this cache line (`isolate`).
+    pub(super) pad_after_threads: [u64; 8],
     /// Relocation scan frontier of each mutator allocation page, while the
     /// geometry has at most this many Young pages (else the metadata
     /// mapping holds the array: `Layout::young_scan_top`).
     pub(super) young_scan_top: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     pub(super) young_scan_epoch: u64,
+    /// Per heap page, `young_scan_epoch` when a mutator last copied an object
+    /// into it (`scan::note_mutator_copy`). Spilled like `young_scan_top`
+    /// (`Layout::young_copies`).
+    pub(super) young_copies: [u64; geometry::RUNTIME_HEAP_PAGES as usize],
     /// Per Old page (from `YOUNG_END`), the first remembered epoch after a
     /// sparse Old move took the page's holders elsewhere
     /// (`remset_lease.rs`). Written in the move's pause with every mutator
@@ -662,6 +687,8 @@ pub(super) struct Runtime {
     pub(super) reserve: reserve::State,
     /// Time-based pacing and its `--gc-log` accounting (`pace.rs`).
     pub(super) pace: pace::State,
+    /// The heap offset up to which Young is committed (`on_demand.rs`).
+    pub(super) young_usable: u64,
 }
 
 /// The third collector thread's private state (`scanner.rs`).

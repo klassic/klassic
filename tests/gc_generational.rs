@@ -629,6 +629,35 @@ fn collection_literal_roots_survive_recursive_relocation() {
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+/// Run a program until its statistics say that it `reached` what the test is
+/// about, five times at most. For what depends on the order in which several
+/// threads copy: the page of an object, say, and with it whether that page can
+/// move. Every run must succeed and print the same.
+fn run_until(
+    path: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+    reached: impl Fn(&std::collections::HashMap<&str, u64>) -> bool,
+) -> Output {
+    let mut last: Option<Output> = None;
+    for _ in 0..5 {
+        let run = run_built(path, args, Some(timeout));
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        if let Some(last) = &last {
+            assert_eq!(run.stdout, last.stdout, "{stderr}");
+        }
+        let done = reached(&json_gc_summary(
+            stderr.lines().next().expect("summary record"),
+        ));
+        last = Some(run);
+        if done {
+            break;
+        }
+    }
+    last.expect("a run")
+}
+
 fn run_built(path: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Output {
     let mut command = Command::new(path);
     command.args(args);
@@ -1333,10 +1362,11 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         String::from_utf8_lossy(&result.stderr)
     );
     let runs = [1, 2, 8].map(|mutators| {
-        run_built(
+        run_until(
             &output,
             &vec!["worker"; mutators],
-            Some(std::time::Duration::from_secs(60)),
+            std::time::Duration::from_secs(60),
+            |gc| gc["old_sparse_moved_objects"] > 0,
         )
     });
     let _ = fs::remove_file(output);

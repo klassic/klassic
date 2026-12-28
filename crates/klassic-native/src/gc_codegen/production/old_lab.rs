@@ -6,9 +6,9 @@
 //! object-start bits, mark bits and payload lines were written by several
 //! threads at once. In a full collection, which copies every live Old
 //! object, each GC worker now reserves `CHUNK` bytes at a time and fills
-//! the chunk from the bottom (`alloc`); a mutator's copy still reserves
-//! its own footprint, and so does every copy of a Young flip, whose
-//! placement the sparse page moves of the next Old mark depend on.
+//! the chunk from the bottom (`alloc`), and so it does with the promotions
+//! of a Young flip as long as Old has room for the tails (`at_young_flip`).
+//! A mutator's copy still reserves its own footprint.
 //!
 //! The chunk lies above the Old scan frontier, so the Cheney pass visits
 //! it like any promoted object. Its unfilled tail is zero: the scan sees
@@ -28,7 +28,9 @@
 //! `end` (release) and `close` reads `end` (acquire) before `top`, so a
 //! closer never pairs the old chunk's end with the new chunk's top.
 use super::header::ObjectHeader;
-use super::{HeapGeometry, Labels, RT_HEAP_BASE, RT_OLD_BASE, RT_OLD_TOP, Runtime, d};
+use super::{
+    HeapGeometry, Labels, RT_HEAP_BASE, RT_OLD_BASE, RT_OLD_TOP, Runtime, d, store_rt_imm,
+};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
 
@@ -69,6 +71,13 @@ pub(super) const LABS: [Lab; 3] = [WORKER, AUX, SCANNER];
 
 pub(super) const TAIL_BYTES: usize = offset_of!(Runtime, old_lab_tail_bytes);
 const TAIL_LIMIT: usize = offset_of!(Runtime, old_lab_tail_limit);
+/// The Old frontier from which on workers fill buffers.
+const USED_FROM: usize = offset_of!(Runtime, old_lab_used_from);
+/// What a Young flip promotes object by object before it uses buffers. A few
+/// promotions stay dense at the frontier: the pages that a sparse move can
+/// retire are chosen from that layout. Many would have the copiers contend for
+/// the frontier.
+const DENSE_BYTES: u64 = 1 << 20;
 
 /// A full flip begins: let its buffers leave as much unused as the
 /// relocation reserve holds. A scan that keeps up with a copier closes a
@@ -78,6 +87,47 @@ pub(super) fn at_full_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.load_ptr(R::V0, R::V3, d(TAIL_BYTES));
     a.add_reg_u64(R::V0, g.reserve_bytes);
     a.store_ptr(R::V3, d(TAIL_LIMIT), R::V0);
+    store_rt_imm(a, USED_FROM, 0);
+}
+
+/// In an Old-only flip's stop: every copy goes to the shared frontier.
+pub(super) fn at_old_only_flip<E: PortableAsm>(a: &mut E) {
+    store_rt_imm(a, USED_FROM, i64::MAX as u64);
+}
+
+/// In a Young flip's stop, after the decision to flip Young alone. The tails
+/// come out of the room that the promotions leave below the capacity, so
+/// what the relocation reserve holds stays with the evacuation copies.
+/// Clobbers V0 and V1.
+pub(super) fn at_young_flip<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let none = a.create_text_label();
+    let save = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_BASE));
+    a.add_reg_u64(R::V0, g.old_capacity);
+    a.load_ptr(R::V1, R::V3, d(RT_OLD_TOP));
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, none);
+    a.sub_reg_reg(R::V0, R::V1);
+    a.load_ptr(R::V1, R::V3, d(super::young_lane::PROMOTION_BOUND));
+    // Each buffer may be closed once more after the limit is reached.
+    a.add_reg_imm32(R::V1, LABS.len() as i32 * CHUNK);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, none);
+    a.sub_reg_reg(R::V0, R::V1);
+    a.mov_imm64(R::V1, g.reserve_bytes);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Below, save);
+    a.mov_reg_reg(R::V0, R::V1);
+    a.jmp_label(save);
+    a.bind_text_label(none);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(save);
+    a.load_ptr(R::V1, R::V3, d(TAIL_BYTES));
+    a.add_reg_reg(R::V0, R::V1);
+    a.store_ptr(R::V3, d(TAIL_LIMIT), R::V0);
+    a.load_ptr(R::V0, R::V3, d(RT_OLD_TOP));
+    a.add_reg_u64(R::V0, DENSE_BYTES);
+    a.store_ptr(R::V3, d(USED_FROM), R::V0);
 }
 
 /// In `copy::promote_copy`, owner only: V2 = footprint (preserved), V1 =
@@ -97,12 +147,6 @@ pub(super) fn alloc<E: PortableAsm>(
     let close_refill = a.create_text_label();
     let take = a.create_text_label();
     let retry = a.create_text_label();
-    // Only a full collection copies into buffers: a Young flip places
-    // each promotion at the frontier, the layout the sparse page moves
-    // and reused runs of the next Old mark are chosen from.
-    a.load_ptr(R::V0, R::V3, d(super::RT_FULL));
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, shared);
     // An object of more than half a chunk takes the shared frontier.
     a.cmp_reg_imm32(R::V2, CHUNK / 2);
     a.jcc_label(C::Above, shared);
@@ -137,10 +181,15 @@ pub(super) fn alloc<E: PortableAsm>(
     a.load_ptr(R::V9, R::V3, d(TAIL_LIMIT));
     a.cmp_reg_reg(R::V7, R::V9);
     a.jcc_label(C::AboveOrEqual, shared);
+    a.load_ptr(R::V7, R::V3, d(TAIL_BYTES));
+    a.load_ptr(R::V9, R::V3, d(TAIL_LIMIT));
     a.mov_reg_reg(R::V8, R::V3);
     a.add_reg_imm32(R::V8, d(RT_OLD_TOP));
     a.bind_text_label(retry);
     a.load_ptr(R::V6, R::V3, d(RT_OLD_TOP));
+    a.load_ptr(R::V7, R::V3, d(USED_FROM));
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::Below, shared);
     a.mov_reg_reg(R::V7, R::V6);
     a.add_reg_imm32(R::V7, CHUNK);
     // A chunk ends at the next heap page boundary when the copy fits

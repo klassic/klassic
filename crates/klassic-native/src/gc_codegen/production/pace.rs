@@ -46,7 +46,8 @@
 //! `pace_counter` = 1 when the cycle counter paces), and the lock-hold time
 //! of every mutator quantum, from acquiring the collector lock to the
 //! release or to a phase finish it starts, whichever is first (`assists`,
-//! `assist_total_ns`, `assist_max_ns`, and `assist_overruns` for holds
+//! `assist_total_ns`, `assist_max_ns`, and `assist_overruns`, together
+//! `assist_overrun_total_ns`, for holds
 //! longer than four budgets; lock wait and a finish rendezvous are pause
 //! time, `pause.rs`). A quantum overruns by at most one chunk of work, but
 //! a thread preempted while it holds the lock, or a first-touch page fault
@@ -96,6 +97,7 @@ pub(super) struct State {
     assists: u64,
     /// Assists longer than `OVERRUN_BUDGETS` budgets (collector lock).
     overruns: u64,
+    overrun_total: u64,
     /// `--gc-log` retirement latency: the open job's phase close time,
     /// then the longest, total and count. Collector lock: `finish` and
     /// `reclaim_step` both run under it.
@@ -116,6 +118,7 @@ pub(super) const ASSIST_MAX: usize = STATE + offset_of!(State, assist_max);
 pub(super) const ASSIST_TOTAL: usize = STATE + offset_of!(State, assist_total);
 pub(super) const ASSISTS: usize = STATE + offset_of!(State, assists);
 pub(super) const OVERRUNS: usize = STATE + offset_of!(State, overruns);
+pub(super) const OVERRUN_TOTAL: usize = STATE + offset_of!(State, overrun_total);
 const RETIRE_START: usize = STATE + offset_of!(State, retire_start);
 pub(super) const RETIRE_MAX: usize = STATE + offset_of!(State, retire_max);
 pub(super) const RETIRE_TOTAL: usize = STATE + offset_of!(State, retire_total);
@@ -294,7 +297,7 @@ pub(super) fn assist_end<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a,
         ASSIST_START,
         [ASSIST_TOTAL, ASSIST_MAX, ASSISTS],
-        Some(OVERRUNS),
+        Some([OVERRUNS, OVERRUN_TOTAL]),
     );
 }
 
@@ -317,13 +320,14 @@ pub(super) fn retire_close<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     close(a, RETIRE_START, [RETIRE_TOTAL, RETIRE_MAX, RETIRES], None);
 }
 
-/// Fold `now - [start]` into `[total, max, count]` (and `overruns`) and
+/// Fold `now - [start]` into `[total, max, count]` (and count and sum of the
+/// `overruns`) and
 /// clear `start`, unless `start` is clear. Clobbers V0 and V1.
 fn close<E: PortableAsm>(
     a: &mut E,
     start: usize,
     [total, max, count]: [usize; 3],
-    overruns: Option<usize>,
+    overruns: Option<[usize; 2]>,
 ) {
     let done = a.create_text_label();
     let keep = a.create_text_label();
@@ -339,11 +343,14 @@ fn close<E: PortableAsm>(
     a.add_reg_reg(R::V1, R::V0);
     a.store_ptr(R::V3, d(total), R::V1);
     super::copy::bump(a, count, R::V1);
-    if let Some(overruns) = overruns {
+    if let Some([overruns, overrun_total]) = overruns {
         let within = a.create_text_label();
         a.cmp_reg_imm32(R::V0, imm(OVERRUN_BUDGETS * BUDGET_NS + 1));
         a.jcc_label(C::Below, within);
         super::copy::bump(a, overruns, R::V1);
+        a.load_ptr(R::V1, R::V3, d(overrun_total));
+        a.add_reg_reg(R::V1, R::V0);
+        a.store_ptr(R::V3, d(overrun_total), R::V1);
         a.bind_text_label(within);
     }
     a.load_ptr(R::V1, R::V3, d(max));

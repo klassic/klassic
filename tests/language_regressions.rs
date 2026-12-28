@@ -356,6 +356,22 @@ fn user_module_members_are_callable_qualified() {
 }
 
 #[test]
+fn everyday_list_methods_need_no_import() {
+    check(&[
+        Case {
+            source: "[1 2 3].mkString(\"-\")",
+            expect: Expect::Value("1-2-3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[[1] [2 3]].flatten()",
+            expect: Expect::Value("[1, 2, 3]"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn bool_scrutinee_match_must_be_exhaustive() {
     check(&[
         Case {
