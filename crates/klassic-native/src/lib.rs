@@ -2189,10 +2189,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using,
             body: Box::new(rename_scope_expr(*body, scope, locals)),
             cleanup: Box::new(rename_scope_expr(*cleanup, scope, locals)),
             span,
@@ -3170,10 +3172,12 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using,
             body: Box::new(desugar_extensions_with(*body, registry)),
             cleanup: Box::new(desugar_extensions_with(*cleanup, registry)),
             span,

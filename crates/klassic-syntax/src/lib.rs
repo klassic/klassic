@@ -1,6 +1,7 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
 mod few;
+mod resources;
 pub use few::Few;
 pub mod arguments;
 pub mod format;
@@ -488,6 +489,8 @@ pub enum Expr {
     Cleanup {
         body: Box<Expr>,
         cleanup: Box<Expr>,
+        /// Only an implicit close must return Unit.
+        using: bool,
         span: Span,
     },
     RecordConstructor {
@@ -2275,6 +2278,13 @@ fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> 
                     bracket.commas = true;
                 }
             }
+            // A contextual suffix can be an element in its own right,
+            // as in `[1 finally 3]` or `[1 finally()]`.
+            TokenKind::Identifier(word)
+                if word == "finally" && open.last().is_some_and(|bracket| bracket.collection) =>
+            {
+                found.insert(at);
+            }
             TokenKind::Plus | TokenKind::Minus => {
                 if at > 0
                     && at + 1 < tokens.len()
@@ -2503,8 +2513,30 @@ impl Parser {
     }
 
     fn parse_expression(&mut self) -> Result<Expr, Diagnostic> {
+        // A chain of suffixes associates to the right. Collect the bodies
+        // first so a long chain does not use one parser frame per suffix.
+        let mut expr = self.parse_before_cleanup()?;
+        let mut bodies = Vec::new();
+        let mut links = 0;
+        while let Some(at) = self.take_cleanup_suffix() {
+            check_links(&mut links, at)?;
+            bodies.push(expr);
+            expr = self.parse_before_cleanup()?;
+        }
+        for body in bodies.into_iter().rev() {
+            expr = Expr::Cleanup {
+                using: false,
+                span: body.span().merge(expr.span()),
+                body: Box::new(body),
+                cleanup: Box::new(expr),
+            };
+        }
+        Ok(expr)
+    }
+
+    fn parse_before_cleanup(&mut self) -> Result<Expr, Diagnostic> {
         self.consume_separators();
-        let expr = match self.peek().kind {
+        match self.peek().kind {
             TokenKind::Module => self.parse_module_header(),
             TokenKind::Import => self.parse_import_expression(),
             // Only intercept record *declarations* here. A record *literal*
@@ -2557,8 +2589,7 @@ impl Parser {
             TokenKind::While => self.parse_while_expression(),
             TokenKind::Break | TokenKind::Continue | TokenKind::Return => self.parse_exit(),
             _ => self.parse_assignment(),
-        }?;
-        self.parse_cleanup_suffix(expr)
+        }
     }
 
     fn parse_record_declaration(&mut self) -> Result<Expr, Diagnostic> {
@@ -3842,19 +3873,6 @@ impl Parser {
         Ok((expr, span))
     }
 
-    fn parse_cleanup_suffix(&mut self, expr: Expr) -> Result<Expr, Diagnostic> {
-        if !matches!(self.peek().kind, TokenKind::Cleanup) {
-            return Ok(expr);
-        }
-        let cleanup_token = self.bump().span;
-        let cleanup = self.parse_expression()?;
-        Ok(Expr::Cleanup {
-            span: expr.span().merge(cleanup_token).merge(cleanup.span()),
-            body: Box::new(expr),
-            cleanup: Box::new(cleanup),
-        })
-    }
-
     /// Take the word `private` in front of a definition. Everywhere else it is
     /// a name like any other.
     fn parse_private(&mut self) -> Result<bool, Diagnostic> {
@@ -4572,6 +4590,7 @@ impl Parser {
             }
         }
         let alone = kind != ExitKind::Return
+            || self.finally_block(self.index)
             || matches!(
                 self.peek().kind,
                 TokenKind::Newline
@@ -5270,6 +5289,9 @@ impl Parser {
 
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         match self.peek().kind.clone() {
+            TokenKind::Identifier(word) if word == "using" && self.using_ahead() => {
+                self.nested(Parser::parse_using)
+            }
             TokenKind::Int(value, kind) => {
                 let token = self.bump().span;
                 Ok(Expr::Int {
@@ -7230,7 +7252,13 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             field,
             span,
         },
-        Expr::Cleanup { body, cleanup, .. } => Expr::Cleanup {
+        Expr::Cleanup {
+            body,
+            cleanup,
+            using,
+            ..
+        } => Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,

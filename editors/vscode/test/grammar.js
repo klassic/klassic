@@ -53,6 +53,9 @@ async function main() {
   expect("Map#get(m, k)", "get", "support.function");
   expect("import std.list.{map}", "std.list", "entity.name.namespace");
   expect("xs match { case Some(v) => v }", "match", "keyword.control");
+  expect("using (val f = openFile(path)) { f.readAll() }", "using", "keyword.control");
+  expect("{ work() } finally { clean() }", "finally", "keyword.control");
+  expect("{ work() } cleanup { clean() }", "cleanup", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "if", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "e", "string.quoted");
   expect('"""a "b" #{if(c) d} e""" + 0b10', "if", "keyword.control");

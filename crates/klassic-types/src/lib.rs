@@ -3963,6 +3963,7 @@ impl TypeChecker {
                 Ok(self.fresh_var())
             }
             Expr::Cleanup {
+                using,
                 body,
                 cleanup,
                 span: _,
@@ -3972,7 +3973,16 @@ impl TypeChecker {
                 // It also runs when the body stops halfway.
                 std::mem::swap(&mut self.flow, &mut before);
                 self.forget_assigned_in(&[body]);
-                let _ = self.infer_expr(cleanup)?;
+                let result = self.infer_expr(cleanup)?;
+                if *using {
+                    self.enforce_assignable(Type::Unit, result, cleanup.span())
+                        .map_err(|_| {
+                            type_error(
+                                cleanup.span(),
+                                "`using` requires a `close()` method returning `Unit`",
+                            )
+                        })?;
+                }
                 self.flow = before;
                 self.forget_assigned_in(&[cleanup]);
                 Ok(self.resolve(&body_type))
@@ -9577,10 +9587,12 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using: *using,
             body: Box::new(substitute_expr_identifiers(body, substitutions)),
             cleanup: Box::new(substitute_expr_identifiers(cleanup, substitutions)),
             span: *span,

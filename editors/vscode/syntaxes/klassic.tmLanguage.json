@@ -122,7 +122,7 @@
       "patterns": [
         {
           "name": "keyword.control.klassic",
-          "match": "(?<![\\w'.])(?:if|else|then|while|foreach|in|match|case|break|continue|return|cleanup)(?![\\w'])"
+          "match": "(?<![\\w'.])(?:if|else|then|while|foreach|in|match|case|break|continue|return|cleanup|finally|using(?=\\s*\\())(?![\\w'])"
         },
         {
           "name": "storage.modifier.klassic",

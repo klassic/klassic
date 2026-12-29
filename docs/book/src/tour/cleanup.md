@@ -1,7 +1,70 @@
-# Cleanup Blocks
+# Resource Cleanup with `using` and `finally`
 
-`cleanup` runs after the associated expression finishes, similar to a
-`finally` clause:
+Use `using` to close a resource when you leave a block. Use `finally` for
+other work that must happen on the way out, such as deleting a temporary
+file.
+
+## Opening and closing a file
+
+```klassic
+import std.file
+
+val path = temporaryFile()
+val text = {
+  using (val output = createFile(path)) {
+    output.write("hello")
+  }
+  using (val input = openFile(path)) {
+    input.readAll()
+  }
+} finally {
+  delete(path)
+}
+println(text)  // hello
+```
+
+The first block closes the file and flushes the pending write before the
+second block opens it. The second block returns the text it read. Both
+`using` and `finally` preserve the value of the body, so `text` is still
+available after the file has been deleted.
+
+A `using` binding is a `val` scoped to the block. You can give it a type,
+as in `using (val input: File = openFile(path))`. To close a file you
+already have, write `using (input) { input.readAll() }`.
+
+See [`std.file`](../reference/stdlib-modules.md#stdfile) for more ways to
+open a file.
+
+## Other resources
+
+Any value with a callable `close(): Unit` method works, including one you
+define with an extension. You can omit the binding when the body needs no
+name for the value.
+
+```klassic
+record Trace { name: String }
+extension (this: Trace) {
+  def close(): Unit = println("close " + this.name)
+}
+
+val outer = Trace { name = "outer" }
+val answer = using (outer) {
+  using (Trace { name = "inner" }) { 42 }
+}
+println(answer)
+```
+
+This prints `close inner`, then `close outer`, then `42`. Each `using`
+evaluates its resource expression once. It closes that same value even if
+the body reassigns the variable that supplied it. If acquisition fails,
+the body is skipped and there is no resource to close. An enclosing
+`using` still closes its own resource.
+
+## Leaving a block
+
+`finally { ... }` and `cleanup { ... }` mean the same thing. The clause
+runs once when the expression before it finishes. Here it runs after the
+whole loop.
 
 ```klassic
 mutable i = 0
@@ -12,31 +75,15 @@ while(i < 10) {
 }
 ```
 
-The cleanup body runs once, after the `while` loop exits.
+A `break`, `continue` or `return` runs the cleanup for each block it
+leaves, from the inside out. A runtime error follows the same order.
 
-## Why use it?
+An enclosing [`attempt`](../reference/stdlib-modules.md#recovering-from-errors)
+receives the error after cleanup. If both the body and `close()` fail,
+`attempt` returns an `Err` with the error from `close()`. The same rule
+applies when a `finally` or `cleanup` clause fails.
 
-The most common idiom is "release this resource regardless of how the
-preceding expression ends":
-
-```klassic
-FileOutput#write("notes.txt", "hello")
-val content = {
-  FileInput#readAll("notes.txt")
-} cleanup {
-  FileOutput#delete("notes.txt")
-}
-println(content)
-```
-
-It also runs when `break`, `continue` or `return` leaves the expression.
-
-A runtime error runs the cleanup bodies around it as well, from the inside
-out. They run before
-[`attempt`](../reference/stdlib-modules.md#recovering-from-errors) answers with
-an `Err`. Where no `attempt` receives the error, its message is written first,
-and the program ends with status 1 after the last cleanup body.
-
-`exit(...)` and running out of memory end the program without any cleanup. An
-error on one thread ends the whole program and runs only the cleanup bodies of
-that thread.
+Without an enclosing `attempt`, Klassic reports the original error first,
+then any errors during cleanup, and exits with status 1. An uncaught error
+on one thread ends the whole program and runs only that thread's cleanup.
+`Process#exit` and running out of memory end the program without cleanup.

@@ -36,7 +36,7 @@ authority for this matrix.
 | `val` / `mutable` / assignment / compound assignment | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Lambdas and named recursive `def` | required | `README.md`, `tests/language_regressions.rs` | verified | `cargo test` |
 | `if`, `while`, `foreach`, ternary | required | `tests/language_regressions.rs` | verified | `cargo test` |
-| Cleanup expressions | required | `test-programs/cleanup-expression.kl`, `tests/language_regressions.rs` | verified | `cargo test`, sample-program harness |
+| Cleanup expressions (`cleanup`, `finally`) and resource blocks (`using`) | required | `test-programs/cleanup-expression.kl`, `tests/language_regressions.rs`, `tests/using.rs` | verified | `cargo test`, sample-program harness |
 | Placeholder desugaring (`_`) | required | `tests/language_regressions.rs` | verified | `cargo test` |
 | Records and record field selection | required | `test-programs/record.kl`, `tests/language_regressions.rs` | verified | `cargo test` |
 | Row polymorphism and record typing | required | `test-programs/future-features/record_inference.kl`, `tests/language_regressions.rs`, `crates/klassic-types/src/lib.rs` unit tests | verified | `cargo test`; nominal records can satisfy structural row field functions, and row field type mismatches after numeric use are rejected |

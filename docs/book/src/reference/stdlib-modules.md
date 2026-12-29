@@ -384,11 +384,11 @@ println(unwrap(attempt(() => port("80"))))   // 80
 ```
 
 `fail(message)` raises an error of your own, and `unwrap(r)` takes the
-value out of an `Ok` or fails with the message of an `Err`. `cleanup`
-clauses inside the block run when an error passes them, and what the
-block had already done, such as assignments and written files, stays
-done. Running out of memory or stack and `Process#exit` end the program
-all the same.
+value out of an `Ok` or fails with the message of an `Err`. Before
+`attempt` returns an `Err`, Klassic [runs the cleanup](../tour/cleanup.md)
+for each `using`, `finally` or `cleanup` block the error leaves. Assignments
+and files already written stay in place. Running out of memory and
+`Process#exit` end the program without cleanup.
 
 ### Chaining
 
@@ -907,8 +907,11 @@ withFile(openFile("log.txt"), (f) => {
 ```
 
 `openFile` reads, `createFile` writes a new or emptied file, `appendFile` writes
-at the end, and `updateFile` reads and writes anywhere. `withFile` closes the file
-afterwards, also after an error; without it, call `close()`.
+at the end, and `updateFile` reads and writes anywhere. `withFile` closes the
+file when the callback finishes. You can also use a [`using` block](../tour/cleanup.md)
+such as `using (val f = openFile(path)) { f.readAll() }`. Both forms close
+the file on error too. When managing a file yourself, call `close()` to
+flush pending writes and release the file.
 
 | Method | |
 |---|---|

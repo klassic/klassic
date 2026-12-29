@@ -358,7 +358,9 @@ When adding syntax or semantics:
 - `@test def name() = ...` is run by `klassic test`; `@deprecated("...")` warns
   at each use. `attempt(() => ...)` in `std.result` turns a run-time error into
   an `Err(message)`.
-- `cleanup { ... }` clauses run after the associated expression.
+- `finally { ... }` runs on exit from an expression. The older `cleanup`
+  spelling is still accepted. `using (val f = openFile(path)) { ... }`
+  evaluates its initializer once and calls `f.close()` on scope exit.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased. It is looked
   for next to the program, then in the packages of `klassic.toml`.
