@@ -492,7 +492,7 @@ private def guiStandardMenus(target: Long): Unit = {
 
 private def guiColorOf(rgb: Int): Long = sendDDDD(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"), double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
 
-private def guiFontOf(points: Double, bold: Boolean): Long = sendDD(objcClass("NSFont"), selector("systemFontOfSize:weight:"), points, if(bold) 0.3 else 0.0)
+private def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = sendDD(objcClass("NSFont"), selector(if(mono) "monospacedSystemFontOfSize:weight:" else "systemFontOfSize:weight:"), points, if(bold) 0.3 else 0.0)
 
 // Sizes are points of 72 to an inch elsewhere; here a point is one of the 96
 // that lengths are given in.
@@ -524,9 +524,9 @@ private def backendLineWidth(id: Int, words: String): Int = {
 // How far a small square beside a line of nine points is below its top
 private def guiSwatchDrop(): Double = 3.0
 
-private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
+private def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
   val pool = poolPush()
-  val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold), 0))
+  val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold, mono), 0))
   poolPop(pool)
   guiUp(extent.width)
 }
@@ -619,6 +619,7 @@ private def guiPaintView(id: Int, view: Long): Unit = {
 
 private def guiPaintShape(shape: guiShape): Unit = shape match {
   case GuiPath(steps, thickness, color) => guiInkPath(steps, thickness, guiShade(color, 0))
+  case GuiMonoWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold, true), guiShade(color, 0), x, y)
   case GuiWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold), guiShade(color, 0), x, y)
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)

@@ -7,6 +7,7 @@
 enum guiShape {
   case GuiPath(steps: Array<Double>, thickness: Double, color: Int)
   case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
+  case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
   case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
 }
 
@@ -228,6 +229,17 @@ private def guiArc(steps: Array<Double>, x: Double, y: Double, r: Double, begin:
 // A line of text whose upper left corner is at `x`, `y`; `size` is in points.
 def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
   guiDraw(canvas, GuiWords(double(x), double(y), words, size, bold, guiRgb(color)))
+
+// Draw a line in the system's fixed-pitch font. Characters outside that
+// font (such as ideographs and emoji) may use a wider fallback font.
+def drawMonoText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
+  guiDraw(canvas, GuiMonoWords(double(x), double(y), words, size, bold, guiRgb(color)))
+
+// How wide `drawMonoText` writes `words` in the same logical units.
+def monoTextWidth(words: String, size: Int, bold: Boolean = false): Int = {
+  guiStart()
+  backendTextWidth(words, size, bold, true)
+}
 
 // How wide `drawText` writes `words`.
 def textWidth(words: String, size: Int, bold: Boolean = false): Int = {
