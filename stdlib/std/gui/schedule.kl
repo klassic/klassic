@@ -2,36 +2,36 @@
 
 // One of a `schedule`: a date as "2026-12-31" and times as "09:30". `color` is as in
 // `setColor`.
-record Appointment { title: String; date: String; from: String; to: String; color: String }
+export record Appointment { title: String; date: String; from: String; to: String; color: String }
 
-private val guiHourTall = 48
-private val guiHoursWide = 52
-private val guiDaysTall = 50
+val guiHourTall = 48
+val guiHoursWide = 52
+val guiDaysTall = 50
 // What the mouse is doing: moving an appointment, moving its end, or choosing a time
-private val guiMovesItem = 1
-private val guiMovesEnd = 2
-private val guiTakesTime = 3
-private val guiMovesKnob = 4
+val guiMovesItem = 1
+val guiMovesEnd = 2
+val guiTakesTime = 3
+val guiMovesKnob = 4
 
 // `shown` is the first day, `items` are the appointments, "" as the date of one that
 // has been removed. `state` has at `planTop` how far it is scrolled, at `planMode` what the
 // mouse does, with which one, and to which day and minutes; at `planGrip` where that began.
-record GuiSchedule { box: Int; title: Widget; page: Int; days: Int; shown: Array<Int>; items: Array<Appointment>; state: Array<Int>; boxes: Array<Array<Int>> }
+export record GuiSchedule { box: Int; title: Widget; page: Int; days: Int; shown: Array<Int>; items: Array<Appointment>; state: Array<Int>; boxes: Array<Array<Int>> }
 
-private val planTop = 0
-private val planMode = 1
-private val planItem = 2
-private val planDay = 3
-private val planFrom = 4
-private val planTo = 5
-private val planGrip = 6
-private val planMoved = 7
-private val planHot = 8
+val planTop = 0
+val planMode = 1
+val planItem = 2
+val planDay = 3
+val planFrom = 4
+val planTo = 5
+val planGrip = 6
+val planMoved = 7
+val planHot = 8
 
-private val guiSchedules: Array<GuiSchedule> = Array#empty()
+val guiSchedules: Array<GuiSchedule> = Array#empty()
 
 // The place of a schedule by its box or by its page, or -1.
-private def guiScheduleAt(id: Int): Int = {
+def guiScheduleAt(id: Int): Int = {
   mutable at = if(guiMakesSchedule) guiSchedules.size() - 1 else -1
   while(at >= 0 && guiSchedules[at].box != id && guiSchedules[at].page != id) {
     at -= 1
@@ -39,7 +39,7 @@ private def guiScheduleAt(id: Int): Int = {
   at
 }
 
-private def guiScheduleOf(schedule: Widget): GuiSchedule = {
+def guiScheduleOf(schedule: Widget): GuiSchedule = {
   val at = guiScheduleAt(guiCheck(schedule))
   if(at < 0) {
     __fail("gui: this widget is not a schedule")
@@ -47,14 +47,14 @@ private def guiScheduleOf(schedule: Widget): GuiSchedule = {
   guiSchedules[at]
 }
 
-private def guiMinutes(time: String): Int = String#parseInt(substring(time, 0, 2)) * 60 + String#parseInt(substring(time, 3, 5))
-private def guiTimeAt(minutes: Int): String = guiTwo(minutes / 60) + ":" + guiTwo(minutes % 60)
+def guiMinutes(time: String): Int = String#parseInt(substring(time, 0, 2)) * 60 + String#parseInt(substring(time, 3, 5))
+def guiTimeAt(minutes: Int): String = guiTwo(minutes / 60) + ":" + guiTwo(minutes % 60)
 
 // A week, or fewer `days`, with its appointments at their hours. The user moves them
 // with the mouse and makes them longer or shorter at their lower edge, or with Shift
 // and the arrow keys. `selected`, `select`, `onSelect` and `onActivate` work with the
 // numbers that `addAppointment` answers, and `setDate` shows the days around a date.
-def schedule(parent: Widget, date: String = "", days: Int = 7, onSelect: (Int) => Unit = guiIgnore): Widget = {
+export def schedule(parent: Widget, date: String = "", days: Int = 7, onSelect: (Int) => Unit = guiIgnore): Widget = {
   if(days < 1 || days > 7) {
     __fail("gui: a schedule shows 1 to 7 days")
   }
@@ -93,7 +93,7 @@ def schedule(parent: Widget, date: String = "", days: Int = 7, onSelect: (Int) =
   box
 }
 
-private def guiShowFrom(made: GuiSchedule, day: Array<Int>): Unit = {
+def guiShowFrom(made: GuiSchedule, day: Array<Int>): Unit = {
   val first = if(made.days == 7) guiDayAway(day, -((guiWeekday(day[0], day[1], day[2]) - backendFirstDay() + 7) % 7)) else day
   if(first[0] >= 1 && first[0] <= 9998) {
     made.shown[0] = first[0]
@@ -108,9 +108,9 @@ private def guiShowFrom(made: GuiSchedule, day: Array<Int>): Unit = {
   }
 }
 
-private def guiTurnDays(made: GuiSchedule, by: Int): Unit = guiShowFrom(made, guiDayAway(made.shown, by * made.days))
+def guiTurnDays(made: GuiSchedule, by: Int): Unit = guiShowFrom(made, guiDayAway(made.shown, by * made.days))
 
-private def guiCheckAppointment(title: String, date: String, from: String, to: String, color: String): Appointment = {
+def guiCheckAppointment(title: String, date: String, from: String, to: String, color: String): Appointment = {
   if(date == "") {
     __fail("gui: an appointment has a date")
   }
@@ -125,29 +125,31 @@ private def guiCheckAppointment(title: String, date: String, from: String, to: S
 
 // Add an appointment and answer its number. It ends on the same day, at "24:00" at the
 // latest.
-def addAppointment(schedule: Widget, title: String, date: String, from: String, to: String, color: String = "accent"): Int = {
+export def addAppointment(schedule: Widget, title: String, date: String, from: String, to: String, color: String = "accent"): Int = {
   val made = guiScheduleOf(schedule)
   made.items.push(guiCheckAppointment(title, date, from, to, color))
   guiFigureChanged(made.page)
   made.items.size() - 1
 }
 
-private def guiItemOf(made: GuiSchedule, number: Int): Int = if(number >= 0 && number < made.items.size() && made.items[number].date != "") number else __fail("gui: there is no appointment #{number}")
+def guiItemOf(made: GuiSchedule, number: Int): Int = if(number >= 0 && number < made.items.size() && made.items[number].date != "") number else __fail("gui: there is no appointment #{number}")
 
-// An appointment as it is now, also after the user has moved it.
-def appointment(schedule: Widget, number: Int): Appointment = {
-  val made = guiScheduleOf(schedule)
-  made.items[guiItemOf(made, number)]
-}
+export {
+  // An appointment as it is now, also after the user has moved it.
+  def appointment(schedule: Widget, number: Int): Appointment = {
+    val made = guiScheduleOf(schedule)
+    made.items[guiItemOf(made, number)]
+  }
 
-def setAppointment(schedule: Widget, number: Int, title: String, date: String, from: String, to: String, color: String = "accent"): Unit = {
-  val made = guiScheduleOf(schedule)
-  made.items[guiItemOf(made, number)] = guiCheckAppointment(title, date, from, to, color)
-  guiFigureChanged(made.page)
+  def setAppointment(schedule: Widget, number: Int, title: String, date: String, from: String, to: String, color: String = "accent"): Unit = {
+    val made = guiScheduleOf(schedule)
+    made.items[guiItemOf(made, number)] = guiCheckAppointment(title, date, from, to, color)
+    guiFigureChanged(made.page)
+  }
 }
 
 // Take an appointment away. The numbers of the others stay.
-def removeAppointment(schedule: Widget, number: Int): Unit = {
+export def removeAppointment(schedule: Widget, number: Int): Unit = {
   val made = guiScheduleOf(schedule)
   made.items[guiItemOf(made, number)] = Appointment { title = ""; date = ""; from = "00:00"; to = "00:00"; color = "" }
   if(guiInts[made.page][pValue] == number) {
@@ -159,25 +161,27 @@ def removeAppointment(schedule: Widget, number: Int): Unit = {
   guiFigureChanged(made.page)
 }
 
-// The numbers of all appointments, in the order of their times.
-def appointments(schedule: Widget): List<Int> = Array#toList(guiInOrder(guiScheduleOf(schedule), "", "9999-12-31"))
+export {
+  // The numbers of all appointments, in the order of their times.
+  def appointments(schedule: Widget): List<Int> = Array#toList(guiInOrder(guiScheduleOf(schedule), "", "9999-12-31"))
 
-// Call `handler` with the number of an appointment that the user has moved, or made
-// longer or shorter.
-def onMoveAppointment(schedule: Widget, handler: (Int) => Unit): Unit = {
-  val made = guiScheduleOf(schedule)
-  guiOn(made.page, aDrop, () => handler(made.state[planItem]))
-}
+  // Call `handler` with the number of an appointment that the user has moved, or made
+  // longer or shorter.
+  def onMoveAppointment(schedule: Widget, handler: (Int) => Unit): Unit = {
+    val made = guiScheduleOf(schedule)
+    guiOn(made.page, aDrop, () => handler(made.state[planItem]))
+  }
 
-// Call `handler` with a date and two times that the user has chosen by dragging over
-// them, or by a double click, to add an appointment there.
-def onNewAppointment(schedule: Widget, handler: (String, String, String) => Unit): Unit = {
-  val made = guiScheduleOf(schedule)
-  guiOn(made.page, aEdit, () => handler(guiDateFrom(guiDayAway(made.shown, made.state[planDay])), guiTimeAt(made.state[planFrom]), guiTimeAt(made.state[planTo])))
+  // Call `handler` with a date and two times that the user has chosen by dragging over
+  // them, or by a double click, to add an appointment there.
+  def onNewAppointment(schedule: Widget, handler: (String, String, String) => Unit): Unit = {
+    val made = guiScheduleOf(schedule)
+    guiOn(made.page, aEdit, () => handler(guiDateFrom(guiDayAway(made.shown, made.state[planDay])), guiTimeAt(made.state[planFrom]), guiTimeAt(made.state[planTo])))
+  }
 }
 
 // Those from the date `first` to the date `last` in the order of their times
-private def guiInOrder(made: GuiSchedule, first: String, last: String): Array<Int> = {
+def guiInOrder(made: GuiSchedule, first: String, last: String): Array<Int> = {
   val found: Array<Int> = Array#empty()
   mutable number = 0
   foreach(item in made.items) {
@@ -195,11 +199,11 @@ private def guiInOrder(made: GuiSchedule, first: String, last: String): Array<In
   found
 }
 
-private def guiComesBefore(a: Appointment, b: Appointment): Boolean = if(a.date != b.date) a.date < b.date else if(a.from != b.from) a.from < b.from else a.to > b.to
+def guiComesBefore(a: Appointment, b: Appointment): Boolean = if(a.date != b.date) a.date < b.date else if(a.from != b.from) a.from < b.from else a.to > b.to
 
-private def guiShownItems(made: GuiSchedule): Array<Int> = guiInOrder(made, guiDateFrom(made.shown), guiDateFrom(guiDayAway(made.shown, made.days - 1)))
+def guiShownItems(made: GuiSchedule): Array<Int> = guiInOrder(made, guiDateFrom(made.shown), guiDateFrom(guiDayAway(made.shown, made.days - 1)))
 
-private def guiTakeItem(id: Int, number: Int): Unit = {
+def guiTakeItem(id: Int, number: Int): Unit = {
   val made = guiSchedules[guiScheduleAt(id)]
   if(number != -1) {
     guiItemOf(made, number)
@@ -211,18 +215,18 @@ private def guiTakeItem(id: Int, number: Int): Unit = {
 
 // ---- drawing it
 
-private def guiNoBoxes(boxes: Array<Array<Int>>): Unit = while(boxes.size() > 0) {
+def guiNoBoxes(boxes: Array<Array<Int>>): Unit = while(boxes.size() > 0) {
   boxes.pop()
   ()
 }
 
-private def guiDayWideOf(made: GuiSchedule): Double = double(guiInts[made.page][pW] - guiHoursWide - 12) / double(made.days)
-private def guiDayLeft(made: GuiSchedule, day: Int): Int = guiHoursWide + int(guiDayWideOf(made) * double(day))
-private def guiHoursTall(made: GuiSchedule): Int = guiMost(guiInts[made.page][pH] - guiDaysTall, 1)
-private def guiLowestTop(made: GuiSchedule): Int = guiMost(24 * guiHourTall + 8 - guiHoursTall(made), 0)
-private def guiMinuteY(made: GuiSchedule, minutes: Int): Int = guiDaysTall + minutes * guiHourTall / 60 - made.state[planTop]
+def guiDayWideOf(made: GuiSchedule): Double = double(guiInts[made.page][pW] - guiHoursWide - 12) / double(made.days)
+def guiDayLeft(made: GuiSchedule, day: Int): Int = guiHoursWide + int(guiDayWideOf(made) * double(day))
+def guiHoursTall(made: GuiSchedule): Int = guiMost(guiInts[made.page][pH] - guiDaysTall, 1)
+def guiLowestTop(made: GuiSchedule): Int = guiMost(24 * guiHourTall + 8 - guiHoursTall(made), 0)
+def guiMinuteY(made: GuiSchedule, minutes: Int): Int = guiDaysTall + minutes * guiHourTall / 60 - made.state[planTop]
 
-private def guiSaysSchedule(id: Int): String = if(guiScheduleAt(id) < 0) "" else {
+def guiSaysSchedule(id: Int): String = if(guiScheduleAt(id) < 0) "" else {
   val made = guiSchedules[guiScheduleAt(id)]
   val number = guiInts[made.page][pValue]
   if(number < 0) guiDateFrom(made.shown) else {
@@ -231,7 +235,7 @@ private def guiSaysSchedule(id: Int): String = if(guiScheduleAt(id) < 0) "" else
   }
 }
 
-private def guiDrawSchedule(id: Int): Unit = {
+def guiDrawSchedule(id: Int): Unit = {
   val made = guiSchedules[guiScheduleAt(id)]
   val state = made.state
   val width = guiInts[id][pW]
@@ -310,17 +314,17 @@ private def guiDrawSchedule(id: Int): Unit = {
 }
 
 // Where the knob of its scroll bar begins, and how long it is
-private def guiHoursKnob(made: GuiSchedule): (Int, Int) = {
+def guiHoursKnob(made: GuiSchedule): (Int, Int) = {
   val room = guiHoursTall(made) - 8
   val long = guiMost(room * guiHoursTall(made) / (24 * guiHourTall + 8), 24)
   (guiDaysTall + 4 + (room - long) * made.state[planTop] / guiMost(guiLowestTop(made), 1), long)
 }
 
 // Whether the user is moving an appointment, which then is where the mouse has it.
-private def guiIsMoved(made: GuiSchedule, number: Int): Boolean = (made.state[planMode] == guiMovesItem || made.state[planMode] == guiMovesEnd) && made.state[planItem] == number && made.state[planMoved] == 1
+def guiIsMoved(made: GuiSchedule, number: Int): Boolean = (made.state[planMode] == guiMovesItem || made.state[planMode] == guiMovesEnd) && made.state[planItem] == number && made.state[planMoved] == 1
 
 // The appointments of a day: those at the same time stand side by side.
-private def guiDrawDay(made: GuiSchedule, day: Int, date: String): Unit = {
+def guiDrawDay(made: GuiSchedule, day: Int, date: String): Unit = {
   val numbers: Array<Int> = Array#empty()
   foreach(number in guiInOrder(made, date, date)) {
     if(!guiIsMoved(made, number)) {
@@ -364,7 +368,7 @@ private def guiDrawDay(made: GuiSchedule, day: Int, date: String): Unit = {
   }
 }
 
-private def guiDrawItem(made: GuiSchedule, item: Appointment, number: Int, day: Int, lane: Int, lanes: Int): Unit = {
+def guiDrawItem(made: GuiSchedule, item: Appointment, number: Int, day: Int, lane: Int, lanes: Int): Unit = {
   val id = made.page
   val from = guiDayLeft(made, day) + 3
   val room = guiDayLeft(made, day + 1) - from - 4
@@ -405,11 +409,11 @@ private def guiDrawItem(made: GuiSchedule, item: Appointment, number: Int, day: 
 // ---- working with it
 
 // The minutes at a height of the page, in steps of a quarter of an hour
-private def guiMinuteAt(made: GuiSchedule, y: Int): Int = guiBetween((y - guiDaysTall + made.state[planTop]) * 60 / guiHourTall / 15 * 15, 0, 1440)
-private def guiDayUnder(made: GuiSchedule, x: Int): Int = guiBetween(int(double(x - guiHoursWide) / guiDayWideOf(made)), 0, made.days - 1)
+def guiMinuteAt(made: GuiSchedule, y: Int): Int = guiBetween((y - guiDaysTall + made.state[planTop]) * 60 / guiHourTall / 15 * 15, 0, 1440)
+def guiDayUnder(made: GuiSchedule, x: Int): Int = guiBetween(int(double(x - guiHoursWide) / guiDayWideOf(made)), 0, made.days - 1)
 
 // Which box is at a point, or -1.
-private def guiBoxUnder(made: GuiSchedule, x: Int, y: Int): Int = {
+def guiBoxUnder(made: GuiSchedule, x: Int, y: Int): Int = {
   mutable at = if(y < guiDaysTall) -1 else made.boxes.size() - 1
   while(at >= 0 && (x < made.boxes[at][1] || x >= made.boxes[at][1] + made.boxes[at][3] || y < made.boxes[at][2] || y >= made.boxes[at][2] + made.boxes[at][4])) {
     at -= 1
@@ -417,7 +421,7 @@ private def guiBoxUnder(made: GuiSchedule, x: Int, y: Int): Int = {
   at
 }
 
-private def guiScheduleMouse(made: GuiSchedule, event: MouseEvent): Unit = if(guiInts[made.page][pEnabled] == 1) {
+def guiScheduleMouse(made: GuiSchedule, event: MouseEvent): Unit = if(guiInts[made.page][pEnabled] == 1) {
   val id = made.page
   val state = made.state
   val box = guiBoxUnder(made, event.x, event.y)
@@ -477,13 +481,13 @@ private def guiScheduleMouse(made: GuiSchedule, event: MouseEvent): Unit = if(gu
   }
 }
 
-private def guiPickItem(made: GuiSchedule, number: Int): Unit = if(guiInts[made.page][pValue] != number) {
+def guiPickItem(made: GuiSchedule, number: Int): Unit = if(guiInts[made.page][pValue] != number) {
   guiInts[made.page][pValue] = number
   guiFigureChanged(made.page)
   guiRaise(made.page, aMain)
 }
 
-private def guiDragItem(made: GuiSchedule, x: Int, y: Int): Unit = {
+def guiDragItem(made: GuiSchedule, x: Int, y: Int): Unit = {
   val state = made.state
   val at = guiMinuteAt(made, y)
   if(state[planMode] == guiMovesKnob) {
@@ -525,7 +529,7 @@ private def guiDragItem(made: GuiSchedule, x: Int, y: Int): Unit = {
 }
 
 // Leave an appointment where the user has moved it.
-private def guiPutItem(made: GuiSchedule): Unit = {
+def guiPutItem(made: GuiSchedule): Unit = {
   val number = made.state[planItem]
   val item = made.items[number]
   val put = item.copy(date = guiDateFrom(guiDayAway(made.shown, made.state[planDay])), from = guiTimeAt(made.state[planFrom]), to = guiTimeAt(made.state[planTo]))
@@ -537,7 +541,7 @@ private def guiPutItem(made: GuiSchedule): Unit = {
 }
 
 // Scroll and turn to an appointment.
-private def guiUncover(made: GuiSchedule, number: Int): Unit = {
+def guiUncover(made: GuiSchedule, number: Int): Unit = {
   val item = made.items[number]
   if(item.date < guiDateFrom(made.shown) || item.date > guiDateFrom(guiDayAway(made.shown, made.days - 1))) {
     guiShowFrom(made, guiReadDate(item.date))
@@ -554,7 +558,7 @@ private def guiUncover(made: GuiSchedule, number: Int): Unit = {
   }
 }
 
-private def guiScheduleKey(made: GuiSchedule, event: KeyEvent): Unit = {
+def guiScheduleKey(made: GuiSchedule, event: KeyEvent): Unit = {
   val id = made.page
   val key = event.key
   val number = guiInts[id][pValue]

@@ -2,23 +2,25 @@ module std.diff
 
 // What changed between two texts or two lists, as `diff` and `git diff` show it.
 
-enum Change<a> {
-  case Same(value: a)
-  case Removed(value: a)
-  case Added(value: a)
+export {
+  enum Change<a> {
+    case Same(value: a)
+    case Removed(value: a)
+    case Added(value: a)
+  }
+
+  // The way with the fewest changes is found by the algorithm of Eugene W. Myers, "An
+  // O(ND) Difference Algorithm and Its Variations", in the variation that needs little
+  // memory: it looks for a point in the middle of the way from both ends and goes on with
+  // the parts before and behind it.
+  //
+  // `a` and `b` hold a number for each item, the same for equal items. `forward` and
+  // `backward` say how far the ways of both searches have come on each diagonal.
+  record DiffWork { a: Array<Int>; b: Array<Int>; removed: Array<Boolean>; added: Array<Boolean>; forward: Array<Int>; backward: Array<Int> }
 }
 
-// The way with the fewest changes is found by the algorithm of Eugene W. Myers, "An
-// O(ND) Difference Algorithm and Its Variations", in the variation that needs little
-// memory: it looks for a point in the middle of the way from both ends and goes on with
-// the parts before and behind it.
-//
-// `a` and `b` hold a number for each item, the same for equal items. `forward` and
-// `backward` say how far the ways of both searches have come on each diagonal.
-record DiffWork { a: Array<Int>; b: Array<Int>; removed: Array<Boolean>; added: Array<Boolean>; forward: Array<Int>; backward: Array<Int> }
-
 // A place that a shortest way from (`x0`, `y0`) to (`x1`, `y1`) passes, as `[x, y]`.
-private def diffMiddle(w: DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<Int> = {
+def diffMiddle(w: DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<Int> = {
   val a = w.a
   val b = w.b
   val ahead = w.forward
@@ -77,7 +79,7 @@ private def diffMiddle(w: DiffWork, x0: Int, y0: Int, x1: Int, y1: Int): Array<I
   Array#fromList([x0, y0])
 }
 
-private def diffBetween(w: DiffWork, from: Int, fromB: Int, to: Int, toB: Int): Unit = {
+def diffBetween(w: DiffWork, from: Int, fromB: Int, to: Int, toB: Int): Unit = {
   mutable x0 = from
   mutable y0 = fromB
   mutable x1 = to
@@ -110,7 +112,7 @@ private def diffBetween(w: DiffWork, from: Int, fromB: Int, to: Int, toB: Int): 
 // Where a changed stretch could as well be further down, it is moved there, so that a
 // new function is shown from its first line to its last and not from the end of the one
 // before.
-private def diffSlide(items: Array<Int>, changed: Array<Boolean>): Unit = {
+def diffSlide(items: Array<Int>, changed: Array<Boolean>): Unit = {
   mutable from = 0
   while(from < items.size()) {
     if(!changed[from]) from += 1 else {
@@ -127,7 +129,7 @@ private def diffSlide(items: Array<Int>, changed: Array<Boolean>): Unit = {
   }
 }
 
-private def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
+def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
   mutable numbers: Map<'a, Int> = %[]
   def numbered(items: Array<'a>): Array<Int> = {
     val found: Array<Int> = Array#empty()
@@ -182,7 +184,7 @@ private def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
 
 // The items of both lists in order, each with what became of it. There are as few
 // changes as possible.
-def changes(before: List<'a>, after: List<'a>): List<Change<'a>> = {
+export def changes(before: List<'a>, after: List<'a>): List<Change<'a>> = {
   val a = Array#fromList(before)
   val b = Array#fromList(after)
   val w = diffWork(a, b)
@@ -206,7 +208,7 @@ def changes(before: List<'a>, after: List<'a>): List<Change<'a>> = {
 }
 
 // The lines of a text, each with the end it has.
-private def diffLines(text: String): Array<String> = {
+def diffLines(text: String): Array<String> = {
   val lines: Array<String> = Array#empty()
   val length = String#byteLength(text)
   mutable from = 0
@@ -223,7 +225,7 @@ private def diffLines(text: String): Array<String> = {
 
 // How `after` differs from `before` in the unified format, which `patch` and `git apply`
 // read: with `context` lines around each change, and nothing at all if both are equal.
-def unifiedDiff(before: String, after: String, from: String = "before", to: String = "after", context: Int = 3): String = {
+export def unifiedDiff(before: String, after: String, from: String = "before", to: String = "after", context: Int = 3): String = {
   if(before == after) return ""
   if(context < 0) __fail("there cannot be #{context} lines around a change")
   val a = diffLines(before)
@@ -293,7 +295,7 @@ def unifiedDiff(before: String, after: String, from: String = "before", to: Stri
 // Do to `text` what `patch`, in the unified format for one file, says. Where lines were
 // added or taken away before a change, it is made at the nearest place with the same
 // lines. It is a run-time error if there is none.
-def applyDiff(text: String, patch: String): String = {
+export def applyDiff(text: String, patch: String): String = {
   val lines = diffLines(text)
   val steps = diffLines(patch)
   val out: Array<String> = Array#empty()
@@ -364,11 +366,11 @@ def applyDiff(text: String, patch: String): String = {
   join(out.toList(), "")
 }
 
-private def stripLineEnd(line: String): String =
+def stripLineEnd(line: String): String =
   if(endsWith(line, "\n")) String#byteSlice(line, 0, String#byteLength(line) - 1) else line
 
 // How many characters have to be added, taken away or replaced to make `b` of `a`.
-def editDistance(a: String, b: String): Int = {
+export def editDistance(a: String, b: String): Int = {
   val from = if(a == "") Array#empty() else Array#fromList(split(a, ""))
   val to = if(b == "") Array#empty() else Array#fromList(split(b, ""))
   val row = Array#new(to.size() + 1, 0)
@@ -399,7 +401,7 @@ def editDistance(a: String, b: String): Int = {
 
 // The one of `choices` that is most like `word`, for "did you mean ...?", or `null` if
 // none is: at most a third of the characters may differ.
-def closest(word: String, choices: List<String>): String? = {
+export def closest(word: String, choices: List<String>): String? = {
   mutable best: String? = null
   mutable least = length(word) / 3 + 1
   foreach(choice in choices) {

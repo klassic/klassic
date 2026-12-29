@@ -4,7 +4,7 @@ module std.sorting
 // places, not the elements themselves: those move once, at the end.
 
 // Merge the sorted runs [low, middle) and [middle, high) of `from` into `to`.
-private def mergeRuns(items: Array<'a>, from: Array<Int>, to: Array<Int>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
+def mergeRuns(items: Array<'a>, from: Array<Int>, to: Array<Int>, low: Int, middle: Int, high: Int, before: ('a, 'a) => Boolean): Unit = {
   mutable i = low
   mutable j = middle
   mutable k = low
@@ -37,7 +37,7 @@ private def mergeRuns(items: Array<'a>, from: Array<Int>, to: Array<Int>, low: I
 }
 
 // The places of `items` in the order that `before` puts them in.
-private def sortedPlaces(items: Array<'a>, before: ('a, 'a) => Boolean): Array<Int> = {
+def sortedPlaces(items: Array<'a>, before: ('a, 'a) => Boolean): Array<Int> = {
   val n = Array#size(items)
   mutable from: Array<Int> = Array#new(n, 0)
   mutable to: Array<Int> = Array#new(n, 0)
@@ -63,13 +63,13 @@ private def sortedPlaces(items: Array<'a>, before: ('a, 'a) => Boolean): Array<I
   from
 }
 
-private def copyOf(a: Array<'a>): Array<'a> = {
+def copyOf(a: Array<'a>): Array<'a> = {
   val items: Array<'a> = Array#empty()
   foreach(x in a) items.push(x)
   items
 }
 
-private def arrange(a: Array<'a>, items: Array<'a>, places: Array<Int>): Unit = {
+def arrange(a: Array<'a>, items: Array<'a>, places: Array<Int>): Unit = {
   mutable i = 0
   while(i < Array#size(places)) {
     a[i] = items[places[i]]
@@ -77,13 +77,15 @@ private def arrange(a: Array<'a>, items: Array<'a>, places: Array<Int>): Unit = 
   }
 }
 
-// Sort in place. `before(x, y)` says whether x must come before y; elements
-// neither of which must keep their order.
-def sortArray(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
-  val items = copyOf(a)
-  arrange(a, items, sortedPlaces(items, before))
-}
+export {
+  // Sort in place. `before(x, y)` says whether x must come before y; elements
+  // neither of which must keep their order.
+  def sortArray(a: Array<'a>, before: ('a, 'a) => Boolean): Unit = {
+    val items = copyOf(a)
+    arrange(a, items, sortedPlaces(items, before))
+  }
 
-// The same by the keys of the elements, `keys[i]` for `a[i]`.
-def sortArrayBy(a: Array<'a>, keys: Array<'k>, before: ('k, 'k) => Boolean): Unit =
-  arrange(a, copyOf(a), sortedPlaces(keys, before))
+  // The same by the keys of the elements, `keys[i]` for `a[i]`.
+  def sortArrayBy(a: Array<'a>, keys: Array<'k>, before: ('k, 'k) => Boolean): Unit =
+    arrange(a, copyOf(a), sortedPlaces(keys, before))
+}

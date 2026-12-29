@@ -33,10 +33,10 @@ struct Deprecations {
 }
 
 /// Deprecated free defs and extension methods declared at the top of `expr`.
-fn declared(expr: &Expr) -> (HashMap<String, String>, HashMap<String, String>) {
+fn declared(expr: &Expr, imported: bool) -> (HashMap<String, String>, HashMap<String, String>) {
     let mut free = HashMap::default();
     let mut methods = HashMap::default();
-    for item in top_level(expr) {
+    for item in declarations(expr, imported) {
         match item {
             // `klassic test` calls the tests, and nobody can change that call.
             Expr::DefDecl { name, details, .. } => {
@@ -70,6 +70,16 @@ pub(crate) fn top_level(expr: &Expr) -> &[Expr] {
     }
 }
 
+pub(crate) fn declarations(expr: &Expr, imported: bool) -> impl Iterator<Item = &Expr> {
+    let hidden: HashSet<Span> = match top_level(expr).first() {
+        Some(Expr::ModuleHeader { hidden, .. }) if imported => hidden.iter().copied().collect(),
+        _ => HashSet::default(),
+    };
+    top_level(expr)
+        .iter()
+        .filter(move |item| !hidden.contains(&item.span()))
+}
+
 /// The module `path` as it was parsed, if there is one and it has no syntax
 /// errors.
 pub(crate) fn parsed_module<'a>(path: &str, modules: &'a [ParsedModule]) -> Option<Cow<'a, Expr>> {
@@ -89,7 +99,7 @@ pub(crate) fn deprecation_warnings(
     modules: &[ParsedModule],
 ) -> Vec<Diagnostic> {
     let mut table = Deprecations::default();
-    let (free, methods) = declared(expr);
+    let (free, methods) = declared(expr, false);
     table.free.extend(free);
     table.methods.extend(methods);
 
@@ -112,7 +122,7 @@ pub(crate) fn deprecation_warnings(
         let Some(parsed) = parsed_module(path, modules) else {
             continue;
         };
-        let (free, methods) = declared(&parsed);
+        let (free, methods) = declared(&parsed, true);
         table.methods.extend(methods);
         for (name, message) in free {
             if let Some(alias) = alias {

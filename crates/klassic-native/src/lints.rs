@@ -76,6 +76,13 @@ pub(crate) fn warnings(
         found: Vec::new(),
     };
     lints.imports(&items, modules);
+    for item in &items {
+        if let Expr::ModuleHeader { private_at, .. } = item {
+            for at in private_at {
+                lints.warn(*at, "`private` is deprecated. Module definitions are private by default. Remove the modifier".to_owned());
+            }
+        }
+    }
     let private = items.iter().find_map(|item| match item {
         Expr::ModuleHeader { private, .. } => Some(private.as_slice()),
         _ => None,
@@ -102,7 +109,7 @@ fn methods_with_effects(path: &str) -> impl Iterator<Item = String> {
     let module = STDLIB_MODULES.iter().find(|module| module.path == path);
     let lines = module.map_or("", |module| module.source).lines();
     lines.filter_map(|line| {
-        let (name, rest) = line.strip_prefix("  def ")?.split_once('(')?;
+        let (name, rest) = line.trim_start().strip_prefix("def ")?.split_once('(')?;
         (rest.contains("): Unit =") && WITHOUT_EFFECT.contains(&name)).then(|| name.to_string())
     })
 }
@@ -211,8 +218,7 @@ impl Lints<'_> {
                 // Whatever is listed, the methods of the module come along.
                 let is_for_methods = || {
                     parsed_module(path, modules).is_some_and(|module| {
-                        top_level(&module)
-                            .iter()
+                        crate::deprecation::declarations(&module, true)
                             .any(|item| brings_method(item, &words))
                     })
                 };
@@ -226,8 +232,7 @@ impl Lints<'_> {
                 continue;
             };
             let mut brings = HashSet::default();
-            let only_names = top_level(&parsed)
-                .iter()
+            let only_names = crate::deprecation::declarations(&parsed, true)
                 .all(|item| names_brought(item, &mut brings));
             let last = path.rsplit('.').next().unwrap_or(path);
             if only_names
@@ -250,8 +255,12 @@ impl Lints<'_> {
         self.sequence(items, matters, false);
         for item in items {
             if let Expr::DefDecl {
-                name, span, body, ..
+                name,
+                span,
+                body,
+                details,
             } = item
+                && !details.test
                 && private.contains(name)
                 && !name.starts_with(['_', '$'])
                 && !is_default_name(name)

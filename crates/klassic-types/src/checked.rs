@@ -40,16 +40,22 @@ impl CheckedProgram {
         Self::check_with(checker, expr)
     }
 
-    fn check_with(mut checker: TypeChecker, expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
+    fn check_with(
+        mut checker: TypeChecker,
+        mut expr: Expr,
+    ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         let _scope = UserTypesGuard::enter();
         checker.push_scope();
         checker.install_builtins();
         match checker.infer_program(&expr) {
-            Ok(_) => Ok(Self {
-                expr,
-                checker,
-                removed: Vec::new(),
-            }),
+            Ok(_) => {
+                checker.private_methods.rename(&mut expr);
+                Ok(Self {
+                    expr,
+                    checker,
+                    removed: Vec::new(),
+                })
+            }
             Err(error) => Err(Box::new((expr, error))),
         }
     }

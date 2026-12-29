@@ -360,8 +360,11 @@ When adding syntax or semantics:
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased. It is looked
-  for next to the program, then in the packages of `klassic.toml`. `private` in
-  front of a top-level `def`, `val` or `mutable` hides it from importers.
+  for next to the program, then in the packages of `klassic.toml`.
+  Definitions are private by default. Group the public API in `export { ... }`
+  or export one declaration with `export def ...`. Exported top-level functions
+  require parameter and result types, and exported bindings require a type.
+  The old `private` modifier is deprecated.
 - The modules in `EVERYDAY_MODULES` (`std.list`, `std.string`, ...) need no import: a program
   that fails for a name of theirs is compiled again with it (`everyday.rs` in
   `klassic-native`).

@@ -1,9 +1,9 @@
 // ---------- on every system ----------------------------------------------------------------
 
-private val parallelCount: Array<Int> = Array#new(1, 0)
+val parallelCount: Array<Int> = Array#new(1, 0)
 
 // How many threads can compute at the same time on this machine, at least 1.
-def processors(): Int = {
+export def processors(): Int = {
   if(parallelCount[0] == 0) {
     val count = parallelProcessors()
     parallelCount[0] = if(count < 1) 1 else count
@@ -14,7 +14,7 @@ def processors(): Int = {
 // Call `work` for the parts 0 to `parts` - 1, on `threads` threads, of which this one is one.
 // The error of the first part that fails is that of the whole; parts that nobody has begun by
 // then are left out.
-private def parallelRun(parts: Int, threads: Int, work: (Int) => Unit): Unit = {
+def parallelRun(parts: Int, threads: Int, work: (Int) => Unit): Unit = {
   val guard = lock()
   // The next part, how many threads are at work, and the part that failed.
   val state: Array<Int> = Array#fromList([0, 0, -1])
@@ -55,10 +55,10 @@ private def parallelRun(parts: Int, threads: Int, work: (Int) => Unit): Unit = {
   if(state[2] >= 0) __fail(problem[0])
 }
 
-private def parallelThreads(threads: Int): Int =
+def parallelThreads(threads: Int): Int =
   if(threads < 0) __fail("there cannot be #{threads} threads") else if(threads == 0) processors() else threads
 
-extension <a>(this: List<a>) {
+export extension <a>(this: List<a>) {
   // The value of `f` for each element, computed on all processors, or on `threads` threads.
   def parallelMap(f: (a) => 'b, threads: Int = 0): List<'b> = {
     val items = Array#fromList(this)

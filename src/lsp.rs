@@ -41,6 +41,7 @@ const KEYWORDS: &[&str] = &[
     "def",
     "else",
     "enum",
+    "export",
     "extension",
     "false",
     "foreach",
@@ -1433,7 +1434,7 @@ fn items_to_import(
             name.top_level
                 && name.name.starts_with(written)
                 && !known.contains_key(&name.name)
-                && !names.private.contains(&name.name)
+                && names.is_exported(name)
         }) {
             let source = crate::quick_fixes::Source {
                 module: module.clone(),
@@ -1506,9 +1507,9 @@ fn exports_of(path: &str, modules: &[UserModuleSource]) -> Vec<(String, usize)> 
     };
     names
         .names
-        .into_iter()
-        .filter(|name| name.top_level)
-        .map(|name| (name.name, item_kind(name.kind)))
+        .iter()
+        .filter(|name| name.top_level && names.is_exported(name))
+        .map(|name| (name.name.clone(), item_kind(name.kind)))
         .collect()
 }
 

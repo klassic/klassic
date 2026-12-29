@@ -5,7 +5,7 @@ import std.encoding.{toHex}
 // Digests of bytes. The 32-bit words are kept in `Long`s, which have room
 // for the sums before they are cut.
 
-private def crc32Table(): Array<Long> = {
+def crc32Table(): Array<Long> = {
   val table: Array<Long> = Array#empty()
   mutable i = 0
   while(i < 256) {
@@ -22,7 +22,7 @@ private def crc32Table(): Array<Long> = {
 }
 
 // The CRC-32 of zip and PNG files.
-def crc32(bytes: Array<Byte>): Long = {
+export def crc32(bytes: Array<Byte>): Long = {
   val table = crc32Table()
   val n = Array#size(bytes)
   mutable c = 4294967295L
@@ -36,7 +36,7 @@ def crc32(bytes: Array<Byte>): Long = {
 
 // The bytes of a message in blocks of 64: a 1 bit, zeros, and the length in bits
 // stand behind it, the highest byte of the length first or last.
-private def paddedByte(bytes: Array<Byte>, total: Int, i: Int, highFirst: Boolean): Long = {
+def paddedByte(bytes: Array<Byte>, total: Int, i: Int, highFirst: Boolean): Long = {
   val n = Array#size(bytes)
   if(i < n) long(bytes[i])
   else if(i == n) 128L
@@ -46,7 +46,7 @@ private def paddedByte(bytes: Array<Byte>, total: Int, i: Int, highFirst: Boolea
 
 // The 20-byte SHA-1 digest. It is broken: use it only where a protocol asks for
 // it, and `sha256` for anything new.
-def sha1(bytes: Array<Byte>): Array<Byte> = {
+export def sha1(bytes: Array<Byte>): Array<Byte> = {
   val mask = 4294967295L
   def turn(x: Long, by: Int): Long = ((x << by) & 4294967295L) | (x >> (32 - by))
   val total = (Array#size(bytes) + 8) / 64 * 64 + 64
@@ -97,7 +97,7 @@ def sha1(bytes: Array<Byte>): Array<Byte> = {
   digest
 }
 
-private def md5Constants(): Array<Long> = Array#fromList([
+def md5Constants(): Array<Long> = Array#fromList([
   3614090360L 3905402710L 606105819L 3250441966L 4118548399L 1200080426L 2821735955L 4249261313L
   1770035416L 2336552879L 4294925233L 2304563134L 1804603682L 4254626195L 2792965006L 1236535329L
   4129170786L 3225465664L 643717713L 3921069994L 3593408605L 38016083L 3634488961L 3889429448L
@@ -108,11 +108,11 @@ private def md5Constants(): Array<Long> = Array#fromList([
   1873313359L 4264355552L 2734768916L 1309151649L 4149444226L 3174756917L 718787259L 3951481745L
 ])
 
-private def md5Shifts(): Array<Int> = Array#fromList([7 12 17 22 5 9 14 20 4 11 16 23 6 10 15 21])
+def md5Shifts(): Array<Int> = Array#fromList([7 12 17 22 5 9 14 20 4 11 16 23 6 10 15 21])
 
 // The 16-byte MD5 digest. It is broken: use it only where a protocol asks for it,
 // and `sha256` for anything new.
-def md5(bytes: Array<Byte>): Array<Byte> = {
+export def md5(bytes: Array<Byte>): Array<Byte> = {
   val mask = 4294967295L
   val k = md5Constants()
   val shifts = md5Shifts()
@@ -161,7 +161,7 @@ def md5(bytes: Array<Byte>): Array<Byte> = {
   digest
 }
 
-private def sha256Constants(): Array<Long> = Array#fromList([
+def sha256Constants(): Array<Long> = Array#fromList([
   1116352408L 1899447441L 3049323471L 3921009573L 961987163L 1508970993L 2453635748L 2870763221L
   3624381080L 310598401L 607225278L 1426881987L 1925078388L 2162078206L 2614888103L 3248222580L
   3835390401L 4022224774L 264347078L 604807628L 770255983L 1249150122L 1555081692L 1996064986L
@@ -173,7 +173,7 @@ private def sha256Constants(): Array<Long> = Array#fromList([
 ])
 
 // The 32-byte SHA-256 digest.
-def sha256(bytes: Array<Byte>): Array<Byte> = {
+export def sha256(bytes: Array<Byte>): Array<Byte> = {
   val mask = 4294967295L
   def turn(x: Long, by: Int): Long = (x >> by) | ((x << (32 - by)) & 4294967295L)
   val k = sha256Constants()
@@ -252,16 +252,16 @@ def sha256(bytes: Array<Byte>): Array<Byte> = {
 }
 
 // The same in hexadecimal.
-def sha256Hex(bytes: Array<Byte>): String = toHex(sha256(bytes))
+export def sha256Hex(bytes: Array<Byte>): String = toHex(sha256(bytes))
 
 // Two 64-bit words added without regard to what does not fit.
-private def sha512Add(a: Long, b: Long): Long = {
+def sha512Add(a: Long, b: Long): Long = {
   val low = (a & 4294967295L) + (b & 4294967295L)
   val high = ((a >> 32) & 4294967295L) + ((b >> 32) & 4294967295L) + (low >> 32)
   (high << 32) | (low & 4294967295L)
 }
 
-private def sha512Constants(): Array<Long> = Array#fromList([
+def sha512Constants(): Array<Long> = Array#fromList([
   4794697086780616226L, 8158064640168781261L, -5349999486874862801L, -1606136188198331460L,
   4131703408338449720L, 6480981068601479193L, -7908458776815382629L, -6116909921290321640L,
   -2880145864133508542L, 1334009975649890238L, 2608012711638119052L, 6128411473006802146L,
@@ -284,7 +284,7 @@ private def sha512Constants(): Array<Long> = Array#fromList([
   5532061633213252278L, 6448918945643986474L, 6902733635092675308L, 7801388544844847127L
 ])
 
-private def sha512Digest(bytes: Array<Byte>, start: List<Long>, digestBytes: Int): Array<Byte> = {
+def sha512Digest(bytes: Array<Byte>, start: List<Long>, digestBytes: Int): Array<Byte> = {
   // `>>` brings in copies of the sign, which a rotation or shift has to drop.
   def shift(x: Long, by: Int): Long = (x >> by) & (9223372036854775807L >> (by - 1))
   def turn(x: Long, by: Int): Long = shift(x, by) | (x << (64 - by))
@@ -365,21 +365,23 @@ private def sha512Digest(bytes: Array<Byte>, start: List<Long>, digestBytes: Int
   digest
 }
 
-// The 48-byte SHA-384 digest.
-def sha384(bytes: Array<Byte>): Array<Byte> = sha512Digest(bytes, [
-  -3766243637369397544L, 7105036623409894663L, -7973340178411365097L, 1526699215303891257L,
-  7436329637833083697L, -8163818279084223215L, -2662702644619276377L, 5167115440072839076L
-], 48)
+export {
+  // The 48-byte SHA-384 digest.
+  def sha384(bytes: Array<Byte>): Array<Byte> = sha512Digest(bytes, [
+    -3766243637369397544L, 7105036623409894663L, -7973340178411365097L, 1526699215303891257L,
+    7436329637833083697L, -8163818279084223215L, -2662702644619276377L, 5167115440072839076L
+  ], 48)
 
-// The 64-byte SHA-512 digest.
-def sha512(bytes: Array<Byte>): Array<Byte> = sha512Digest(bytes, [
-  7640891576956012808L, -4942790177534073029L, 4354685564936845355L, -6534734903238641935L,
-  5840696475078001361L, -7276294671716946913L, 2270897969802886507L, 6620516959819538809L
-], 64)
+  // The 64-byte SHA-512 digest.
+  def sha512(bytes: Array<Byte>): Array<Byte> = sha512Digest(bytes, [
+    7640891576956012808L, -4942790177534073029L, 4354685564936845355L, -6534734903238641935L,
+    5840696475078001361L, -7276294671716946913L, 2270897969802886507L, 6620516959819538809L
+  ], 64)
+}
 
 // The HMAC of `message` with SHA-256: 32 bytes that only those who know `key`
 // can make.
-def hmacSha256(key: Array<Byte>, message: Array<Byte>): Array<Byte> = {
+export def hmacSha256(key: Array<Byte>, message: Array<Byte>): Array<Byte> = {
   val short = if(key.size() > 64) sha256(key) else key
   val inner: Array<Byte> = Array#empty()
   val outer: Array<Byte> = Array#empty()

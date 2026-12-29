@@ -1,16 +1,16 @@
 // ---- parts put together from others
 
-private def guiCanTurn(id: Int): Boolean = guiMakesSide && guiKind(id) == guiRowKind && guiInts[id][pStyle] == guiSideStyle
+def guiCanTurn(id: Int): Boolean = guiMakesSide && guiKind(id) == guiRowKind && guiInts[id][pStyle] == guiSideStyle
 // The list of titles beside such pages, and one of the pages
-private def guiIsSide(id: Int): Boolean = guiMakesSide && guiIsList(guiKind(id)) && guiInts[id][pStyle] == guiSideStyle
-private def guiIsSidePage(id: Int): Boolean = guiMakesSide && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiSideStyle
+def guiIsSide(id: Int): Boolean = guiMakesSide && guiIsList(guiKind(id)) && guiInts[id][pStyle] == guiSideStyle
+def guiIsSidePage(id: Int): Boolean = guiMakesSide && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiSideStyle
 
 // Pages of which one is seen at a time, chosen by their titles in a list at the
 // side: for the main parts of a program. Make the pages with `page` and give them
 // icons with `setIcon`. `onSelect` gets the place of the page the user turns to;
 // `selected` and `select` work as on `tabs`. Where there is little room, only the
 // icons are left if each page has one, with the titles beside the mouse.
-def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int = 190): Widget = {
+export def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int = 190): Widget = {
   guiMakesSide = true
   val id = guiChild(guiRowKind, parent)
   guiInts[id][pStyle] = guiSideStyle
@@ -34,7 +34,7 @@ def navigation(parent: Widget, onSelect: (Int) => Unit = guiIgnore, width: Int =
 }
 
 // Whether each line of the list `id` can be told by its icon.
-private def guiOnlySigns(id: Int): Boolean = {
+def guiOnlySigns(id: Int): Boolean = {
   mutable at = 0
   while(at < guiRows[id].size() && guiSignOf(id, at, 0)._1 != "") {
     at += 1
@@ -44,9 +44,9 @@ private def guiOnlySigns(id: Int): Boolean = {
 
 // Whether only the icons of such a list are drawn. The titles stay in it for those
 // who have it read to them.
-private def guiIsNarrow(id: Int): Boolean = guiIsSide(id) && guiInts[id][pLow] == 1
+def guiIsNarrow(id: Int): Boolean = guiIsSide(id) && guiInts[id][pLow] == 1
 
-private def guiSlim(id: Int, little: Boolean): Unit = {
+def guiSlim(id: Int, little: Boolean): Unit = {
   val narrow = guiOne(little && guiOnlySigns(id))
   if(guiInts[id][pLow] != narrow) {
     guiInts[id][pLow] = narrow
@@ -54,7 +54,7 @@ private def guiSlim(id: Int, little: Boolean): Unit = {
   }
 }
 
-private def guiSidePage(id: Int, title: String): Widget = {
+def guiSidePage(id: Int, title: String): Widget = {
   val lines = guiInts[id][pLow]
   val place = guiRows[lines].size()
   val made = guiAdd(guiColumnKind, guiInts[id][pHigh])
@@ -72,7 +72,7 @@ private def guiSidePage(id: Int, title: String): Widget = {
 }
 
 // Which page of its widget a page is.
-private def guiPlaceOfPage(id: Int): Int = {
+def guiPlaceOfPage(id: Int): Int = {
   val pages = guiKids[guiInts[id][pParent]]
   mutable at = 0
   while(pages[at] != id) {
@@ -81,10 +81,10 @@ private def guiPlaceOfPage(id: Int): Int = {
   at
 }
 
-private def guiLinesOfPage(id: Int): Int = guiInts[guiInts[guiInts[id][pParent]][pParent]][pLow]
+def guiLinesOfPage(id: Int): Int = guiInts[guiInts[guiInts[id][pParent]][pParent]][pLow]
 
 // Show the page that is chosen in the list `lines`. One always is.
-private def guiTurnSide(lines: Int): Unit = {
+def guiTurnSide(lines: Int): Unit = {
   val pages = guiKids[guiInts[guiInts[lines][pParent]][pHigh]]
   mutable at = 0
   while(at < pages.size()) {
@@ -98,13 +98,13 @@ private def guiTurnSide(lines: Int): Unit = {
   }
 }
 
-private def guiNamePage(id: Int, title: String): Unit = {
+def guiNamePage(id: Int, title: String): Unit = {
   val lines = guiLinesOfPage(id)
   guiRows[lines][guiPlaceOfPage(id)][0] = title
   guiRowsChanged(lines)
 }
 
-private def guiForgetPage(id: Int): Unit = {
+def guiForgetPage(id: Int): Unit = {
   val lines = guiLinesOfPage(id)
   val place = guiPlaceOfPage(id)
   val chosen = guiInts[lines][pValue]
@@ -118,12 +118,12 @@ private def guiForgetPage(id: Int): Unit = {
 
 // ---- what opens and closes
 
-private def guiIsFold(id: Int): Boolean = guiMakesFold && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiFoldStyle
+def guiIsFold(id: Int): Boolean = guiMakesFold && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiFoldStyle
 
 // A title with a column below it that the user opens and closes, as for settings
 // that are seldom needed. `isChecked` says whether it is open, `setChecked` opens
 // and closes it, and `onToggle` gets true when the user has opened it.
-def expander(parent: Widget, title: String, open: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = {
+export def expander(parent: Widget, title: String, open: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = {
   guiMakesFold = true
   val id = guiChild(guiColumnKind, parent)
   guiInts[id][pStyle] = guiFoldStyle
@@ -152,7 +152,7 @@ def expander(parent: Widget, title: String, open: Boolean = false, onToggle: (Bo
   Widget { id }
 }
 
-private def guiFold(id: Int, open: Boolean): Unit = {
+def guiFold(id: Int, open: Boolean): Unit = {
   val body = guiInts[id][pLow]
   val head = guiInts[id][pHigh]
   guiInts[id][pValue] = guiOne(open)
@@ -169,26 +169,26 @@ private def guiFold(id: Int, open: Boolean): Unit = {
 // Which of its parts the user works with: the list of a navigation, the title of an
 // expander, the days of a calendar. That of documents is their strip only for the
 // keyboard, see `guiKeyPart`.
-private def guiPart(id: Int): Int = if(guiCanTurn(id)) guiInts[id][pLow] else if(guiIsFold(id)) guiInts[id][pHigh]
+def guiPart(id: Int): Int = if(guiCanTurn(id)) guiInts[id][pLow] else if(guiIsFold(id)) guiInts[id][pHigh]
 else if(guiMakesCalendar && guiCalendarAt(id) >= 0) guiCalendars[guiCalendarAt(id)].page.id
 else if(guiScheduleAt(id) >= 0) guiSchedules[guiScheduleAt(id)].page
 else if(guiTagFieldAt(id) >= 0) guiTagFields[guiTagFieldAt(id)].field.id
 else id
 
 // The part of a widget that has the keyboard.
-private def guiKeyPart(id: Int): Int = if(guiIsDocs(id)) guiDocsAt(id).strip.id else guiPart(id)
+def guiKeyPart(id: Int): Int = if(guiIsDocs(id)) guiDocsAt(id).strip.id else guiPart(id)
 
 // Where the widgets go that the program puts into widget `id`.
-private def guiInside(id: Int): Int = if(guiIsFold(id)) guiInts[id][pLow]
+def guiInside(id: Int): Int = if(guiIsFold(id)) guiInts[id][pLow]
   else if(guiCanTurn(id) || guiIsDocs(id)) __fail("gui: this widget holds pages, see `page`")
   else id
 
 // ---- a menu at a button
 
-private def guiHasMenu(id: Int): Boolean = guiMakesDropMenu && guiKind(id) == guiButtonKind && guiInts[id][pFlag] == 1
+def guiHasMenu(id: Int): Boolean = guiMakesDropMenu && guiKind(id) == guiButtonKind && guiInts[id][pFlag] == 1
 
 // A button that opens a menu. Fill it as any other: `menuItem(button, "Print")`.
-def menuButton(parent: Widget, text: String): Widget = {
+export def menuButton(parent: Widget, text: String): Widget = {
   guiMakesDropMenu = true
   val id = guiWritten(guiButtonKind, parent, text)
   if(guiIsToolbar(guiKind(guiInts[id][pParent]))) {
@@ -207,7 +207,7 @@ def menuButton(parent: Widget, text: String): Widget = {
 }
 
 // The menu of a widget that is one or has one.
-private def guiMenuIn(widget: Widget): Widget = {
+def guiMenuIn(widget: Widget): Widget = {
   val id = guiCheck(widget)
   if(guiHasMenu(id)) Widget { id = guiInts[id][pLow] } else widget
 }

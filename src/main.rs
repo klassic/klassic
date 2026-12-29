@@ -425,6 +425,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             project::test(&paths, name.as_deref(), coverage, config, args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
+        RunAction::MigrateExports(paths) => project::migrate_exports(&paths),
         RunAction::DescribeModules { paths, form } => doc::doc(&paths, &form),
         RunAction::ListModules => {
             print!("{}", reference::modules());

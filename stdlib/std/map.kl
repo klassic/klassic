@@ -8,7 +8,7 @@ module std.map
 // returns a fresh map and never mutates the input.
 
 // The entries that satisfy p, as a new map.
-private def filterEntries(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): Map<'k, 'v> = {
+def filterEntries(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): Map<'k, 'v> = {
   mutable keys: List<'k> = []
   mutable values: List<'v> = []
   foreach((k, v) in m) {
@@ -20,66 +20,70 @@ private def filterEntries(m: Map<'k, 'v>, p: ('k, 'v) => Boolean): Map<'k, 'v> =
   Map#fromLists(mapReverse(keys), mapReverse(values))
 }
 
-// mapValues — apply f to every value, keeping keys and order.
-def mapValues(m: Map<'k, 'v>, f: ('v) => 'w): Map<'k, 'w> = Map#fromLists(Map#keys(m), map(Map#values(m))(f))
+export {
+  // mapValues — apply f to every value, keeping keys and order.
+  def mapValues(m: Map<'k, 'v>, f: ('v) => 'w): Map<'k, 'w> = Map#fromLists(Map#keys(m), map(Map#values(m))(f))
 
-// filterValues — keep only entries whose value satisfies p.
-def filterValues(m: Map<'k, 'v>, p: ('v) => Boolean): Map<'k, 'v> = filterEntries(m, (k, v) => p(v))
+  // filterValues — keep only entries whose value satisfies p.
+  def filterValues(m: Map<'k, 'v>, p: ('v) => Boolean): Map<'k, 'v> = filterEntries(m, (k, v) => p(v))
 
-// filterKeys — keep only entries whose key satisfies p.
-def filterKeys(m: Map<'k, 'v>, p: ('k) => Boolean): Map<'k, 'v> = filterEntries(m, (k, v) => p(k))
+  // filterKeys — keep only entries whose key satisfies p.
+  def filterKeys(m: Map<'k, 'v>, p: ('k) => Boolean): Map<'k, 'v> = filterEntries(m, (k, v) => p(k))
 
-// merge — overlay other on top of m; other's entries win on key clash. A map
-// that adds little to a large one shares what stays the same with it.
-def merge(m: Map<'k, 'v>, other: Map<'k, 'v>): Map<'k, 'v> =
-  if(Map#size(other) < Map#size(m) / 4) {
-    foldLeft(Map#keys(other))(m)((acc, k) => Map#put(acc, k, other[k]))
-  } else Map#fromLists(joined(Map#keys(m), Map#keys(other)), joined(Map#values(m), Map#values(other)))
+  // merge — overlay other on top of m; other's entries win on key clash. A map
+  // that adds little to a large one shares what stays the same with it.
+  def merge(m: Map<'k, 'v>, other: Map<'k, 'v>): Map<'k, 'v> =
+    if(Map#size(other) < Map#size(m) / 4) {
+      foldLeft(Map#keys(other))(m)((acc, k) => Map#put(acc, k, other[k]))
+    } else Map#fromLists(joined(Map#keys(m), Map#keys(other)), joined(Map#values(m), Map#values(other)))
+}
 
-private def joined(xs: List<'a>, ys: List<'a>): List<'a> = foldLeft(mapReverse(xs))(ys)((acc, x) => cons(x)(acc))
+def joined(xs: List<'a>, ys: List<'a>): List<'a> = foldLeft(mapReverse(xs))(ys)((acc, x) => cons(x)(acc))
 
 // Reverse a list using only the global `cons` / `foldLeft` builtins
 // (so std.map stays import-free). Used to undo the prepend order of
 // the fold-builders below, keeping insertion order.
-private def mapReverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
+def mapReverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
-// An entry as a value with named halves. It used to be a two-element
-// list, which read badly (`head(tail(pair))`) and typed worse: a list
-// holding a String and an Int at once has no element type, so the
-// checker could only shrug at what came out of it.
-record MapEntry<'k, 'v> {
-  key: 'k
-  value: 'v
+export {
+  // An entry as a value with named halves. It used to be a two-element
+  // list, which read badly (`head(tail(pair))`) and typed worse: a list
+  // holding a String and an Int at once has no element type, so the
+  // checker could only shrug at what came out of it.
+  record MapEntry<'k, 'v> {
+    key: 'k
+    value: 'v
+  }
+
+  // toPairs — convert a map to a list of entries in insertion order.
+  // entries is an alias for toPairs.
+  def toPairs(m: Map<'k, 'v>): List<MapEntry<'k, 'v>> =
+    mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(MapEntry { key = k; value = m[k] })(acc)))
+
+  def entries(m: Map<'k, 'v>): List<MapEntry<'k, 'v>> = toPairs(m)
+
+  // pairs -- the entries as tuples, which patterns take apart:
+  // `m.pairs().map(((k, v)) => ...)`. In insertion order.
+  def pairs(m: Map<'k, 'v>): List<('k, 'v)> =
+    mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons((k, m[k]))(acc)))
+
+  // toMap -- a map of the pairs; of two with the same key the later one counts.
+  def toMap(xs: List<('k, 'v)>): Map<'k, 'v> = Map#fromLists(map(xs)((p) => p._1), map(xs)((p) => p._2))
+
+  // foldMap — fold over all entries of a map.
+  // f takes (acc, key, value) as three separate arguments.
+  // Also exported as `fold` for ergonomics.
+  def foldMap(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b =
+    foldLeft(Map#keys(m))(init)((acc, k) => f(acc, k, m[k]))
+
+  def fold(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b = foldMap(m, init, f)
+
+  // mapKeys — apply g to every key, keeping values.
+  // If g produces duplicate keys the later key wins (insertion order of keys).
+  def mapKeys(m: Map<'k, 'v>, g: ('k) => 'j): Map<'j, 'v> = Map#fromLists(map(Map#keys(m))(g), Map#values(m))
 }
 
-// toPairs — convert a map to a list of entries in insertion order.
-// entries is an alias for toPairs.
-def toPairs(m) =
-  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons(MapEntry { key = k; value = m[k] })(acc)))
-
-def entries(m) = toPairs(m)
-
-// pairs -- the entries as tuples, which patterns take apart:
-// `m.pairs().map(((k, v)) => ...)`. In insertion order.
-def pairs(m: Map<'k, 'v>): List<('k, 'v)> =
-  mapReverse(foldLeft(Map#keys(m))([])((acc, k) => cons((k, m[k]))(acc)))
-
-// toMap -- a map of the pairs; of two with the same key the later one counts.
-def toMap(xs: List<('k, 'v)>): Map<'k, 'v> = Map#fromLists(map(xs)((p) => p._1), map(xs)((p) => p._2))
-
-// foldMap — fold over all entries of a map.
-// f takes (acc, key, value) as three separate arguments.
-// Also exported as `fold` for ergonomics.
-def foldMap(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b =
-  foldLeft(Map#keys(m))(init)((acc, k) => f(acc, k, m[k]))
-
-def fold(m: Map<'k, 'v>, init: 'b, f: ('b, 'k, 'v) => 'b): 'b = foldMap(m, init, f)
-
-// mapKeys — apply g to every key, keeping values.
-// If g produces duplicate keys the later key wins (insertion order of keys).
-def mapKeys(m: Map<'k, 'v>, g: ('k) => 'j): Map<'j, 'v> = Map#fromLists(map(Map#keys(m))(g), Map#values(m))
-
-extension <k, v>(this: Map<k, v>) {
+export extension <k, v>(this: Map<k, v>) {
   // Called with a key and its value.
   def foreach(f) = { foreach((k, v) in this) f(k, v) }
   def filter(p) = filterEntries(this, p)
@@ -100,6 +104,6 @@ extension <k, v>(this: Map<k, v>) {
   def mapKeys(g) = mapKeys(this, g)
 }
 
-extension <k, v>(this: List<(k, v)>) {
+export extension <k, v>(this: List<(k, v)>) {
   def toMap() = toMap(this)
 }

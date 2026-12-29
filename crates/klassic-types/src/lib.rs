@@ -316,6 +316,15 @@ impl Constraint {
 struct InstanceInfo {
     provided: Constraint,
     requirements: Vec<Constraint>,
+    private_to: Option<(String, Span)>,
+}
+
+impl InstanceInfo {
+    fn visible_at(&self, span: Span) -> bool {
+        self.private_to
+            .as_ref()
+            .is_none_or(|(_, owner)| owner.start <= span.start && span.end <= owner.end)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +335,7 @@ struct ProofSignature {
 
 #[derive(Default)]
 struct TypeChecker {
+    private_methods: private_methods::PrivateMethods,
     scopes: Vec<Scope>,
     /// The variables that the program itself declares, wherever that is.
     own_variables: HashSet<String>,
@@ -694,6 +704,8 @@ mod isolated;
 mod method_calls;
 mod notes;
 mod nullable;
+mod private_methods;
+mod stdlib_exports;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 mod operators;
@@ -703,6 +715,7 @@ pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::usual_type_name;
 pub use numeric::{is_builtin_type, read_tuple_part};
+pub use stdlib_exports::stdlib_function_names;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -916,8 +929,7 @@ where
             checker.declare(binding, false, from_known_type(ty), Vec::new(), Vec::new());
         }
     }
-    let result = checker
-        .infer_program(expr)
+    let result = private_methods::in_file(expr, || checker.infer_program(expr))
         .map(|ty| display_type(&checker.resolve(&ty)));
     if result.is_ok() {
         if let Some(inferred) = inferred {
@@ -942,9 +954,26 @@ where
             }
         }
 
-        export_user_record_schemas(checker.user_record_schemas());
-        export_user_enum_schemas(checker.user_enum_schemas());
-        export_user_typeclass_infos(checker.user_typeclass_infos());
+        let private = match expr {
+            Expr::Block { expressions, .. } => expressions.first(),
+            single => Some(single),
+        }
+        .and_then(|first| match first {
+            Expr::ModuleHeader { private, .. } => Some(private.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default();
+        let mut records = checker.user_record_schemas();
+        let mut enums = checker.user_enum_schemas();
+        let mut classes = checker.user_typeclass_infos();
+        for name in private {
+            records.remove(name);
+            enums.remove(name);
+            classes.remove(name);
+        }
+        export_user_record_schemas(records);
+        export_user_enum_schemas(enums);
+        export_user_typeclass_infos(classes);
         export_user_instance_types(checker.user_instance_types());
         // Module-scoped translation units export their root bindings
         // under the module's name only — leaking them into
@@ -953,7 +982,11 @@ where
         // module semantics and previously masked builtin names like
         // `isEmpty` for List.
         if let Some(module) = &checker.current_module {
-            export_current_module_types(module, checker.root_exports());
+            let mut exports = checker.root_exports();
+            for name in private {
+                exports.remove(name);
+            }
+            export_current_module_types(module, exports);
         } else {
             export_user_binding_types(checker.root_exports());
         }
@@ -1180,7 +1213,11 @@ impl TypeChecker {
     }
 
     fn user_instance_types(&self) -> Vec<InstanceInfo> {
-        self.instances.clone()
+        self.instances
+            .iter()
+            .filter(|instance| instance.private_to.is_none())
+            .cloned()
+            .collect()
     }
 
     fn fresh_var(&mut self) -> Type {
@@ -2151,6 +2188,7 @@ impl TypeChecker {
     }
 
     fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        self.private_methods = private_methods::PrivateMethods::of(expr);
         self.top_level_scopes = self.scopes.len();
         self.predeclare_classes(match expr {
             Expr::Block { expressions, .. } => expressions,
@@ -2373,11 +2411,27 @@ impl TypeChecker {
         let provided: Vec<Constraint> = self
             .instances
             .iter()
+            .filter(|instance| instance.visible_at(span))
             .map(|instance| instance.provided.clone())
             .filter(|provided| provided.class_name == constraint.class_name)
             .collect();
         let class = &constraint.class_name;
         match provided.as_slice() {
+            // A result-only call such as zero() must not fall through to
+            // the backend's sole instance if that instance isn't in scope.
+            [] if let Some((path, _)) = self
+                .instances
+                .iter()
+                .find(|instance| instance.provided.class_name == *class)
+                .and_then(|instance| instance.private_to.as_ref()) =>
+            {
+                Err(type_error(
+                    span,
+                    format!(
+                        "instance of `{class}` is private to the module `{path}`. Use `export instance` to make it public"
+                    ),
+                ))
+            }
             // A class without instances belongs to code that never runs.
             [] => Ok(()),
             [only] => {
@@ -2852,7 +2906,7 @@ impl TypeChecker {
                 Ok(self.present_here(expr, ty))
             }
             Expr::ModuleHeader { name, .. } => {
-                self.current_module = Some(name.clone());
+                self.current_module = Some((**name).clone());
                 Ok(Type::Unit)
             }
             Expr::Import {
@@ -2887,11 +2941,18 @@ impl TypeChecker {
                 for_type_annotation,
                 constraints,
                 methods,
+                private_to,
                 span,
                 ..
             } => {
                 if self.scopes.len() > self.top_level_scopes {
-                    self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                    self.register_instance(
+                        class_name,
+                        for_type_annotation,
+                        constraints,
+                        *span,
+                        private_to.as_deref(),
+                    )?;
                 }
                 let since = self.inferred_constraints.len();
                 // Type-check each instance method against the class. Two checks:
@@ -3169,6 +3230,7 @@ impl TypeChecker {
                 receiver_type,
                 methods,
                 span,
+                ..
             } => {
                 self.in_extension = true;
                 let result = self.infer_extension_declaration(
@@ -5432,12 +5494,19 @@ impl TypeChecker {
                 for_type_annotation,
                 constraints,
                 methods,
+                private_to,
                 span,
                 ..
             } = expression
             {
                 self.reject_wrong_methods(class_name, methods, *span)?;
-                self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                self.register_instance(
+                    class_name,
+                    for_type_annotation,
+                    constraints,
+                    *span,
+                    private_to.as_deref(),
+                )?;
             }
         }
         Ok(())
@@ -5612,7 +5681,7 @@ impl TypeChecker {
         }
         fits &= constraints.iter().all(|constraint| {
             let resolved = self.resolve_constraint(constraint);
-            self.constraint_is_satisfied(&resolved, &mut Vec::new())
+            self.constraint_is_satisfied(&resolved, &mut Vec::new(), span)
         });
         self.substitutions = bindings;
         if !fits {
@@ -5744,6 +5813,7 @@ impl TypeChecker {
         for_type_annotation: &TypeAnnotation,
         constraints: &[TypeClassConstraint],
         span: Span,
+        private_to: Option<&(String, Span)>,
     ) -> Result<(), Diagnostic> {
         let mut named = HashMap::default();
         // `Convert<Int, String>` is an instance of a class about two types.
@@ -5762,11 +5832,12 @@ impl TypeChecker {
         let covers = |general: &Constraint, special: &Constraint| {
             match_constraint_pattern(general, special).is_some()
         };
-        if self
-            .instances
-            .iter()
-            .any(|known| covers(&known.provided, &provided) && covers(&provided, &known.provided))
-        {
+        if self.instances.iter().any(|known| {
+            // Instances local to two different modules never compete.
+            let disjoint =
+                matches!((&known.private_to, private_to), (Some(a), Some(b)) if a.0 != b.0);
+            !disjoint && covers(&known.provided, &provided) && covers(&provided, &known.provided)
+        }) {
             let types = &for_type_annotation.text;
             return Err(type_error(
                 span,
@@ -5776,6 +5847,7 @@ impl TypeChecker {
         self.instances.push(InstanceInfo {
             provided,
             requirements,
+            private_to: private_to.cloned(),
         });
         Ok(())
     }
@@ -5845,18 +5917,36 @@ impl TypeChecker {
     ) -> Result<(), Diagnostic> {
         for constraint in constraints {
             let resolved = self.resolve_constraint(constraint);
-            if !self.constraint_is_satisfied(&resolved, &mut Vec::new()) {
+            let site = constraint
+                .origin
+                .as_ref()
+                .map_or(span, |origin| origin.span);
+            if !self.constraint_is_satisfied(&resolved, &mut Vec::new(), site) {
                 let args = resolved
                     .arguments
                     .iter()
                     .map(display_type)
                     .collect::<Vec<_>>()
                     .join(", ");
+                if let Some((path, _)) = self
+                    .instances
+                    .iter()
+                    .find(|instance| {
+                        !instance.visible_at(site)
+                            && match_constraint_pattern(&instance.provided, &resolved).is_some()
+                    })
+                    .and_then(|instance| instance.private_to.as_ref())
+                {
+                    return Err(type_error(
+                        site,
+                        format!(
+                            "instance `{}<{args}>` is private to the module `{path}`. Use `export instance` to make it public",
+                            resolved.class_name
+                        ),
+                    ));
+                }
                 return Err(type_error(
-                    constraint
-                        .origin
-                        .as_ref()
-                        .map_or(span, |origin| origin.span),
+                    site,
                     format!(
                         "missing instance for {}<{}>{}",
                         resolved.class_name,
@@ -5869,7 +5959,12 @@ impl TypeChecker {
         Ok(())
     }
 
-    fn constraint_is_satisfied(&self, required: &Constraint, stack: &mut [Constraint]) -> bool {
+    fn constraint_is_satisfied(
+        &self,
+        required: &Constraint,
+        stack: &mut [Constraint],
+        site: Span,
+    ) -> bool {
         if required.is_method() || required.class_name.is_empty() {
             return true;
         }
@@ -5897,23 +5992,25 @@ impl TypeChecker {
         if stack.contains(required) {
             return true;
         }
-        let Some(requirements) = self.instance_requirements(required) else {
+        let Some(requirements) = self.instance_requirements(required, site) else {
             return false;
         };
         let mut next_stack = stack.to_owned();
         next_stack.push(required.clone());
         requirements
             .iter()
-            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack))
+            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack, site))
     }
 
     /// What the instance that `required` means asks for in turn: `Show<'a>` for
     /// `Show<List<'a>>`.
-    fn instance_requirements(&self, required: &Constraint) -> Option<Vec<Constraint>> {
+    fn instance_requirements(&self, required: &Constraint, site: Span) -> Option<Vec<Constraint>> {
         let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
             .instances
             .iter()
-            .filter(|instance| instance.provided.class_name == required.class_name)
+            .filter(|instance| {
+                instance.visible_at(site) && instance.provided.class_name == required.class_name
+            })
             .map(|instance| {
                 // Its type may have been declared after it.
                 let provided = instance.provided.arguments.iter();
@@ -5953,7 +6050,11 @@ impl TypeChecker {
         {
             return false;
         }
-        let Some(requirements) = self.instance_requirements(required) else {
+        let site = required
+            .origin
+            .as_ref()
+            .map_or(Span::new(0, 0), |origin| origin.span);
+        let Some(requirements) = self.instance_requirements(required, site) else {
             return false;
         };
         stack.push(required.clone());
@@ -6919,6 +7020,23 @@ impl TypeChecker {
             }
             return Ok(method_type);
         }
+        let private = self.private_methods.lookup(
+            field,
+            dispatch_key_for_type(&self.resolve(target_type)).as_deref(),
+            span,
+        );
+        if let Some(Ok(name)) = &private
+            && let Some(method_type) = self.user_extension_method_type(target_type, name, span)
+        {
+            self.select_method(Some((target_type, name)));
+            if written_here {
+                self.private_methods.select(span, name.clone());
+                if !self.uses_left_out {
+                    self.record_method_use(target_type, name, span, &method_type);
+                }
+            }
+            return Ok(method_type);
+        }
         if let Some(method_type) = self.user_extension_method_type(target_type, field, span) {
             self.select_method(Some((target_type, field)));
             if written_here && !self.uses_left_out {
@@ -6926,7 +7044,19 @@ impl TypeChecker {
             }
             return Ok(method_type);
         }
-        match self.resolve(target_type) {
+        let resolved = self.resolve(target_type);
+        if let Some(Err(module)) = private
+            && !matches!(&resolved, Type::Record(name, _) | Type::Named(name)
+                if self.record_schemas.get(name).is_some_and(|schema| schema.fields.iter().any(|(name, _)| name == field)))
+        {
+            return Err(type_error(
+                span,
+                format!(
+                    "method `{field}` is private to the module `{module}`. Use `export extension` to make it public"
+                ),
+            ));
+        }
+        match resolved {
             Type::Enum(name, args) if tuple_part(&name, field).is_some() => {
                 Ok(args[tuple_part(&name, field).unwrap_or(0)].clone())
             }
@@ -8898,36 +9028,20 @@ pub const EVERYDAY_MODULES: [&str; 9] = [
 
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {
-    let function = format!("\ndef {name}(");
-    let generic = format!("\ndef {name}<");
-    let variant = format!("\n  case {name}(");
-    modules_hint(&[function, generic, variant])
+    modules_hint(name, |api| {
+        api.functions.iter().any(|declared| declared == name) || api.constructors.contains(name)
+    })
 }
 
 /// The same for the name of a type.
 pub(crate) fn type_import_hint(name: &str) -> String {
-    modules_hint(&[
-        format!("\nenum {name} "),
-        format!("\nenum {name}<"),
-        format!("\nrecord {name} "),
-        format!("\nrecord {name}<"),
-    ])
+    modules_hint(name, |api| api.types.contains(name))
 }
 
-fn modules_hint(declarations: &[String]) -> String {
-    // An arm of a `match` looks like a constructor up to its `=>`.
-    let declares = |source: &str| {
-        declarations.iter().any(|text| {
-            let mut found = source.match_indices(text.as_str());
-            found.any(|(at, _)| {
-                let line = source[at + 1..].lines().next();
-                line.is_some_and(|line| !line.starts_with("  case ") || !line.contains("=>"))
-            })
-        })
-    };
+fn modules_hint(name: &str, declares: impl Fn(&stdlib_exports::Exports) -> bool) -> String {
     let mut declaring: Vec<_> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| declares(module.source))
+        .filter(|module| module.source.contains(name) && declares(stdlib_exports::of(module)))
         .collect();
     // A name of an everyday module is most likely the one that is meant.
     let everyday = |path: &str| EVERYDAY_MODULES.contains(&path);
@@ -8964,12 +9078,11 @@ fn longer_names_hint(name: &str) -> String {
         if module.path.split('.').count() != 2 {
             continue;
         }
-        for line in module.source.lines() {
-            let declared = line.strip_prefix("def ").map(|rest| {
-                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
-                &rest[..end.unwrap_or(rest.len())]
-            });
-            if let Some(declared) = declared.filter(|name| name.to_lowercase().contains(&wanted)) {
+        if !module.source.to_lowercase().contains(&wanted) {
+            continue;
+        }
+        for declared in &stdlib_exports::of(module).functions {
+            if declared.to_lowercase().contains(&wanted) {
                 found.push(format!("`{declared}` of `{}`", module.path));
             }
         }
@@ -8987,12 +9100,7 @@ fn stdlib_module_with_type(name: &str) -> Option<&'static str> {
     klassic_runtime::STDLIB_MODULES
         .iter()
         .find(|module| {
-            module.source.lines().any(|line| {
-                line.strip_prefix("record ")
-                    .or_else(|| line.strip_prefix("enum "))
-                    .and_then(|rest| rest.strip_prefix(name))
-                    .is_some_and(|rest| rest.starts_with([' ', '<']))
-            })
+            module.source.contains(name) && stdlib_exports::of(module).types.contains(name)
         })
         .map(|module| module.path)
 }
@@ -9057,39 +9165,32 @@ fn type_matches(ty: &str, receiver: &str) -> bool {
 }
 
 fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
-    let method = format!("  def {name}(");
     let mut modules: Vec<_> = klassic_runtime::STDLIB_MODULES.iter().collect();
     modules.sort_by_key(|module| !EVERYDAY_MODULES.contains(&module.path));
-    modules.into_iter().find_map(|module| {
-        let mut here = false;
-        for line in module.source.lines() {
-            if let Some(declared) = line.strip_prefix("extension ") {
-                let ty = declared
-                    .split_once("(this: ")
-                    .and_then(|(_, rest)| rest.strip_suffix(") {"))
-                    .unwrap_or_default();
-                here = type_matches(ty, receiver);
-            } else if here && line.starts_with(&method) {
-                return Some(module.path);
-            }
-        }
-        None
-    })
+    modules
+        .into_iter()
+        .filter(|module| module.source.contains(name))
+        .find_map(|module| {
+            let receivers = stdlib_exports::of(module).methods.get(name)?;
+            receivers
+                .iter()
+                .any(|ty| type_matches(ty, receiver))
+                .then_some(module.path)
+        })
 }
 
 /// Which embedded stdlib module defines a `def` with this name, if any, and
 /// whether it is only a free function, and not an extension method.
-/// A text search over the module sources, which is all a diagnostic needs.
 fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
-    let needle = format!("def {name}(");
-    let free_needle = format!("\n{needle}");
-    let method_needle = format!("\n  {needle}");
-    klassic_runtime::STDLIB_MODULES.iter().find_map(|module| {
-        // A top-level `def` starts its line; extension methods are indented.
-        let is_method = module.source.contains(&method_needle);
-        let is_free = module.source.starts_with(&needle) || module.source.contains(&free_needle);
-        (is_free || is_method).then_some((module.path, !is_method))
-    })
+    klassic_runtime::STDLIB_MODULES
+        .iter()
+        .filter(|module| module.source.contains(name))
+        .find_map(|module| {
+            let api = stdlib_exports::of(module);
+            let is_method = api.methods.contains_key(name);
+            let is_free = api.functions.iter().any(|declared| declared == name);
+            (is_free || is_method).then_some((module.path, !is_method))
+        })
 }
 
 fn display_type(ty: &Type) -> String {
@@ -9254,14 +9355,14 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         },
         Expr::InstanceDeclaration {
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods,
+            private_to,
             span,
         } => Expr::InstanceDeclaration {
+            private_to: private_to.clone(),
             class_name: class_name.clone(),
-            for_type: for_type.clone(),
             for_type_annotation: for_type_annotation.clone(),
             constraints: constraints.clone(),
             methods: methods
@@ -9581,7 +9682,6 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
         (
             Expr::InstanceDeclaration {
                 class_name: lc,
-                for_type: lft,
                 for_type_annotation: lfa,
                 constraints: lcs,
                 methods: lm,
@@ -9589,13 +9689,12 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
             },
             Expr::InstanceDeclaration {
                 class_name: rc,
-                for_type: rft,
                 for_type_annotation: rfa,
                 constraints: rcs,
                 methods: rm,
                 ..
             },
-        ) => lc == rc && lft == rft && lfa == rfa && lcs == rcs && vec_exprs_equivalent(lm, rm),
+        ) => lc == rc && lfa == rfa && lcs == rcs && vec_exprs_equivalent(lm, rm),
         (
             Expr::TheoremDeclaration {
                 name: ln,
@@ -10004,7 +10103,7 @@ mod tests {
     fn excludes_hidden_import_members_from_unqualified_scope() {
         let module = SourceFile::new(
             "module.kl",
-            "module hidden.test\ndef allowed() = 1\ndef hidden() = 2",
+            "module hidden.test\nexport def allowed(): Int = 1\nexport def hidden(): Int = 2",
         );
         let module_expr = parse_source(&module).expect("module should parse");
         typecheck_program(&module_expr).expect("module should typecheck");

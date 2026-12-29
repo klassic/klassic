@@ -1,54 +1,58 @@
 // ---------- memory ------------------------------------------------------------------
 
-private def terminalMemory(): Long = {
+def terminalMemory(): Long = {
   val memory = __net("allocate", 4096L)
   if(memory < 0L) __fail("cannot get memory for the terminal")
   memory
 }
 
-private def terminalRelease(memory: Long): Unit = {
+def terminalRelease(memory: Long): Unit = {
   __net("release", memory, 4096L)
   ()
 }
 
 // ---------- what is there -------------------------------------------------------------
 
-// Whether somebody sees what the program prints, and does not have it written to a file
-// or read by another program; and whether somebody types its input.
-def isTerminal(): Boolean = terminalIs(1)
-def isErrorTerminal(): Boolean = terminalIs(2)
-def isInputTerminal(): Boolean = terminalIs(0)
+export {
+  // Whether somebody sees what the program prints, and does not have it written to a file
+  // or read by another program; and whether somebody types its input.
+  def isTerminal(): Boolean = terminalIs(1)
+  def isErrorTerminal(): Boolean = terminalIs(2)
+  def isInputTerminal(): Boolean = terminalIs(0)
+}
 
-private def terminalNumber(name: String): Int = {
+def terminalNumber(name: String): Int = {
   val text = if(Environment#exists(name)) Environment#get(name) else ""
   if(String#isInt(text) && String#parseInt(text) > 0) String#parseInt(text) else 0
 }
 
-private def terminalLength(which: Int, name: String, default: Int): Int = {
+def terminalLength(which: Int, name: String, default: Int): Int = {
   mutable found = 0
   foreach(fd in [1, 2, 0]) if(found == 0) found = terminalSize(fd)[which]
   if(found > 0) found else if(terminalNumber(name) > 0) terminalNumber(name) else default
 }
 
-// How many columns and rows the window has; without one, what the variables `COLUMNS` and
-// `LINES` say, or 80 and 24.
-def terminalColumns(): Int = terminalLength(0, "COLUMNS", 80)
-def terminalRows(): Int = terminalLength(1, "LINES", 24)
+export {
+  // How many columns and rows the window has; without one, what the variables `COLUMNS` and
+  // `LINES` say, or 80 and 24.
+  def terminalColumns(): Int = terminalLength(0, "COLUMNS", 80)
+  def terminalRows(): Int = terminalLength(1, "LINES", 24)
+}
 
 // ---------- colors ---------------------------------------------------------------------
 
 // Whether there are colors: nothing if that is not known yet.
-private val terminalColors: Array<Boolean> = Array#empty()
+val terminalColors: Array<Boolean> = Array#empty()
 
 // Switch colors on or off, whatever the output is.
-def useColors(on: Boolean): Unit = {
+export def useColors(on: Boolean): Unit = {
   while(terminalColors.size() > 0) { terminalColors.pop() }
   terminalColors.push(on)
 }
 
 // Whether text gets colors: in a terminal that has them, unless the variable `NO_COLOR` is
 // set. `FORCE_COLOR` asks for them elsewhere, too.
-def hasColors(): Boolean = {
+export def hasColors(): Boolean = {
   if(terminalColors.size() == 0) {
     def given(name: String): String = if(Environment#exists(name)) Environment#get(name) else ""
     useColors(
@@ -59,9 +63,9 @@ def hasColors(): Boolean = {
   terminalColors[0]
 }
 
-private val terminalEscape: String = __stringOfBytes(27L, 1)
+val terminalEscape: String = __stringOfBytes(27L, 1)
 
-private def terminalStyled(text: String, on: String, off: String): String = {
+def terminalStyled(text: String, on: String, off: String): String = {
   if(text == "" || !hasColors()) return text
   val start = terminalEscape + "[" + on + "m"
   val end = terminalEscape + "[" + off + "m"
@@ -69,34 +73,36 @@ private def terminalStyled(text: String, on: String, off: String): String = {
   start + replaceAll(text, end, end + start) + end
 }
 
-def bold(text: String): String = terminalStyled(text, "1", "22")
-def dim(text: String): String = terminalStyled(text, "2", "22")
-def italic(text: String): String = terminalStyled(text, "3", "23")
-def underline(text: String): String = terminalStyled(text, "4", "24")
-def inverse(text: String): String = terminalStyled(text, "7", "27")
-def strikethrough(text: String): String = terminalStyled(text, "9", "29")
+export {
+  def bold(text: String): String = terminalStyled(text, "1", "22")
+  def dim(text: String): String = terminalStyled(text, "2", "22")
+  def italic(text: String): String = terminalStyled(text, "3", "23")
+  def underline(text: String): String = terminalStyled(text, "4", "24")
+  def inverse(text: String): String = terminalStyled(text, "7", "27")
+  def strikethrough(text: String): String = terminalStyled(text, "9", "29")
 
-def red(text: String): String = terminalStyled(text, "31", "39")
-def green(text: String): String = terminalStyled(text, "32", "39")
-def yellow(text: String): String = terminalStyled(text, "33", "39")
-def blue(text: String): String = terminalStyled(text, "34", "39")
-def magenta(text: String): String = terminalStyled(text, "35", "39")
-def cyan(text: String): String = terminalStyled(text, "36", "39")
-def gray(text: String): String = terminalStyled(text, "90", "39")
+  def red(text: String): String = terminalStyled(text, "31", "39")
+  def green(text: String): String = terminalStyled(text, "32", "39")
+  def yellow(text: String): String = terminalStyled(text, "33", "39")
+  def blue(text: String): String = terminalStyled(text, "34", "39")
+  def magenta(text: String): String = terminalStyled(text, "35", "39")
+  def cyan(text: String): String = terminalStyled(text, "36", "39")
+  def gray(text: String): String = terminalStyled(text, "90", "39")
 
-def onRed(text: String): String = terminalStyled(text, "41", "49")
-def onGreen(text: String): String = terminalStyled(text, "42", "49")
-def onYellow(text: String): String = terminalStyled(text, "43", "49")
-def onBlue(text: String): String = terminalStyled(text, "44", "49")
+  def onRed(text: String): String = terminalStyled(text, "41", "49")
+  def onGreen(text: String): String = terminalStyled(text, "42", "49")
+  def onYellow(text: String): String = terminalStyled(text, "43", "49")
+  def onBlue(text: String): String = terminalStyled(text, "44", "49")
+}
 
-private def terminalPart(n: Int): String = if(0 <= n && n < 256) "#{n}" else __fail("a part of a color is from 0 to 255, not #{n}")
+def terminalPart(n: Int): String = if(0 <= n && n < 256) "#{n}" else __fail("a part of a color is from 0 to 255, not #{n}")
 
 // Any color, by how much red, green and blue it has, from 0 to 255.
-def colored(text: String, red: Int, green: Int, blue: Int): String =
+export def colored(text: String, red: Int, green: Int, blue: Int): String =
   terminalStyled(text, "38;2;#{terminalPart(red)};#{terminalPart(green)};#{terminalPart(blue)}", "39")
 
 // `text` without colors and other signs to the terminal.
-def withoutStyles(text: String): String = {
+export def withoutStyles(text: String): String = {
   if(!contains(text, terminalEscape)) return text
   val parts: Array<String> = Array#empty()
   val n = String#byteLength(text)
@@ -126,11 +132,11 @@ def withoutStyles(text: String): String = {
 }
 
 // How many columns `text` takes, colors not counted.
-def shownWidth(text: String): Int = displayWidth(withoutStyles(text))
+export def shownWidth(text: String): Int = displayWidth(withoutStyles(text))
 
 // ---------- tables -----------------------------------------------------------------------
 
-private def terminalIsNumber(text: String): Boolean = {
+def terminalIsNumber(text: String): Boolean = {
   val plain = trim(withoutStyles(text))
   mutable digits = 0
   mutable i = 0
@@ -148,7 +154,7 @@ private def terminalIsNumber(text: String): Boolean = {
 // of numbers stand to the right, everything else to the left. `header` names the columns;
 // with `borders` there are lines around the cells. A cell may have colors and several
 // lines.
-def table(rows: List<List<String>>, header: List<String> = [], borders: Boolean = false): String = {
+export def table(rows: List<List<String>>, header: List<String> = [], borders: Boolean = false): String = {
   val all = if(isEmpty(header)) rows else cons(header)(rows)
   val widths: Array<Int> = Array#empty()
   val right: Array<Boolean> = Array#empty()
@@ -220,22 +226,24 @@ def table(rows: List<List<String>>, header: List<String> = [], borders: Boolean 
 
 // ---------- progress ------------------------------------------------------------------------
 
-// How far something is, shown in one line that changes. It goes to the errors, so that the
-// output can be used by others, and is only shown in a terminal.
-//
-// `numbers` holds how much is done, when it began, when it was shown last, and 1 when it is
-// over; `text` what is being done now.
-record Progress { total: Long; label: String; shown: Boolean; numbers: Array<Long>; text: Array<String> }
+export {
+  // How far something is, shown in one line that changes. It goes to the errors, so that the
+  // output can be used by others, and is only shown in a terminal.
+  //
+  // `numbers` holds how much is done, when it began, when it was shown last, and 1 when it is
+  // over; `text` what is being done now.
+  record Progress { total: Long; label: String; shown: Boolean; numbers: Array<Long>; text: Array<String> }
 
-// `total` is how many steps there are, or 0 if nobody knows.
-def progress(total: Long, label: String = ""): Progress = {
-  val now = Time#nowMillis()
-  val p = Progress { total; label; shown = isErrorTerminal() && terminalUnderstandsColors(); numbers = Array#fromList([0L, now, 0L, 0L]); text = Array#new(1, "") }
-  terminalDraw(p, true)
-  p
+  // `total` is how many steps there are, or 0 if nobody knows.
+  def progress(total: Long, label: String = ""): Progress = {
+    val now = Time#nowMillis()
+    val p = Progress { total; label; shown = isErrorTerminal() && terminalUnderstandsColors(); numbers = Array#fromList([0L, now, 0L, 0L]); text = Array#new(1, "") }
+    terminalDraw(p, true)
+    p
+  }
 }
 
-private def terminalSpan(millis: Long): String = {
+def terminalSpan(millis: Long): String = {
   val seconds = (millis + 500L) / 1000L
   def two(n: Long): String = if(n < 10L) "0#{n}" else "#{n}"
   if(seconds < 3600L) "#{seconds / 60L}:#{two(seconds % 60L)}"
@@ -243,7 +251,7 @@ private def terminalSpan(millis: Long): String = {
 }
 
 // The line for `p` that fits in `columns`, `now` milliseconds after 1970.
-private def terminalLine(p: Progress, now: Long, columns: Int): String = {
+def terminalLine(p: Progress, now: Long, columns: Int): String = {
   val done = p.numbers[0]
   val passed = now - p.numbers[1]
   val front = if(p.label == "") "" else p.label + " "
@@ -263,7 +271,7 @@ private def terminalLine(p: Progress, now: Long, columns: Int): String = {
   cutToWidth(front + "█".repeat(full) + "░".repeat(width - full) + " " + numbers + back, columns)
 }
 
-private def terminalDraw(p: Progress, always: Boolean): Unit = {
+def terminalDraw(p: Progress, always: Boolean): Unit = {
   val now = Time#nowMillis()
   // Ten times a second are enough, and more would take longer than the work.
   if(p.shown && p.numbers[3] == 0L && (always || now - p.numbers[2] >= 100L)) {
@@ -272,7 +280,7 @@ private def terminalDraw(p: Progress, always: Boolean): Unit = {
   }
 }
 
-extension (this: Progress) {
+export extension (this: Progress) {
   // `steps` more are done; `text` says what is next.
   def advance(steps: Long = 1L, text: String = ""): Unit = {
     this.numbers[0] = this.numbers[0] + steps
@@ -299,7 +307,7 @@ extension (this: Progress) {
 }
 
 // `f` for each of `items`, with the progress shown.
-def eachWithProgress(items: List<'a>, f: ('a) => Unit, label: String = ""): Unit = {
+export def eachWithProgress(items: List<'a>, f: ('a) => Unit, label: String = ""): Unit = {
   val p = progress(long(size(items)), label)
   foreach(item in items) {
     f(item)
@@ -310,7 +318,7 @@ def eachWithProgress(items: List<'a>, f: ('a) => Unit, label: String = ""): Unit
 
 // ---------- questions --------------------------------------------------------------------------
 
-private def terminalReadLine(memory: Long): String? = {
+def terminalReadLine(memory: Long): String? = {
   val bytes: Array<Byte> = Array#empty()
   mutable c = terminalRead(memory)
   if(c < 0) return null
@@ -322,18 +330,18 @@ private def terminalReadLine(memory: Long): String? = {
   terminalText(textOf(bytes))
 }
 
-private def terminalText(text: String): String? = text
+def terminalText(text: String): String? = text
 
 // The line that somebody types behind `question`, without its end, or `null` if there is no
 // more input. The question goes to the errors, as it is not part of the output.
-def ask(question: String = ""): String? = {
+export def ask(question: String = ""): String? = {
   printError(question)
   val memory = terminalMemory()
   terminalReadLine(memory) cleanup terminalRelease(memory)
 }
 
 // The same without showing what is typed, for passwords.
-def askHidden(question: String = ""): String? = {
+export def askHidden(question: String = ""): String? = {
   printError(question)
   if(!isInputTerminal()) return ask()
   val memory = terminalMemory()
@@ -350,7 +358,7 @@ def askHidden(question: String = ""): String? = {
 
 // Whether somebody agrees: `y` or `yes`, or nothing at all if `default` is true. Other
 // answers than that and `n` or `no` are asked for again; the end of the input means no.
-def confirm(question: String, default: Boolean = false): Boolean = {
+export def confirm(question: String, default: Boolean = false): Boolean = {
   while(true) {
     val answer = ask(question + (if(default) " [Y/n] " else " [y/N] "))
     if(answer == null) return false
@@ -365,7 +373,7 @@ def confirm(question: String, default: Boolean = false): Boolean = {
 // Give a full-screen application control of Ctrl-C, Ctrl-S, Ctrl-Q, Ctrl-V
 // and the other editing keys. Keep output processing (in particular newlines).
 // Use readKey or eachKey inside the block as usual.
-def withRawTerminal(run: () => Unit): Unit = {
+export def withRawTerminal(run: () => Unit): Unit = {
   if(!isInputTerminal()) return run()
   val memory = terminalMemory()
   {
@@ -378,7 +386,7 @@ def withRawTerminal(run: () => Unit): Unit = {
 // types, or one of "enter", "tab", "backspace", "escape", "up", "down", "left", "right",
 // "home", "end", "page up", "page down", "insert", "delete", "f1" to "f12", and
 // "ctrl-a" and the like. `null` if there is no more input.
-def readKey(): String? = {
+export def readKey(): String? = {
   val memory = terminalMemory()
   if(!isInputTerminal()) return (terminalKey(memory, false) cleanup terminalRelease(memory))
   val before = terminalSetMode(memory, false)
@@ -390,7 +398,7 @@ def readKey(): String? = {
 
 // Call `f` with each key that somebody presses, as `readKey` names them, until it answers
 // false or there is no more input. What is typed is never shown.
-def eachKey(f: (String) => Boolean): Unit = {
+export def eachKey(f: (String) => Boolean): Unit = {
   val memory = terminalMemory()
   val typed = isInputTerminal()
   val before = if(typed) terminalSetMode(memory, false) else Array#empty()
@@ -407,18 +415,18 @@ def eachKey(f: (String) => Boolean): Unit = {
   }
 }
 
-private val terminalLettered: Map<String, String> = %[
+val terminalLettered: Map<String, String> = %[
   "A": "up", "B": "down", "C": "right", "D": "left", "H": "home", "F": "end",
   "P": "f1", "Q": "f2", "R": "f3", "S": "f4", "Z": "shift-tab"
 ]
 
-private val terminalNumbered: Map<Int, String> = %[
+val terminalNumbered: Map<Int, String> = %[
   1: "home", 2: "insert", 3: "delete", 4: "end", 5: "page up", 6: "page down", 7: "home", 8: "end",
   11: "f1", 12: "f2", 13: "f3", 14: "f4", 15: "f5", 17: "f6", 18: "f7", 19: "f8",
   20: "f9", 21: "f10", 23: "f11", 24: "f12"
 ]
 
-private def terminalKey(memory: Long, typed: Boolean): String? = {
+def terminalKey(memory: Long, typed: Boolean): String? = {
   val first = terminalRead(memory)
   if(first < 0) null
   else if(first == 13 || first == 10) "enter"
@@ -442,7 +450,7 @@ private def terminalKey(memory: Long, typed: Boolean): String? = {
 }
 
 // What follows `ESC`: `[A`, `OP`, `[15~`, `[1;5C`, or a letter pressed with Alt.
-private def terminalSpecialKey(memory: Long): String = {
+def terminalSpecialKey(memory: Long): String = {
   val kind = terminalRead(memory)
   if(kind != 91 && kind != 79) return (if(kind < 32 || kind > 126) "escape" else "alt-" + fromCodePoint(kind))
   mutable number = 0
@@ -464,7 +472,7 @@ private def terminalSpecialKey(memory: Long): String = {
 
 // A bracketed paste is one event, even when its text includes control keys.
 // Return to blocking reads after the short wait for the escape sequence.
-private def terminalPaste(memory: Long): String = {
+def terminalPaste(memory: Long): String = {
   terminalAwaitKey(memory)
   val end = terminalEscape + "[201~"
   val bytes: Array<Byte> = Array#empty()

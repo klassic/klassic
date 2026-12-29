@@ -1,11 +1,11 @@
 // ---- printing: pages are drawn like canvases
 
 // The edge that stays white around a page, 0.6 inches in the unit of drawing.
-private val guiPaperEdge = 58
+val guiPaperEdge = 58
 
 // The size of a canvas or a chart as it is on the screen, or of a page that is
 // printed.
-def canvasSize(canvas: Widget): (Int, Int) = {
+export def canvasSize(canvas: Widget): (Int, Int) = {
   val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
   (guiInts[id][pW], guiInts[id][pH])
 }
@@ -16,7 +16,7 @@ def canvasSize(canvas: Widget): (Int, Int) = {
 // inch, and `canvasSize(paper)` tells how much room a page has. The answer of
 // `printPages` is false if the user cancels. `title` is what the list of the
 // printer's jobs shows.
-def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): Boolean = {
+export def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): Boolean = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   guiPaint()
   guiSettle()
@@ -61,7 +61,7 @@ def printPages(window: Widget, title: String, draw: (Widget, Int) => Boolean): B
 }
 
 // What `clear` left behind, as a shape: paper is white by itself.
-private def guiInkPaper(id: Int): Unit = if(guiInts[id][pFill] != 0xFFFFFF) {
+def guiInkPaper(id: Int): Unit = if(guiInts[id][pFill] != 0xFFFFFF) {
   val shapes = guiShapesOf(id)
   guiShapes[id] = Array#empty()
   guiShapes[id].push(GuiPath(guiBox(0.0, 0.0, double(guiInts[id][pW]), double(guiInts[id][pH])), 0.0, guiInts[id][pFill]))
@@ -71,7 +71,7 @@ private def guiInkPaper(id: Int): Unit = if(guiInts[id][pFill] != 0xFFFFFF) {
 }
 
 // A shape somewhere else, for a page whose corner is not where a printer begins.
-private def guiShifted(shape: guiShape, x: Double, y: Double): guiShape = shape match {
+def guiShifted(shape: guiShape, x: Double, y: Double): guiShape = shape match {
   case GuiPath(steps, thickness, color) => {
     val moved = Array#fromList(Array#toList(steps))
     mutable at = 0

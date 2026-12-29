@@ -5,22 +5,24 @@ module std.bytes
 
 // ---------- files and streams ------------------------------------------------
 
-def readBytes(path: String): Array<Byte> = bytesOf(FileInput#all(path))
+export {
+  def readBytes(path: String): Array<Byte> = bytesOf(FileInput#all(path))
 
-def writeBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#write(path, rawText(bytes))
+  def writeBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#write(path, rawText(bytes))
 
-def appendBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#append(path, rawText(bytes))
+  def appendBytes(path: String, bytes: Array<Byte>): Unit = FileOutput#append(path, rawText(bytes))
 
-// All of standard input.
-def stdinBytes(): Array<Byte> = bytesOf(StandardInput#all())
+  // All of standard input.
+  def stdinBytes(): Array<Byte> = bytesOf(StandardInput#all())
 
-// To standard output, and nothing else.
-def printBytes(bytes: Array<Byte>): Unit = print(rawText(bytes))
+  // To standard output, and nothing else.
+  def printBytes(bytes: Array<Byte>): Unit = print(rawText(bytes))
+}
 
 // ---------- text -------------------------------------------------------------
 
 // The UTF-8 encoding of `text`.
-def bytesOf(text: String): Array<Byte> = {
+export def bytesOf(text: String): Array<Byte> = {
   val n = String#byteLength(text)
   if(n == 0) Array#empty()
   else {
@@ -31,13 +33,13 @@ def bytesOf(text: String): Array<Byte> = {
 }
 
 // A string of any bytes, for what only passes it on.
-def rawText(bytes: Array<Byte>): String = {
+export def rawText(bytes: Array<Byte>): String = {
   val n = Array#size(bytes)
   if(n == 0) "" else __textOfBytes(bytes, 0, n)
 }
 
 // How many bytes the character at `i` takes, or 0 if there is none.
-private def characterSize(bytes: Array<Byte>, i: Int): Int = {
+def characterSize(bytes: Array<Byte>, i: Int): Int = {
   val n = Array#size(bytes)
   val first = int(bytes[i])
   val second = if(i + 1 < n) int(bytes[i + 1]) else 0
@@ -56,7 +58,7 @@ private def characterSize(bytes: Array<Byte>, i: Int): Int = {
 }
 
 // The position of the first byte that is not part of UTF-8 text, or -1.
-def firstInvalid(bytes: Array<Byte>): Int = {
+export def firstInvalid(bytes: Array<Byte>): Int = {
   val n = Array#size(bytes)
   mutable i = 0
   while(i < n) {
@@ -68,7 +70,7 @@ def firstInvalid(bytes: Array<Byte>): Int = {
 }
 
 // The text that `bytes` encode. Fails if they are not UTF-8.
-def textOf(bytes: Array<Byte>): String = {
+export def textOf(bytes: Array<Byte>): String = {
   val bad = firstInvalid(bytes)
   if(bad >= 0) __fail("the byte at position #{bad} is not UTF-8 text")
   rawText(bytes)
@@ -77,14 +79,14 @@ def textOf(bytes: Array<Byte>): String = {
 // ---------- parts ------------------------------------------------------------
 
 // The bytes from `start` up to `end`.
-def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
+export def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
   if(start >= end) return Array#empty()
   if(start < 0 || end > bytes.size()) __fail("there are no bytes from #{start} to #{end} in #{bytes.size()}")
   bytesOf(__textOfBytes(bytes, start, end - start))
 }
 
 // Add `more` behind the last byte.
-def addAll(bytes: Array<Byte>, more: Array<Byte>): Unit = {
+export def addAll(bytes: Array<Byte>, more: Array<Byte>): Unit = {
   val n = Array#size(more)
   mutable i = 0
   while(i < n) {
@@ -93,13 +95,15 @@ def addAll(bytes: Array<Byte>, more: Array<Byte>): Unit = {
   }
 }
 
-extension (this: String) {
-  def toBytes(): Array<Byte> = bytesOf(this)
-}
+export {
+  extension (this: String) {
+    def toBytes(): Array<Byte> = bytesOf(this)
+  }
 
-extension (this: Array<Byte>) {
-  def toText(): String = textOf(this)
-  def isText(): Boolean = firstInvalid(this) == -1
-  def slice(start: Int, end: Int = this.size()): Array<Byte> = slice(this, start, end)
-  def addAll(more: Array<Byte>): Unit = addAll(this, more)
+  extension (this: Array<Byte>) {
+    def toText(): String = textOf(this)
+    def isText(): Boolean = firstInvalid(this) == -1
+    def slice(start: Int, end: Int = this.size()): Array<Byte> = slice(this, start, end)
+    def addAll(more: Array<Byte>): Unit = addAll(this, more)
+  }
 }

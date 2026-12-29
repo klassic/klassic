@@ -14,7 +14,7 @@ import std.url.{decodePart, parseUrl}
 
 // What a command answers. An error is one only inside of `pipeline`; elsewhere it is a
 // run-time error.
-enum RedisValue {
+export enum RedisValue {
   case RedisNull
   case RedisText(text: String)
   case RedisInt(number: Long)
@@ -24,13 +24,13 @@ enum RedisValue {
 
 // `net` holds the connection, or nothing before it is needed again. `state` holds 1 once
 // it is closed for good, and 1 while `subscribe` has it.
-record Redis { host: String; port: Int; user: String; password: String; database: String; encrypted: Boolean; roots: String; timeout: Int; net: Array<Connection>; state: Array<Int>; lock: Lock }
+export record Redis { host: String; port: Int; user: String; password: String; database: String; encrypted: Boolean; roots: String; timeout: Int; net: Array<Connection>; state: Array<Int>; lock: Lock }
 
-private def redisFail(what: String): 'a = __fail("Redis: " + what)
+def redisFail(what: String): 'a = __fail("Redis: " + what)
 
 // ---------- the protocol -----------------------------------------------------------
 
-private def redisWrite(net: Connection, commands: List<List<String>>): Unit = {
+def redisWrite(net: Connection, commands: List<List<String>>): Unit = {
   val parts: Array<String> = Array#empty()
   foreach(words in commands) {
     if(isEmpty(words)) redisFail("a command needs a name")
@@ -44,9 +44,9 @@ private def redisWrite(net: Connection, commands: List<List<String>>): Unit = {
   net.write(join(parts.toList(), ""))
 }
 
-private def redisCount(text: String): Int = if(String#isInt(text)) String#parseInt(text) else redisFail("the server does not speak its protocol")
+def redisCount(text: String): Int = if(String#isInt(text)) String#parseInt(text) else redisFail("the server does not speak its protocol")
 
-private def redisRead(net: Connection, depth: Int): RedisValue = {
+def redisRead(net: Connection, depth: Int): RedisValue = {
   if(depth > 100) redisFail("the answer has lists within lists within lists")
   val line = net.readLine() match {
     case Some(line) => line
@@ -80,7 +80,7 @@ private def redisRead(net: Connection, depth: Int): RedisValue = {
 
 // ---------- connections --------------------------------------------------------------
 
-private def redisOpen(r: Redis): Connection = {
+def redisOpen(r: Redis): Connection = {
   val plain = connect(r.host, r.port)
   attempt(() => {
     plain.timeout(r.timeout)
@@ -105,18 +105,18 @@ private def redisOpen(r: Redis): Connection = {
   }
 }
 
-private def redisDrop(r: Redis): Unit = while(r.net.size() > 0) { attempt(() => r.net.pop().close()) }
+def redisDrop(r: Redis): Unit = while(r.net.size() > 0) { attempt(() => r.net.pop().close()) }
 
 // The connection, a new one if the server has closed the last one meanwhile, as it does
 // after a while without commands. Nothing has been sent then, so nothing is done twice.
-private def redisNet(r: Redis): Connection = {
+def redisNet(r: Redis): Connection = {
   if(r.state[0] == 1) redisFail("the connection is closed")
   if(r.net.size() > 0 && r.net[0].ready(0)) redisDrop(r)
   if(r.net.size() == 0) r.net.push(redisOpen(r))
   r.net[0]
 }
 
-private def redisSend(r: Redis, commands: List<List<String>>, timeout: Int): List<RedisValue> = r.lock.hold(() => {
+def redisSend(r: Redis, commands: List<List<String>>, timeout: Int): List<RedisValue> = r.lock.hold(() => {
   if(r.state[1] == 1) redisFail("a connection that waits for messages can do nothing else")
   if(isEmpty(commands)) [] else {
     val net = redisNet(r)
@@ -145,7 +145,7 @@ private def redisSend(r: Redis, commands: List<List<String>>, timeout: Int): Lis
 //
 // Several threads can use one connection; one waits for the other. It is made again if the
 // server or the network has cut it.
-def connectRedis(url: String = "redis://localhost", timeout: Int = 30000, roots: String = ""): Redis = {
+export def connectRedis(url: String = "redis://localhost", timeout: Int = 30000, roots: String = ""): Redis = {
   val to = attempt(() => parseUrl(url)) match {
     case Ok(to) => to
     // The message would show the address, and with it the password.
@@ -164,35 +164,35 @@ def connectRedis(url: String = "redis://localhost", timeout: Int = 30000, roots:
 
 // ---------- answers -------------------------------------------------------------------
 
-private def redisOne(r: Redis, words: List<String>, timeout: Int): RedisValue = head(redisSend(r, [words], timeout)) match {
+def redisOne(r: Redis, words: List<String>, timeout: Int): RedisValue = head(redisSend(r, [words], timeout)) match {
   case RedisError(message) => redisFail(message)
   case value => value
 }
 
-private def redisText(value: RedisValue): String? = value match {
+def redisText(value: RedisValue): String? = value match {
   case RedisNull => null
   case RedisText(text) => text
   case RedisInt(n) => "#{n}"
   case _ => redisFail("the answer is not a text")
 }
 
-private def redisLong(value: RedisValue): Long = value match {
+def redisLong(value: RedisValue): Long = value match {
   case RedisInt(n) => n
   case _ => redisFail("the answer is not a whole number")
 }
 
-private def redisItems(value: RedisValue): List<RedisValue> = value match {
+def redisItems(value: RedisValue): List<RedisValue> = value match {
   case RedisList(items) => items
   case RedisNull => []
   case _ => redisFail("the answer is not a list")
 }
 
-private def redisTexts(value: RedisValue): List<String> = map(redisItems(value))((item) => {
+def redisTexts(value: RedisValue): List<String> = map(redisItems(value))((item) => {
   val text = redisText(item)
   if(text == null) "" else text
 })
 
-private def redisPairs(value: RedisValue): List<(String, String)> = {
+def redisPairs(value: RedisValue): List<(String, String)> = {
   val found: Array<(String, String)> = Array#empty()
   mutable name: String? = null
   foreach(text in redisTexts(value)) {
@@ -204,10 +204,10 @@ private def redisPairs(value: RedisValue): List<(String, String)> = {
   found.toList()
 }
 
-private def redisNumber(text: String): Double =
+def redisNumber(text: String): Double =
   if(text == "inf") 1.0 / 0.0 else if(text == "-inf") -1.0 / 0.0 else String#parseDouble(text)
 
-extension (this: Redis) {
+export extension (this: Redis) {
   // Any command, word by word: `redis.command(["OBJECT", "ENCODING", "key"])`. The values
   // are words of their own, so none of them can become a part of the command.
   def command(words: List<String>): RedisValue = redisOne(this, words, this.timeout)

@@ -1,32 +1,34 @@
 // ---- drawing
 
-// What is drawn on a canvas. A path is a list of steps, each a number and the
-// places it needs: 0 begins at (x, y), 1 draws a line to (x, y), 2 a curve to
-// (x, y) by two more points, which come first, and 3 closes the figure. A
-// thickness of 0 fills it.
-enum guiShape {
-  case GuiPath(steps: Array<Double>, thickness: Double, color: Int)
-  case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
-  case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
-  case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
+export {
+  // What is drawn on a canvas. A path is a list of steps, each a number and the
+  // places it needs: 0 begins at (x, y), 1 draws a line to (x, y), 2 a curve to
+  // (x, y) by two more points, which come first, and 3 closes the figure. A
+  // thickness of 0 fills it.
+  enum guiShape {
+    case GuiPath(steps: Array<Double>, thickness: Double, color: Int)
+    case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
+    case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
+    case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
+  }
+
+  // The mouse on a canvas. `action` is "press", "release", "move", "drag",
+  // "wheel" or "leave"; `button` is "left", "right", "middle" or "". `wheel` is
+  // how many notches it turned, below 0 towards the user.
+  record MouseEvent { action: String; x: Int; y: Int; button: String; clicks: Int; wheel: Int; shift: Boolean; ctrl: Boolean; alt: Boolean }
+
+  // A key pressed on a canvas: its name as in a shortcut, and what it types.
+  record KeyEvent { key: String; text: String; shift: Boolean; ctrl: Boolean; alt: Boolean }
 }
 
-// The mouse on a canvas. `action` is "press", "release", "move", "drag",
-// "wheel" or "leave"; `button` is "left", "right", "middle" or "". `wheel` is
-// how many notches it turned, below 0 towards the user.
-record MouseEvent { action: String; x: Int; y: Int; button: String; clicks: Int; wheel: Int; shift: Boolean; ctrl: Boolean; alt: Boolean }
+val guiShapes: Array<Array<guiShape>> = Array#empty()
+val guiUnpainted: Array<Int> = Array#empty()
+val guiMice: Array<MouseEvent> = Array#empty()
+val guiKeys: Array<KeyEvent> = Array#empty()
+mutable guiMouseAt = 0
+mutable guiKeyAt = 0
 
-// A key pressed on a canvas: its name as in a shortcut, and what it types.
-record KeyEvent { key: String; text: String; shift: Boolean; ctrl: Boolean; alt: Boolean }
-
-private val guiShapes: Array<Array<guiShape>> = Array#empty()
-private val guiUnpainted: Array<Int> = Array#empty()
-private val guiMice: Array<MouseEvent> = Array#empty()
-private val guiKeys: Array<KeyEvent> = Array#empty()
-private mutable guiMouseAt = 0
-private mutable guiKeyAt = 0
-
-private def guiShapesOf(id: Int): Array<guiShape> = {
+def guiShapesOf(id: Int): Array<guiShape> = {
   while(guiShapes.size() <= id) {
     guiShapes.push(Array#empty())
   }
@@ -36,7 +38,7 @@ private def guiShapesOf(id: Int): Array<guiShape> = {
 // A surface to draw on. `width` and `height` are what it asks for; with `grow`
 // it is as large as its place. It has the color of what it is in until `clear`
 // or `background` gives it one.
-def canvas(parent: Widget, width: Int, height: Int): Widget = {
+export def canvas(parent: Widget, width: Int, height: Int): Widget = {
   if(width <= 0 || height <= 0) {
     __fail("gui: a canvas needs a width and a height")
   }
@@ -48,7 +50,7 @@ def canvas(parent: Widget, width: Int, height: Int): Widget = {
   guiMake(id)
 }
 
-private def guiCanvasOf(canvas: Widget): Int = {
+def guiCanvasOf(canvas: Widget): Int = {
   val id = guiCheckKind(canvas, guiCanvasKind, "a canvas")
   if(guiIsChart(id)) {
     __fail("gui: a chart draws itself and has the mouse for itself")
@@ -59,7 +61,7 @@ private def guiCanvasOf(canvas: Widget): Int = {
   id
 }
 
-private def guiDraw(widget: Widget, shape: guiShape): Unit = {
+def guiDraw(widget: Widget, shape: guiShape): Unit = {
   val id = guiCanvasOf(widget)
   guiShapes[id].push(shape)
   if(!guiContains(guiUnpainted, id)) {
@@ -67,7 +69,7 @@ private def guiDraw(widget: Widget, shape: guiShape): Unit = {
   }
 }
 
-private def guiRedrawCanvases(): Unit = {
+def guiRedrawCanvases(): Unit = {
   mutable id = 0
   while(id < guiInts.size()) {
     if(guiIsCanvas(guiKind(id)) && guiAlive(id) && !guiContains(guiUnpainted, id)) {
@@ -77,7 +79,7 @@ private def guiRedrawCanvases(): Unit = {
   }
 }
 
-private def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
+def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
   val id = guiUnpainted.pop()
   if(guiAlive(id)) {
     if(guiIsChart(id)) {
@@ -90,7 +92,7 @@ private def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
 }
 
 // Take everything off a canvas and give it the color `color`.
-def clear(canvas: Widget, color: String): Unit = {
+export def clear(canvas: Widget, color: String): Unit = {
   val id = guiCanvasOf(canvas)
   guiInts[id][pFill] = guiRgb(color)
   guiShapes[id] = Array#empty()
@@ -99,12 +101,12 @@ def clear(canvas: Widget, color: String): Unit = {
   }
 }
 
-private def guiBox(x: Double, y: Double, width: Double, height: Double): Array<Double> = Array#fromList([
+def guiBox(x: Double, y: Double, width: Double, height: Double): Array<Double> = Array#fromList([
   0.0, x, y, 1.0, x + width, y, 1.0, x + width, y + height, 1.0, x, y + height, 3.0
 ])
 
 // A rectangle with round corners.
-private def guiRound(x: Double, y: Double, width: Double, height: Double, corner: Double): Array<Double> = {
+def guiRound(x: Double, y: Double, width: Double, height: Double, corner: Double): Array<Double> = {
   val half = (if(width < height) width else height) / 2.0
   val r = if(corner > half) half else corner
   // How far the handles of a curve are from the corner it goes around.
@@ -125,27 +127,29 @@ private def guiRound(x: Double, y: Double, width: Double, height: Double, corner
   ])
 }
 
-def fillRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiBox(double(x), double(y), double(width), double(height)), 0.0, guiRgb(color)))
+export {
+  def fillRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiBox(double(x), double(y), double(width), double(height)), 0.0, guiRgb(color)))
 
-def drawRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, thickness: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiBox(double(x), double(y), double(width), double(height)), double(thickness), guiRgb(color)))
+  def drawRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, thickness: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiBox(double(x), double(y), double(width), double(height)), double(thickness), guiRgb(color)))
 
-// A rectangle whose corners are rounded by `corner`.
-def fillRoundRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, corner: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), 0.0, guiRgb(color)))
+  // A rectangle whose corners are rounded by `corner`.
+  def fillRoundRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, corner: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), 0.0, guiRgb(color)))
 
-def drawRoundRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, corner: Int, thickness: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), double(thickness), guiRgb(color)))
+  def drawRoundRect(canvas: Widget, x: Int, y: Int, width: Int, height: Int, corner: Int, thickness: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), double(thickness), guiRgb(color)))
 
-// The ellipse that fits the rectangle.
-def fillOval(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiOval(double(x), double(y), double(width), double(height)), 0.0, guiRgb(color)))
+  // The ellipse that fits the rectangle.
+  def fillOval(canvas: Widget, x: Int, y: Int, width: Int, height: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiOval(double(x), double(y), double(width), double(height)), 0.0, guiRgb(color)))
 
-def drawOval(canvas: Widget, x: Int, y: Int, width: Int, height: Int, thickness: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiOval(double(x), double(y), double(width), double(height)), double(thickness), guiRgb(color)))
+  def drawOval(canvas: Widget, x: Int, y: Int, width: Int, height: Int, thickness: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiOval(double(x), double(y), double(width), double(height)), double(thickness), guiRgb(color)))
+}
 
-private def guiOval(x: Double, y: Double, width: Double, height: Double): Array<Double> = {
+def guiOval(x: Double, y: Double, width: Double, height: Double): Array<Double> = {
   val a = width / 2.0
   val b = height / 2.0
   val s = a * 0.5523
@@ -162,10 +166,10 @@ private def guiOval(x: Double, y: Double, width: Double, height: Double): Array<
   ])
 }
 
-def drawLine(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int, thickness: Int, color: String): Unit =
+export def drawLine(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int, thickness: Int, color: String): Unit =
   guiDraw(canvas, GuiPath(Array#fromList([0.0, double(x), double(y), 1.0, double(toX), double(toY)]), double(thickness), guiRgb(color)))
 
-private def guiCorners(points: List<(Int, Int)>, closed: Boolean): Array<Double> = {
+def guiCorners(points: List<(Int, Int)>, closed: Boolean): Array<Double> = {
   val steps: Array<Double> = Array#empty()
   foreach((x, y) in points) {
     steps.push(if(steps.size() == 0) 0.0 else 1.0)
@@ -178,18 +182,20 @@ private def guiCorners(points: List<(Int, Int)>, closed: Boolean): Array<Double>
   steps
 }
 
-// A line through all the points.
-def drawLines(canvas: Widget, points: List<(Int, Int)>, thickness: Int, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiCorners(points, false), double(thickness), guiRgb(color)))
+export {
+  // A line through all the points.
+  def drawLines(canvas: Widget, points: List<(Int, Int)>, thickness: Int, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiCorners(points, false), double(thickness), guiRgb(color)))
 
-// The area whose corners are the points.
-def fillPolygon(canvas: Widget, points: List<(Int, Int)>, color: String): Unit =
-  guiDraw(canvas, GuiPath(guiCorners(points, true), 0.0, guiRgb(color)))
+  // The area whose corners are the points.
+  def fillPolygon(canvas: Widget, points: List<(Int, Int)>, color: String): Unit =
+    guiDraw(canvas, GuiPath(guiCorners(points, true), 0.0, guiRgb(color)))
+}
 
 // A piece of a pie in the circle around (`x`, `y`), from one angle to another
 // in degrees, clockwise from the top. An `inner` radius above 0 makes it a part
 // of a ring.
-def fillSlice(canvas: Widget, x: Int, y: Int, radius: Int, from: Double, to: Double, color: String, inner: Int = 0): Unit = {
+export def fillSlice(canvas: Widget, x: Int, y: Int, radius: Int, from: Double, to: Double, color: String, inner: Int = 0): Unit = {
   val steps: Array<Double> = Array#empty()
   val parts = int((to - from) / 45.0) + 1
   val turn = (to - from) / double(parts) * 3.141592653589793 / 180.0
@@ -206,7 +212,7 @@ def fillSlice(canvas: Widget, x: Int, y: Int, radius: Int, from: Double, to: Dou
   guiDraw(canvas, GuiPath(steps, 0.0, guiRgb(color)))
 }
 
-private def guiArc(steps: Array<Double>, x: Double, y: Double, r: Double, begin: Double, turn: Double, parts: Int): Unit = {
+def guiArc(steps: Array<Double>, x: Double, y: Double, r: Double, begin: Double, turn: Double, parts: Int): Unit = {
   steps.push(if(steps.size() == 0) 0.0 else 1.0)
   steps.push(x + r * cos(begin))
   steps.push(y + r * sin(begin))
@@ -226,37 +232,39 @@ private def guiArc(steps: Array<Double>, x: Double, y: Double, r: Double, begin:
   }
 }
 
-// A line of text whose upper left corner is at `x`, `y`; `size` is in points.
-def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
-  guiDraw(canvas, GuiWords(double(x), double(y), words, size, bold, guiRgb(color)))
+export {
+  // A line of text whose upper left corner is at `x`, `y`; `size` is in points.
+  def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
+    guiDraw(canvas, GuiWords(double(x), double(y), words, size, bold, guiRgb(color)))
 
-// Draw a line in the system's fixed-pitch font. Characters outside that
-// font (such as ideographs and emoji) may use a wider fallback font.
-def drawMonoText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
-  guiDraw(canvas, GuiMonoWords(double(x), double(y), words, size, bold, guiRgb(color)))
+  // Draw a line in the system's fixed-pitch font. Characters outside that
+  // font (such as ideographs and emoji) may use a wider fallback font.
+  def drawMonoText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
+    guiDraw(canvas, GuiMonoWords(double(x), double(y), words, size, bold, guiRgb(color)))
 
-// How wide `drawMonoText` writes `words` in the same logical units.
-def monoTextWidth(words: String, size: Int, bold: Boolean = false): Int = {
-  guiStart()
-  backendTextWidth(words, size, bold, true)
-}
+  // How wide `drawMonoText` writes `words` in the same logical units.
+  def monoTextWidth(words: String, size: Int, bold: Boolean = false): Int = {
+    guiStart()
+    backendTextWidth(words, size, bold, true)
+  }
 
-// How wide `drawText` writes `words`.
-def textWidth(words: String, size: Int, bold: Boolean = false): Int = {
-  guiStart()
-  backendTextWidth(words, size, bold)
-}
+  // How wide `drawText` writes `words`.
+  def textWidth(words: String, size: Int, bold: Boolean = false): Int = {
+    guiStart()
+    backendTextWidth(words, size, bold)
+  }
 
-// The picture in a file, such as a PNG or a JPEG, with its upper left corner at
-// `x`, `y`; in its own size, or in the one asked for.
-def drawImage(canvas: Widget, path: String, x: Int, y: Int, width: Int = 0, height: Int = 0): Unit = {
-  guiCanvasOf(canvas)
-  val (wide, tall) = guiPictureSize(path, width, height)
-  guiDraw(canvas, GuiPicture(double(x), double(y), double(wide), double(tall), path))
+  // The picture in a file, such as a PNG or a JPEG, with its upper left corner at
+  // `x`, `y`; in its own size, or in the one asked for.
+  def drawImage(canvas: Widget, path: String, x: Int, y: Int, width: Int = 0, height: Int = 0): Unit = {
+    guiCanvasOf(canvas)
+    val (wide, tall) = guiPictureSize(path, width, height)
+    guiDraw(canvas, GuiPicture(double(x), double(y), double(wide), double(tall), path))
+  }
 }
 
 // The size of a picture at a width, a height, both or neither.
-private def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = {
+def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = {
   guiStart()
   val (wide, tall) = backendPictureSize(path)
   if(wide <= 0) {
@@ -271,7 +279,7 @@ private def guiPictureSize(path: String, width: Int, height: Int): (Int, Int) = 
 // A picture that is part of the program, from the content of a file:
 // `embeddedPicture(FileInput#embedded("logo.png"))`. The answer goes wherever the
 // path of a picture does. Make it once, and keep it.
-def embeddedPicture(content: String): String = {
+export def embeddedPicture(content: String): String = {
   guiMakesEmbedded = true
   guiStart()
   val name = "#{guiEmbeddedName}#{guiEmbedded.size()}"
@@ -284,13 +292,13 @@ def embeddedPicture(content: String): String = {
   name
 }
 
-private def guiIsEmbedded(path: String): Boolean = guiMakesEmbedded && startsWith(path, guiEmbeddedName)
+def guiIsEmbedded(path: String): Boolean = guiMakesEmbedded && startsWith(path, guiEmbeddedName)
 
 // The content of the picture made last, which is the one that is being read.
-private def guiEmbeddedContent(): String = guiEmbedded[guiEmbedded.size() - 1]
+def guiEmbeddedContent(): String = guiEmbedded[guiEmbedded.size() - 1]
 
 // Where a picture lies in a square of `size`, whole and in the middle.
-private def guiSignFrame(path: String, size: Double): (Double, Double, Double, Double) = {
+def guiSignFrame(path: String, size: Double): (Double, Double, Double, Double) = {
   val (wide, tall) = backendPictureSize(path)
   val by = size / double(guiMost(guiMost(wide, tall), 1))
   val width = double(wide) * by
@@ -300,7 +308,7 @@ private def guiSignFrame(path: String, size: Double): (Double, Double, Double, D
 
 // ---- icons, drawn in a square of 24 by 24 with lines 2 thick
 
-private val guiIconNames = Array#fromList([
+val guiIconNames = Array#fromList([
   "add", "remove", "close", "check", "menu", "more", "search", "edit", "delete", "save",
   "open", "file", "folder", "new", "copy", "cut", "paste", "undo", "redo", "refresh",
   "back", "forward", "up", "down", "left", "right", "home", "settings", "info", "warning",
@@ -310,7 +318,7 @@ private val guiIconNames = Array#fromList([
 ])
 // m begins, l draws lines, z closes, o is a circle by its middle and radius,
 // and r a rectangle with round corners.
-private val guiIconPaths = Array#fromList([
+val guiIconPaths = Array#fromList([
   "m12 5l12 19m5 12l19 12", "m5 12l19 12", "m6 6l18 18m18 6l6 18", "m5 12.5l10 17.5l19 7", "m4 7l20 7m4 12l20 12m4 17l20 17",
   "o5 12 1o12 12 1o19 12 1", "o10.5 10.5 6.5m15.5 15.5l20.5 20.5", "m4 20l4 16l16 4l20 8l8 20zm13.5 6.5l17.5 10.5", "m4 7l20 7m9 7l9 4l15 4l15 7m6 7l7 20l17 20l18 7m10 11l10 16m14 11l14 16", "m4 4l16 4l20 8l20 20l4 20zm8 20l8 13l16 13l16 20m8 4l8 8l14 8",
   "m3 19l3 5l9 5l11 8l19 8l19 11m3 19l6 11l22 11l19 19z", "m6 3l14 3l19 8l19 21l6 21zm14 3l14 8l19 8", "m3 19l3 5l9 5l11 8l21 8l21 19z", "m6 3l14 3l19 8l19 21l6 21zm12.5 11l12.5 17m9.5 14l15.5 14", "r9 9 11 11 2m5 15l4 15l4 4l15 4l15 5",
@@ -326,9 +334,9 @@ private val guiIconPaths = Array#fromList([
   "r3 3 18 18 3m4.5 4.5l19.5 4.5m4.5 6l19.5 6m4.5 7.5l19.5 7.5m4.5 9l19.5 9m4.5 10.5l19.5 10.5m4.5 12l19.5 12m4.5 13.5l19.5 13.5m4.5 15l19.5 15m4.5 16.5l19.5 16.5m4.5 18l19.5 18m4.5 19.5l19.5 19.5",
   "m11 6l20 6m11 12l20 12m11 18l20 18m4 4l5.5 4l5.5 9.5m4 9.5l7 9.5m4 15l5 14.2l6.3 14.6l6.5 16l4 19.5l7 19.5", "m4 6l20 6m4 12l14 12m4 18l17 18", "m4 6l20 6m7 12l17 12m5.5 18l18.5 18", "m4 6l20 6m10 12l20 12m7 18l20 18"
 ])
-private val guiIconSteps: Array<Array<Double>> = Array#empty()
+val guiIconSteps: Array<Array<Double>> = Array#empty()
 
-private def guiIconPlace(name: String): Int = {
+def guiIconPlace(name: String): Int = {
   mutable at = 0
   while(at < guiIconNames.size() && guiIconNames[at] != name) {
     at += 1
@@ -340,7 +348,7 @@ private def guiIconPlace(name: String): Int = {
 }
 
 // The path of an icon.
-private def guiIcon(name: String): Array<Double> = {
+def guiIcon(name: String): Array<Double> = {
   val place = guiIconPlace(name)
   if(guiIconSteps.size() == 0) {
     mutable at = 0
@@ -355,7 +363,7 @@ private def guiIcon(name: String): Array<Double> = {
   guiIconSteps[place]
 }
 
-private def guiReadPath(text: String): Array<Double> = {
+def guiReadPath(text: String): Array<Double> = {
   val steps: Array<Double> = Array#empty()
   val count = length(text)
   mutable at = 0
@@ -390,7 +398,7 @@ private def guiReadPath(text: String): Array<Double> = {
   steps
 }
 
-private def guiAppend(steps: Array<Double>, others: Array<Double>): Unit = {
+def guiAppend(steps: Array<Double>, others: Array<Double>): Unit = {
   mutable at = 0
   while(at < others.size()) {
     steps.push(others[at])
@@ -399,10 +407,10 @@ private def guiAppend(steps: Array<Double>, others: Array<Double>): Unit = {
 }
 
 // How many numbers follow the step `kind`.
-private def guiStepSize(kind: Double): Int = if(kind == 2.0) 6 else if(kind == 3.0) 0 else 2
+def guiStepSize(kind: Double): Int = if(kind == 2.0) 6 else if(kind == 3.0) 0 else 2
 
 // `steps` larger by `by` and moved to (`x`, `y`).
-private def guiScaled(steps: Array<Double>, x: Double, y: Double, by: Double): Array<Double> = {
+def guiScaled(steps: Array<Double>, x: Double, y: Double, by: Double): Array<Double> = {
   val moved: Array<Double> = Array#empty()
   mutable at = 0
   while(at < steps.size()) {
@@ -418,20 +426,22 @@ private def guiScaled(steps: Array<Double>, x: Double, y: Double, by: Double): A
   moved
 }
 
-def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: String): Unit = {
-  val by = double(size) / 24.0
-  guiDraw(canvas, GuiPath(guiScaled(guiIcon(name), double(x), double(y), by), 2.0 * by, guiRgb(color)))
-}
+export {
+  def drawIcon(canvas: Widget, name: String, x: Int, y: Int, size: Int, color: String): Unit = {
+    val by = double(size) / 24.0
+    guiDraw(canvas, GuiPath(guiScaled(guiIcon(name), double(x), double(y), by), 2.0 * by, guiRgb(color)))
+  }
 
-// The names that `setIcon`, `icon` and `drawIcon` know.
-def iconNames(): List<String> = Array#toList(guiIconNames)
+  // The names that `setIcon`, `icon` and `drawIcon` know.
+  def iconNames(): List<String> = Array#toList(guiIconNames)
+}
 
 // Give a button or an item of a menu an icon before its text; a button without a
 // text shows the icon only. The one made with `trayIcon` is replaced. A page of a
 // `navigation` has its icon beside its title. A window shows its icon in its title
 // and in the bar of the system, where macOS has one for the whole program; "" is
 // the icon that the program was built with.
-def setIcon(widget: Widget, name: String): Unit = {
+export def setIcon(widget: Widget, name: String): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
   if(kind == guiWindowKind) {
@@ -466,7 +476,7 @@ def setIcon(widget: Widget, name: String): Unit = {
 }
 
 // Whether there is such a picture or icon.
-private def guiCheckSign(sign: String): Unit = if(guiIsFile(sign)) {
+def guiCheckSign(sign: String): Unit = if(guiIsFile(sign)) {
   guiPictureSize(sign, 0, 0)
   ()
 } else if(sign != "") {
@@ -475,7 +485,7 @@ private def guiCheckSign(sign: String): Unit = if(guiIsFile(sign)) {
 }
 
 // An icon in a window.
-def icon(parent: Widget, name: String, size: Int = 20): Widget = {
+export def icon(parent: Widget, name: String, size: Int = 20): Widget = {
   guiIconPlace(name)
   val id = guiChild(guiAImage(), parent)
   guiTexts[id][tIcon] = name
@@ -485,7 +495,7 @@ def icon(parent: Widget, name: String, size: Int = 20): Widget = {
 }
 
 // The picture in a file, in its own size or in the one asked for.
-def image(parent: Widget, path: String, width: Int = 0, height: Int = 0): Widget = {
+export def image(parent: Widget, path: String, width: Int = 0, height: Int = 0): Widget = {
   val id = guiChild(guiAImage(), parent)
   guiTexts[id][tPath] = path
   val (wide, tall) = guiPictureSize(path, width, height)
@@ -496,7 +506,7 @@ def image(parent: Widget, path: String, width: Int = 0, height: Int = 0): Widget
 
 // ---- the mouse and the keys on a canvas
 
-private def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
+def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
   // Of moves that wait, only the last one counts.
   val last = guiMice.size() - 1
   val event = MouseEvent { action; x; y; button; clicks; wheel; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 }
@@ -509,7 +519,7 @@ private def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, cl
   }
 }
 
-private def guiNextMouse(): MouseEvent = {
+def guiNextMouse(): MouseEvent = {
   val event = guiMice[guiMouseAt]
   guiMouseAt += 1
   if(guiMouseAt == guiMice.size()) {
@@ -521,12 +531,12 @@ private def guiNextMouse(): MouseEvent = {
   event
 }
 
-private def guiTyped(id: Int, key: String, text: String, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
+def guiTyped(id: Int, key: String, text: String, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
   guiKeys.push(KeyEvent { key; text; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 })
   guiRaise(id, aKey)
 }
 
-private def guiNextKey(): KeyEvent = {
+def guiNextKey(): KeyEvent = {
   val event = guiKeys[guiKeyAt]
   guiKeyAt += 1
   if(guiKeyAt == guiKeys.size()) {
@@ -539,33 +549,35 @@ private def guiNextKey(): KeyEvent = {
 }
 
 // Whether someone listens to the mouse, or to the keys, on canvas `id`.
-private def guiHasMouse(id: Int): Boolean = guiInts[id][pLow] == 1
-private def guiHasKeys(id: Int): Boolean = guiInts[id][pHigh] == 1
+def guiHasMouse(id: Int): Boolean = guiInts[id][pLow] == 1
+def guiHasKeys(id: Int): Boolean = guiInts[id][pHigh] == 1
 
-// Call `handler` with everything the mouse does on a canvas. A button held down
-// keeps the mouse there: a drag goes on outside.
-def onMouse(canvas: Widget, handler: (MouseEvent) => Unit): Unit = {
-  val id = guiCanvasOf(canvas)
-  guiOn(id, aMouse, () => handler(guiNextMouse()))
-  guiInts[id][pLow] = 1
+export {
+  // Call `handler` with everything the mouse does on a canvas. A button held down
+  // keeps the mouse there: a drag goes on outside.
+  def onMouse(canvas: Widget, handler: (MouseEvent) => Unit): Unit = {
+    val id = guiCanvasOf(canvas)
+    guiOn(id, aMouse, () => handler(guiNextMouse()))
+    guiInts[id][pLow] = 1
+  }
+
+  // Call `handler` with each key pressed on a canvas, which takes the keyboard
+  // when it is clicked on or with `focus`.
+  def onKey(canvas: Widget, handler: (KeyEvent) => Unit): Unit = {
+    val id = guiCanvasOf(canvas)
+    guiOn(id, aKey, () => handler(guiNextKey()))
+    guiInts[id][pHigh] = 1
+  }
+
+  // Call `handler` with the place of each press of the mouse on a canvas.
+  def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = onMouse(canvas, (event) => if(event.action == "press") handler(event.x, event.y))
 }
-
-// Call `handler` with each key pressed on a canvas, which takes the keyboard
-// when it is clicked on or with `focus`.
-def onKey(canvas: Widget, handler: (KeyEvent) => Unit): Unit = {
-  val id = guiCanvasOf(canvas)
-  guiOn(id, aKey, () => handler(guiNextKey()))
-  guiInts[id][pHigh] = 1
-}
-
-// Call `handler` with the place of each press of the mouse on a canvas.
-def onPress(canvas: Widget, handler: (Int, Int) => Unit): Unit = onMouse(canvas, (event) => if(event.action == "press") handler(event.x, event.y))
 
 // The canvas that the user presses on: also a chart, or the days of a calendar.
-private def guiPressed(widget: Widget): Int = guiCheckKind(Widget { id = guiPart(guiCheck(widget)) }, guiCanvasKind, "a canvas")
+def guiPressed(widget: Widget): Int = guiCheckKind(Widget { id = guiPart(guiCheck(widget)) }, guiCanvasKind, "a canvas")
 
 // What the user would do: press the mouse on a canvas, or on a widget that draws itself.
-def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
+export def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
   val id = guiPressed(canvas)
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
@@ -575,7 +587,7 @@ def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
 
 // What the user would do: press the mouse at one place of a canvas, a schedule or a
 // board and let it go at another.
-def dragAt(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int): Unit = {
+export def dragAt(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int): Unit = {
   val id = guiPressed(canvas)
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
@@ -587,7 +599,7 @@ def dragAt(canvas: Widget, x: Int, y: Int, toX: Int, toY: Int): Unit = {
 
 // What the user would do: press a key, written as for `shortcut`, in a window
 // or on a canvas.
-def pressKey(widget: Widget, keys: String): Unit = {
+export def pressKey(widget: Widget, keys: String): Unit = {
   val id = guiKeyPart(guiCheck(widget))
   val parsed = guiAdd(guiAShortcut(), guiInts[id][pOwner])
   guiParseKeys(parsed, keys)
@@ -612,7 +624,7 @@ def pressKey(widget: Widget, keys: String): Unit = {
   }
 }
 
-extension (this: Widget) {
+export extension (this: Widget) {
   def icon(name: String): Widget = {
     setIcon(this, name)
     this

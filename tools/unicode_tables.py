@@ -180,9 +180,9 @@ def main():
 // Written by tools/unicode_tables.py, not by hand, from version {unicode.unidata_version} of the
 // Unicode Character Database, which its license allows to pass on
 // (https://www.unicode.org/license.txt). Compressed by deflate, in base 64.
-def unicodeVersion(): String = "{unicode.unidata_version}"
+export def unicodeVersion(): String = "{unicode.unidata_version}"
 
-def unicodeData(): String = """{chr(10).join(textwrap.wrap(packed, 100))}"""
+export def unicodeData(): String = """{chr(10).join(textwrap.wrap(packed, 100))}"""
 '''
     )
     print(len(text), len(packed))

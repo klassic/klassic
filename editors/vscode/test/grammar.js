@@ -38,6 +38,8 @@ async function main() {
     assert(found.some(([, name]) => name.startsWith(scope)), `${line}: \`${text}\` is ${JSON.stringify(found)}`);
   };
   expect("def twice(x: Int) = x * 2L", "twice", "entity.name.function");
+  expect("export {", "export", "storage.modifier");
+  expect("export def value(): Int = 1", "export", "storage.modifier");
   expect("val n = p?.name ?? 0", "??", "keyword.operator");
   expect("val n = p?.name ?? 0", "?.", "keyword.operator");
   expect("def twice(x: Int) = x * 2L", "Int", "support.type");

@@ -126,7 +126,7 @@
         },
         {
           "name": "storage.modifier.klassic",
-          "match": "(?<![\\w'.])private(?=\\s+(?:def|val|mutable)(?![\\w']))"
+          "match": "(?<![\\w'.])(?:private(?=\\s+(?:def|val|mutable)(?![\\w']))|export(?=\\s*(?:\\{|@|(?:def|val|mutable|record|enum|type|typeclass|extension|instance|extern|theorem|axiom)(?![\\w']))))"
         },
         {
           "name": "storage.type.klassic",

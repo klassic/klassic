@@ -948,7 +948,7 @@ pub fn new(directory: &Path, library: bool) -> Result<(), String> {
             format!(
                 "module {module}\n\n\
                  // What this module offers: a greeting for `name`.\n\
-                 def greet(name: String): String = \"Hello, #{{name}}!\"\n\n\
+                 export def greet(name: String): String = \"Hello, #{{name}}!\"\n\n\
                  @test\n\
                  def greetsByName() = assertResult(\"Hello, Klassic!\")(greet(\"Klassic\"))\n"
             ),

@@ -1,9 +1,9 @@
 // ---------- Windows ------------------------------------------------------------------
 
-extern "iphlpapi.dll" def dnsNetworkParameters(place: Long, size: Long): Int = "GetNetworkParams"
+export extern "iphlpapi.dll" def dnsNetworkParameters(place: Long, size: Long): Int = "GetNetworkParams"
 
 // The addresses of the name servers that this machine asks.
-private def dnsServers(): List<String> = {
+def dnsServers(): List<String> = {
   // The size, then a FIXED_INFO: two names of 132 bytes, a pointer, and the first
   // IP_ADDR_STRING, which is the next one, an address as text of up to 16 bytes, its
   // mask and a number.

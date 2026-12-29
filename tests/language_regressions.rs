@@ -301,10 +301,14 @@ fn dir_specs_are_covered_more_directly() {
 fn user_module_files_are_imported() {
     let dir = unique_temp_path("modules");
     std::fs::create_dir_all(dir.join("user")).unwrap();
-    std::fs::write(dir.join("m.kl"), "module m\ndef twice(x) = x + x\n").unwrap();
+    std::fs::write(
+        dir.join("m.kl"),
+        "module m\nexport def twice(x: Int): Int = x + x\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("user").join("util.kl"),
-        "module user.util\ndef inc(x) = x + 1\n",
+        "module user.util\nexport def inc(x: Int): Int = x + 1\n",
     )
     .unwrap();
     for (program, expected) in [
@@ -337,7 +341,7 @@ fn user_module_members_are_callable_qualified() {
     std::fs::create_dir_all(dir.join("user")).unwrap();
     std::fs::write(
         dir.join("user").join("util.kl"),
-        "module user.util\ndef inc(x) = x + 1\n",
+        "module user.util\nexport def inc(x: Int): Int = x + 1\n",
     )
     .unwrap();
     let main = dir.join("main.kl");

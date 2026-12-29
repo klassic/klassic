@@ -55,7 +55,7 @@ fn the_report_names_functions_and_lines() {
         r#"module words
 import std.list
 
-def repeated(n: Int): String = {
+export def repeated(n: Int): String = {
   val words = range(0, n).map((i) => "word" + i)
   words.join(" ")
 }

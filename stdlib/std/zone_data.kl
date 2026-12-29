@@ -5,9 +5,9 @@ module std.zone_data
 // for each zone with its names, a `|`, the rule for the future, the first offset, and
 // pairs of when it changed, counted from the change before, and to what. Numbers are
 // in base 36.
-def zoneDataVersion(): String = "2026f"
+export def zoneDataVersion(): String = "2026f"
 
-def zoneData(): String = """7H1Zk9tGlu67fwXfZ9jCTmBiQhGyrGu7ZXk0VrUdPS8ViYUAiI3EQhAM/fiLPCcXkESxyCpWqUpmdFskv0rkhsyTZ88f3s3L2CNv
+export def zoneData(): String = """7H1Zk9tGlu67fwXfZ9jCTmBiQhGyrGu7ZXk0VrUdPS8ViYUAiI3EQhAM/fiLPCcXkESxyCpWqUpmdFskv0rkhsyTZ88f3s3L2CNv
 3rmxvyD5hP/0vJLwHz+SjCSF/JUvmpT/el/kJCk7/vMnkpCS//h/ZRDURSsq/a3IAv7996IhiRcVdc2R/2lISPyiCYuGQzdx5jZJ
 3f+uU5LXsffmj6BLFmQdJxL6Ut/+EqRBTia/ekGP+V9//nSjTKardjJtnDJMjYnyAx+W78fV7TuXuGJw76qMlMNfgfz1Eylvg+r2
 C0kJyQS4iN2iqWP++yPJln0B/vNT0Y8iriIxiN9JXBZuPPk192OSv3mX1yTv/1fG64Jj74usKMWvT6TrpyX4+uHdzVSfWHU4mbbW

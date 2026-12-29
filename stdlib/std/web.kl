@@ -22,65 +22,69 @@ import std.url.{decodePart, encodePart, parseQuery}
 //     .files("/static", "public")
 //   serve(8080, app.handler())
 
-private def webSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
+def webSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
 
-private def webHeader(headers: Map<String, String>, name: String): String = headers.getOrElse(name, "")
+def webHeader(headers: Map<String, String>, name: String): String = headers.getOrElse(name, "")
 
 // Look for a header whose name the program may have written in any case.
-private def webFind(headers: Map<String, String>, name: String): String? = {
+def webFind(headers: Map<String, String>, name: String): String? = {
   foreach((each, value) in headers) if(toLowerCase(each) == name) return value
   null
 }
 
 // ---------- answers ------------------------------------------------------------------
 
-def text(body: String, status: Int = 200): Response = respond(status, body)
-def html(body: String, status: Int = 200): Response = respond(status, body, "text/html; charset=utf-8")
-def json(body: String, status: Int = 200): Response = respond(status, body, "application/json")
+export {
+  def text(body: String, status: Int = 200): Response = respond(status, body)
+  def html(body: String, status: Int = 200): Response = respond(status, body, "text/html; charset=utf-8")
+  def json(body: String, status: Int = 200): Response = respond(status, body, "application/json")
 
-// Send the client to another address. 303 has it GET that, also after a POST; 301
-// and 308 are for good, 307 and 308 repeat the request with its body.
-def redirect(to: String, status: Int = 303): Response = Response { status; headers = %["Location": to]; body = ""; stream = null }
+  // Send the client to another address. 303 has it GET that, also after a POST; 301
+  // and 308 are for good, 307 and 308 repeat the request with its body.
+  def redirect(to: String, status: Int = 303): Response = Response { status; headers = %["Location": to]; body = ""; stream = null }
 
-def notFound(): Response = respond(404, "not found\n")
+  def notFound(): Response = respond(404, "not found\n")
 
-// `text` for use inside an HTML document: nothing in it is taken for a tag, nor
-// for the end of a value in quotes.
-def escapeHtml(text: String): String =
-  replaceAll(replaceAll(replaceAll(replaceAll(replaceAll(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "'", "&#39;")
+  // `text` for use inside an HTML document: nothing in it is taken for a tag, nor
+  // for the end of a value in quotes.
+  def escapeHtml(text: String): String =
+    replaceAll(replaceAll(replaceAll(replaceAll(replaceAll(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;"), "'", "&#39;")
+}
 
 // ---------- routes ----------------------------------------------------------------------
 
-// `parts` are the parts of the path: "users", "{id}", "{rest...}".
-record Route {
-  method: String
-  pattern: String
-  parts: List<String>
-  handler: (Request) => Response
+export {
+  // `parts` are the parts of the path: "users", "{id}", "{rest...}".
+  record Route {
+    method: String
+    pattern: String
+    parts: List<String>
+    handler: (Request) => Response
+  }
+
+  record Router {
+    routes: List<Route>
+    layers: List<((Request) => Response) => (Request) => Response>
+    otherwise: (Request) => Response
+  }
+
+  def router(): Router = Router { routes = []; layers = []; otherwise = (r) => notFound() }
 }
 
-record Router {
-  routes: List<Route>
-  layers: List<((Request) => Response) => (Request) => Response>
-  otherwise: (Request) => Response
-}
-
-def router(): Router = Router { routes = []; layers = []; otherwise = (r) => notFound() }
-
-private def webPathParts(path: String): List<String> = {
+def webPathParts(path: String): List<String> = {
   val from = if(startsWith(path, "/")) 1 else 0
   split(webSlice(path, from, String#byteLength(path)), "/")
 }
 
-private def webIsPlace(part: String): Boolean = startsWith(part, "{") && endsWith(part, "}")
-private def webIsRest(part: String): Boolean = startsWith(part, "{") && endsWith(part, "...}")
-private def webPlaceName(part: String): String = webSlice(part, 1, String#byteLength(part) - (if(webIsRest(part)) 4 else 1))
+def webIsPlace(part: String): Boolean = startsWith(part, "{") && endsWith(part, "}")
+def webIsRest(part: String): Boolean = startsWith(part, "{") && endsWith(part, "...}")
+def webPlaceName(part: String): String = webSlice(part, 1, String#byteLength(part) - (if(webIsRest(part)) 4 else 1))
 
 // How exact a part is: a text more than a place, a place more than a rest.
-private def webRank(part: String): Int = if(webIsRest(part)) 0 else if(webIsPlace(part)) 1 else 2
+def webRank(part: String): Int = if(webIsRest(part)) 0 else if(webIsPlace(part)) 1 else 2
 
 // Whether route `a` is meant rather than `b` where both fit.
-private def webIsBetter(a: List<String>, b: List<String>): Boolean = {
+def webIsBetter(a: List<String>, b: List<String>): Boolean = {
   mutable x = a
   mutable y = b
   while(!isEmpty(x) && !isEmpty(y)) {
@@ -93,7 +97,7 @@ private def webIsBetter(a: List<String>, b: List<String>): Boolean = {
 }
 
 // The values of the places in `parts` for the path, or null if it does not fit.
-private def webMatch(parts: List<String>, path: List<String>): List<(String, String)>? = {
+def webMatch(parts: List<String>, path: List<String>): List<(String, String)>? = {
   val found: Array<(String, String)> = Array#empty()
   mutable x = parts
   mutable y = path
@@ -116,7 +120,7 @@ private def webMatch(parts: List<String>, path: List<String>): List<(String, Str
   if(isEmpty(y)) found.toList() else null
 }
 
-private def webRouteParts(pattern: String): List<String> = {
+def webRouteParts(pattern: String): List<String> = {
   if(!startsWith(pattern, "/")) __fail("the route `#{pattern}` does not start with /")
   val parts = webPathParts(pattern)
   mutable names: Set<String> = %()
@@ -135,7 +139,7 @@ private def webRouteParts(pattern: String): List<String> = {
   parts
 }
 
-private def webAllowed(routes: List<Route>, path: List<String>): List<String> = {
+def webAllowed(routes: List<Route>, path: List<String>): List<String> = {
   mutable methods: List<String> = []
   mutable known: Set<String> = %()
   foreach(route in routes)
@@ -147,14 +151,14 @@ private def webAllowed(routes: List<Route>, path: List<String>): List<String> = 
 }
 
 // The values of places go with the request under names that no header can have.
-private def webPlaced(r: Request, places: List<(String, String)>): Request = {
+def webPlaced(r: Request, places: List<(String, String)>): Request = {
   mutable headers = r.headers
   foreach((name, value) in places) headers = Map#put(headers, "{" + name + "}", value)
   r.copy(headers = headers)
 }
 
 // The route that is meant, and what stands in its places.
-private def webChoose(routes: List<Route>, r: Request, path: List<String>): (Route?, List<(String, String)>) = {
+def webChoose(routes: List<Route>, r: Request, path: List<String>): (Route?, List<(String, String)>) = {
   mutable best: Route? = null
   mutable places: List<(String, String)> = []
   foreach(route in routes) {
@@ -174,7 +178,7 @@ private def webChoose(routes: List<Route>, r: Request, path: List<String>): (Rou
   (chosen, places)
 }
 
-private def webAnswer(routes: List<Route>, otherwise: (Request) => Response, r: Request): Response = {
+def webAnswer(routes: List<Route>, otherwise: (Request) => Response, r: Request): Response = {
   val path = webPathParts(r.path)
   val (chosen, places) = webChoose(routes, r, path)
   if(chosen != null) {
@@ -190,7 +194,7 @@ private def webAnswer(routes: List<Route>, otherwise: (Request) => Response, r: 
 }
 
 // `handler` with `layers` around it, the first of them outermost.
-private def webLayered(layers: List<((Request) => Response) => (Request) => Response>, handler: (Request) => Response): (Request) => Response =
+def webLayered(layers: List<((Request) => Response) => (Request) => Response>, handler: (Request) => Response): (Request) => Response =
   if(isEmpty(layers)) handler
   else {
     val layer = head(layers)
@@ -199,7 +203,7 @@ private def webLayered(layers: List<((Request) => Response) => (Request) => Resp
 
 // ---------- requests ----------------------------------------------------------------------
 
-private def webCookies(r: Request): List<(String, String)> = {
+def webCookies(r: Request): List<(String, String)> = {
   val found: Array<(String, String)> = Array#empty()
   foreach(pair in split(webHeader(r.headers, "cookie"), ";")) {
     val at = String#byteIndexOf(pair, "=")
@@ -209,7 +213,7 @@ private def webCookies(r: Request): List<(String, String)> = {
 }
 
 // One field of a form: `fileName` is "" unless it is a file.
-record FormPart {
+export record FormPart {
   name: String
   fileName: String
   contentType: String
@@ -217,7 +221,7 @@ record FormPart {
 }
 
 // The value of `name` in a header such as `form-data; name="a"`, or "".
-private def webDetail(header: String, name: String): String = {
+def webDetail(header: String, name: String): String = {
   mutable at = 0
   val n = String#byteLength(header)
   while(at < n) {
@@ -256,7 +260,7 @@ private def webDetail(header: String, name: String): String = {
   ""
 }
 
-private def webParts(r: Request): List<FormPart> = {
+def webParts(r: Request): List<FormPart> = {
   val contentType = webHeader(r.headers, "content-type")
   if(!startsWith(toLowerCase(contentType), "multipart/form-data")) return []
   val boundary = webDetail(contentType, "boundary")
@@ -286,7 +290,7 @@ private def webParts(r: Request): List<FormPart> = {
   found.toList()
 }
 
-private def webForm(r: Request): List<(String, String)> = {
+def webForm(r: Request): List<(String, String)> = {
   val contentType = toLowerCase(webHeader(r.headers, "content-type"))
   if(startsWith(contentType, "application/x-www-form-urlencoded")) parseQuery(r.body)
   else {
@@ -296,7 +300,7 @@ private def webForm(r: Request): List<(String, String)> = {
   }
 }
 
-extension (this: Request) {
+export extension (this: Request) {
   // What stood in the path for `{name}`.
   def place(name: String): String = {
     val value = this.headers.get("{" + name + "}")
@@ -330,12 +334,12 @@ extension (this: Request) {
 
 // ---------- cookies ---------------------------------------------------------------------------
 
-private def webCookieDetail(text: String): String = {
+def webCookieDetail(text: String): String = {
   if(contains(text, ";") || contains(text, "\n") || contains(text, "\r")) __fail("`#{text}` cannot be part of a cookie")
   text
 }
 
-private def webAddCookie(r: Response, line: String): Response = {
+def webAddCookie(r: Response, line: String): Response = {
   val before = webFind(r.headers, "set-cookie")
   mutable headers: Map<String, String> = %[]
   foreach((name, value) in r.headers) if(toLowerCase(name) != "set-cookie") headers = Map#put(headers, name, value)
@@ -343,7 +347,7 @@ private def webAddCookie(r: Response, line: String): Response = {
   r.copy(headers = Map#put(headers, "Set-Cookie", if(before == null) line else before + "\n" + line))
 }
 
-extension (this: Response) {
+export extension (this: Response) {
   // The same answer with a cookie for the client to keep, for `maxAge` seconds or
   // until the browser ends. Scripts in the page cannot read it unless `httpOnly` is
   // false; `secure` keeps it off connections without `https`. `sameSite` is "Lax",
@@ -362,16 +366,16 @@ extension (this: Response) {
 
 // ---------- files ---------------------------------------------------------------------------------
 
-private def webTypes(): Map<String, String> =
+def webTypes(): Map<String, String> =
   %[".html": "text/html; charset=utf-8" ".htm": "text/html; charset=utf-8" ".css": "text/css; charset=utf-8" ".js": "text/javascript; charset=utf-8" ".mjs": "text/javascript; charset=utf-8" ".json": "application/json" ".map": "application/json" ".txt": "text/plain; charset=utf-8" ".md": "text/markdown; charset=utf-8" ".csv": "text/csv; charset=utf-8" ".xml": "application/xml" ".svg": "image/svg+xml" ".png": "image/png" ".jpg": "image/jpeg" ".jpeg": "image/jpeg" ".gif": "image/gif" ".webp": "image/webp" ".avif": "image/avif" ".ico": "image/x-icon" ".pdf": "application/pdf" ".zip": "application/zip" ".gz": "application/gzip" ".wasm": "application/wasm" ".woff": "font/woff" ".woff2": "font/woff2" ".ttf": "font/ttf" ".mp3": "audio/mpeg" ".wav": "audio/wav" ".mp4": "video/mp4" ".webm": "video/webm"]
 
 // The media type for the name of a file, such as "image/png".
-def contentTypeOf(path: String): String = webTypes().getOrElse(toLowerCase(fileExtension(path)), "application/octet-stream")
+export def contentTypeOf(path: String): String = webTypes().getOrElse(toLowerCase(fileExtension(path)), "application/octet-stream")
 
-private def webTwo(n: Int): String = "#{n}".padStart(2, "0")
+def webTwo(n: Int): String = "#{n}".padStart(2, "0")
 
 // A time as headers write it: Sun, 06 Nov 1994 08:49:37 GMT.
-private def webDate(millis: Long): String = {
+def webDate(millis: Long): String = {
   val name = weekday(millis) % 7 * 3
   val at = (month(millis) - 1) * 3
   "#{substring("SunMonTueWedThuFriSat", name, name + 3)}, #{webTwo(day(millis))} #{substring("JanFebMarAprMayJunJulAugSepOctNovDec", at, at + 3)} #{year(millis)} #{webTwo(hour(millis))}:#{webTwo(minute(millis))}:#{webTwo(second(millis))} GMT"
@@ -379,14 +383,14 @@ private def webDate(millis: Long): String = {
 
 // Whether `name` stays below the directory it is looked for in. On Windows `\`
 // divides names as well, and `:` leads elsewhere.
-private def webIsSafe(name: String): Boolean = {
+def webIsSafe(name: String): Boolean = {
   foreach(part in split(name, "/")) if(part == ".." || part == ".") return false
   !contains(name, "\\") && !contains(name, ":") && !contains(name, __stringOfBytes(0L, 1)) && !startsWith(name, "/")
 }
 
 // The first and the last byte that `bytes=...` asks for, or null if there is
 // nothing to make of it; (-1, -1) if there are no such bytes.
-private def webRange(header: String, size: Long): (Long, Long)? = {
+def webRange(header: String, size: Long): (Long, Long)? = {
   val asked = trim(header)
   if(!startsWith(asked, "bytes=") || contains(asked, ",")) return null
   val at = String#byteIndexOf(asked, "-")
@@ -408,7 +412,7 @@ private def webRange(header: String, size: Long): (Long, Long)? = {
 }
 
 // Give `count` bytes of a file from `from` on to `take`, some at a time.
-private def webRead(path: String, from: Long, count: Long, take: (String) => Unit): Unit = withFile(openFile(path), (file) => {
+def webRead(path: String, from: Long, count: Long, take: (String) => Unit): Unit = withFile(openFile(path), (file) => {
   file.seek(from)
   mutable left = count
   while(left > 0L) {
@@ -423,7 +427,7 @@ private def webRead(path: String, from: Long, count: Long, take: (String) => Uni
 })
 
 // An answer with a part of a file. What is long is not read before the client takes it.
-private def webPart(status: Int, headers: Map<String, String>, path: String, from: Long, count: Long): Response =
+def webPart(status: Int, headers: Map<String, String>, path: String, from: Long, count: Long): Response =
   if(count > 1048576L) {
     Response { status; headers = Map#put(headers, "Content-Length", "#{count}"); body = ""; stream = (out) => webRead(path, from, count, (text) => out.write(text)) }
   } else {
@@ -434,20 +438,22 @@ private def webPart(status: Int, headers: Map<String, String>, path: String, fro
 
 // ---------- events ----------------------------------------------------------------------------------
 
-// What `events` writes to.
-record EventWriter { body: BodyWriter }
+export {
+  // What `events` writes to.
+  record EventWriter { body: BodyWriter }
 
-// An answer that goes on: a page that has made an `EventSource` for the address gets each
-// event when it is sent, until `handler` is done or the client is gone.
-// `app.get("/news", (r) => events((out) => foreach(line in lines) out.send(line)))`
-def events(handler: (EventWriter) => Unit): Response =
-  respondStream(200, "text/event-stream", (out) => {
-    // So that the client knows at once that all is well.
-    out.write(":\n\n")
-    handler(EventWriter { body = out })
-  }).withHeader("Cache-Control", "no-cache")
+  // An answer that goes on: a page that has made an `EventSource` for the address gets each
+  // event when it is sent, until `handler` is done or the client is gone.
+  // `app.get("/news", (r) => events((out) => foreach(line in lines) out.send(line)))`
+  def events(handler: (EventWriter) => Unit): Response =
+    respondStream(200, "text/event-stream", (out) => {
+      // So that the client knows at once that all is well.
+      out.write(":\n\n")
+      handler(EventWriter { body = out })
+    }).withHeader("Cache-Control", "no-cache")
+}
 
-extension (this: EventWriter) {
+export extension (this: EventWriter) {
   // `name` tells the kinds of events apart, and a client that connects again says in the header
   // `Last-Event-ID` which `id` it has seen last. `data` can have several lines.
   def send(data: String, name: String = "", id: String = ""): Unit = {
@@ -463,10 +469,10 @@ extension (this: EventWriter) {
   def ping(): Unit = this.body.write(":\n\n")
 }
 
-private def webOneLine(text: String): String =
+def webOneLine(text: String): String =
   if(contains(text, "\n") || contains(text, "\r")) __fail("the name and the id of an event have one line") else text
 
-private def webFile(directory: String, name: String, r: Request): Response = {
+def webFile(directory: String, name: String, r: Request): Response = {
   if(!webIsSafe(name)) return notFound()
   val asked = directory + (if(name == "") "" else "/" + name)
   val found = fileInfo(asked)
@@ -495,7 +501,7 @@ private def webFile(directory: String, name: String, r: Request): Response = {
 
 // The same for files that are part of the program, by their names. `tags` tells whether a client
 // has the same content already.
-private def webEmbedded(all: Map<String, String>, tags: Map<String, String>, name: String, r: Request): Response = {
+def webEmbedded(all: Map<String, String>, tags: Map<String, String>, name: String, r: Request): Response = {
   val isDirectory = name == "" || endsWith(name, "/")
   val path = if(isDirectory) name + "index.html" else name
   val content = all.get(path)
@@ -518,13 +524,13 @@ private def webEmbedded(all: Map<String, String>, tags: Map<String, String>, nam
 
 // ---------- around handlers -------------------------------------------------------------------------
 
-private def webIsText(contentType: String): Boolean = {
+def webIsText(contentType: String): Boolean = {
   val kind = toLowerCase(contentType)
   startsWith(kind, "text/") || startsWith(kind, "application/json") || startsWith(kind, "application/javascript") || startsWith(kind, "application/xml") || contains(kind, "+xml") || contains(kind, "+json") || startsWith(kind, "application/wasm")
 }
 
 // Whether the client takes gzip: `q=0` refuses it.
-private def webTakesGzip(accepts: String): Boolean = {
+def webTakesGzip(accepts: String): Boolean = {
   foreach(each in split(toLowerCase(accepts), ",")) {
     val words = split(replaceAll(each, " ", ""), ";")
     if(head(words) == "gzip" || head(words) == "*") {
@@ -537,7 +543,7 @@ private def webTakesGzip(accepts: String): Boolean = {
 
 // Compress answers that are text of some length, for clients that ask for it:
 // `router().around((h) => compressed(h))`.
-def compressed(handler: (Request) => Response): (Request) => Response = (r) => {
+export def compressed(handler: (Request) => Response): (Request) => Response = (r) => {
   val answer = handler(r)
   val kind = webFind(answer.headers, "content-type")
   val isFit = answer.status == 200 && String#byteLength(answer.body) >= 1024 && kind != null && webFind(answer.headers, "content-encoding") == null
@@ -554,7 +560,7 @@ def compressed(handler: (Request) => Response): (Request) => Response = (r) => {
   }
 }
 
-private def webRetagged(r: Response, tag: String): Response = {
+def webRetagged(r: Response, tag: String): Response = {
   mutable headers: Map<String, String> = %[]
   foreach((name, value) in r.headers) headers = Map#put(headers, name, if(toLowerCase(name) == "etag") tag else value)
   r.copy(headers = headers)
@@ -562,7 +568,7 @@ private def webRetagged(r: Response, tag: String): Response = {
 
 // Tell `log` about each answer: `router().around((h) => logged(h, (line) => println(line)))`
 // prints lines like `GET /users/7 200 3 ms`.
-def logged(handler: (Request) => Response, log: (String) => Unit): (Request) => Response = (r) => {
+export def logged(handler: (Request) => Response, log: (String) => Unit): (Request) => Response = (r) => {
   val before = Time#nanos()
   mutable status = 500
   {
@@ -575,12 +581,12 @@ def logged(handler: (Request) => Response, log: (String) => Unit): (Request) => 
 }
 
 // The methods there are; a client can send any text for one.
-private def webMethod(method: String): String =
+def webMethod(method: String): String =
   if(Set#contains(%("GET" "HEAD" "POST" "PUT" "PATCH" "DELETE" "OPTIONS"), method)) method else "_OTHER"
 
 // Count the answers in `all` and how long they take, by method, route and status:
 // `router().around((h) => measured(h, all))`.
-def measured(handler: (Request) => Response, all: Metrics): (Request) => Response = {
+export def measured(handler: (Request) => Response, all: Metrics): (Request) => Response = {
   val times = all.histogram("http_server_request_duration_seconds", "Time to answer requests.", ["http_request_method", "http_route", "http_response_status_code"])
   val active = all.gauge("http_server_active_requests", "Requests being answered.")
   (r) => {
@@ -599,12 +605,12 @@ def measured(handler: (Request) => Response, all: Metrics): (Request) => Respons
 }
 
 // What Prometheus reads: `app.get("/metrics", (r) => metricsPage(all))`.
-def metricsPage(all: Metrics): Response = respond(200, all.text(), "text/plain; version=0.0.4; charset=utf-8")
+export def metricsPage(all: Metrics): Response = respond(200, all.text(), "text/plain; version=0.0.4; charset=utf-8")
 
 // Have a span for each answer: `router().around((h) => traced(h, steps))`. It goes on with
 // the trace of whoever asks. The handler finds it in the header `traceparent`:
 // `steps.span("look up", (span) => ..., r.traceParent())`.
-def traced(handler: (Request) => Response, steps: Tracer): (Request) => Response = (r: Request) => {
+export def traced(handler: (Request) => Response, steps: Tracer): (Request) => Response = (r: Request) => {
   val method = webMethod(r.method)
   val route = r.route()
   steps.span(if(route == "") method else method + " " + route, (span: Span) => {
@@ -620,7 +626,7 @@ def traced(handler: (Request) => Response, steps: Tracer): (Request) => Response
 
 // ---------- putting routes together ---------------------------------------------------------------------
 
-extension (this: Router) {
+export extension (this: Router) {
   // Have `handler` answer requests with this method and path. In the path `{name}`
   // stands for one part and `{name...}`, at the end, for all that are left; the
   // handler asks for them with `r.place("name")`. Where several routes fit, the one

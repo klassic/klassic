@@ -148,7 +148,14 @@ fn fields_of(workspace: &Workspace, unit: &Unit, name: &str) -> Option<Vec<Strin
         Some(fields.map(|field| field.name.clone()).collect())
     };
     let mut modules = workspace.imported_by(unit);
-    declared_in(&unit.names).or_else(|| modules.find_map(|module| declared_in(&module.names)))
+    declared_in(&unit.names).or_else(|| {
+        modules.find_map(|module| {
+            if module.names.private.iter().any(|hidden| hidden == name) {
+                return None;
+            }
+            declared_in(&module.names)
+        })
+    })
 }
 
 /// The first name a message puts in backquotes.
@@ -170,7 +177,7 @@ pub fn sources_of(workspace: &Workspace, path: &Path, name: &str) -> Vec<Source>
         let names = &unit.names;
         for known in names.names.iter().filter(|known| known.name == name) {
             let is_method = known.kind == NameKind::Method;
-            if (known.top_level && !names.private.contains(&known.name)) || is_method {
+            if (known.top_level || is_method) && names.is_exported(known) {
                 found.push(Source {
                     module: module.clone(),
                     member: (!is_method).then(|| known.name.clone()),

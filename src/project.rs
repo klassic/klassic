@@ -188,6 +188,36 @@ pub fn format(paths: &[PathBuf], only_check: bool) -> Result<(), u8> {
     if failed { Err(1) } else { Ok(()) }
 }
 
+/// Validate the whole migration first. In particular, never leave a project
+/// half converted because a public signature needs a type annotation.
+pub fn migrate_exports(paths: &[PathBuf]) -> Result<(), u8> {
+    let mut changes = Vec::new();
+    for path in source_files(paths)? {
+        let name = path.display().to_string();
+        let written = std::fs::read_to_string(&path).map_err(|e| report(format!("{name}: {e}")))?;
+        let shebang = written.starts_with("#!");
+        let source = SourceFile::new(&name, crate::strip_shebang(written));
+        let Some(mut candidate) = klassic_syntax::migrate::explicit_exports(&source)
+            .map_err(|e| report(e.render_with_excerpt(&source)))?
+        else {
+            continue;
+        };
+        let after = SourceFile::new(&name, candidate.as_str());
+        candidate = format_source(&after).map_err(|e| {
+            report(format!("{}\nAdd any missing public types to the original module and retry. No files changed.", e.render_with_excerpt(&after)))
+        })?;
+        if shebang {
+            candidate.replace_range(..2, "#!");
+        }
+        changes.push((path, candidate));
+    }
+    for (path, text) in changes {
+        std::fs::write(&path, text).map_err(|e| report(format!("{}: {e}", path.display())))?;
+        println!("{}", path.display());
+    }
+    Ok(())
+}
+
 /// The report about trusted proofs is written while compiling, and those of
 /// several programs must not mix.
 fn compiler_threads(config: &NativeCompilerConfig) -> usize {

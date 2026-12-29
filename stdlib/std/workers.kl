@@ -9,17 +9,19 @@ import std.time.{nowMillis}
 // and what is to happen once something arrives over a connection to `whenMore`, so
 // that thousands of connections that are silent most of the time need no thread.
 
-// Somebody waits for `connection` until the time `until`.
-record Waiting { connection: Connection; until: Long; job: () => Unit; late: () => Unit }
+export {
+  // Somebody waits for `connection` until the time `until`.
+  record Waiting { connection: Connection; until: Long; job: () => Unit; late: () => Unit }
 
-// `busy[i]` is 1 while thread `i` works. `coming` holds what the thread that waits has
-// not looked at yet. `state` holds 1 once it is there, 1 while it has been rung for,
-// and 1 once all is closed; `bell[0]` is what rings.
-record Workers { jobs: Channel<() => Unit>; busy: Array<Int>; guard: Lock; coming: Array<Waiting>; state: Array<Int>; bell: Array<Long> }
+  // `busy[i]` is 1 while thread `i` works. `coming` holds what the thread that waits has
+  // not looked at yet. `state` holds 1 once it is there, 1 while it has been rung for,
+  // and 1 once all is closed; `bell[0]` is what rings.
+  record Workers { jobs: Channel<() => Unit>; busy: Array<Int>; guard: Lock; coming: Array<Waiting>; state: Array<Int>; bell: Array<Long> }
+}
 
 // Start `threads` threads. They end when `close` is called, and a program ends after
 // them.
-def workers(threads: Int = 16): Workers = {
+export def workers(threads: Int = 16): Workers = {
   if(threads < 1) __fail("#{threads} threads cannot do anything")
   val jobs: Channel<() => Unit> = channel()
   val w = Workers { jobs; busy = Array#new(threads, 0); guard = lock(); coming = Array#empty(); state = Array#new(3, 0); bell = Array#new(1, 0L) }
@@ -32,7 +34,7 @@ def workers(threads: Int = 16): Workers = {
   w
 }
 
-private def workersWork(w: Workers, me: Int): Unit =
+def workersWork(w: Workers, me: Int): Unit =
   while(true) {
     w.busy[me] = 0
     w.jobs.receive() match {
@@ -47,11 +49,11 @@ private def workersWork(w: Workers, me: Int): Unit =
     }
   }
 
-private val workersLongest: Long = 9223372036854775807L
+val workersLongest: Long = 9223372036854775807L
 
 // The thread that waits for all connections. The bell is number 0 of its table, and
 // `there[i]` number `i + 1`.
-private def workersWatch(w: Workers): Unit = {
+def workersWatch(w: Workers): Unit = {
   val bell = w.bell[0]
   val there: Array<Waiting> = Array#empty()
   mutable room = 64
@@ -123,7 +125,7 @@ private def workersWatch(w: Workers): Unit = {
   }
 }
 
-private def workersTake(there: Array<Waiting>, table: Long, i: Int): Waiting = {
+def workersTake(there: Array<Waiting>, table: Long, i: Int): Waiting = {
   val one = there[i]
   val last = there.pop()
   if(i < there.size()) {
@@ -133,7 +135,7 @@ private def workersTake(there: Array<Waiting>, table: Long, i: Int): Waiting = {
   one
 }
 
-extension (this: Workers) {
+export extension (this: Workers) {
   // Have one of the threads do `job` as soon as one is free. What it fails with is
   // written to the standard error output.
   def run(job: () => Unit): Unit = {
@@ -193,7 +195,7 @@ extension (this: Workers) {
 }
 
 // Under the guard: wake the thread that waits, once until it has looked.
-private def workersRing(w: Workers): Unit = if(w.state[1] == 0) {
+def workersRing(w: Workers): Unit = if(w.state[1] == 0) {
   w.state[1] = 1
   netRing(w.bell[0])
 }
