@@ -81,6 +81,7 @@ mod touch_ahead;
 mod uncommit;
 mod weak;
 mod worker;
+mod worker_cpu;
 mod young_lane;
 mod young_size;
 

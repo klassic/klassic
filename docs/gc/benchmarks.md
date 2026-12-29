@@ -259,6 +259,24 @@ and system CPU time, and page faults for the workload process as a whole,
 including mutators and GC workers. Linux and macOS split page faults into
 minor and major faults. These counters exclude the compiler process.
 
+With `--gc-pause-samples`, each dedicated GC worker samples its own
+cumulative user and system CPU time on the first iteration, every 128
+iterations thereafter and just before parking. The OS calls run outside
+the collector lock. Linux and macOS use `CLOCK_THREAD_CPUTIME_ID`.
+Windows adds kernel and user time from `GetThreadTimes`. Short Windows
+runs may report zero because the OS clock accounts CPU time in ticks.
+
+`gc_worker_cpu_ns` sums the last available observations of the primary,
+reclamation, scanner and extra marking threads. It excludes mutator
+assists and the profiler. This is a lower bound because workers can
+continue after their last poll. `gc_worker_cpu_sampled` counts workers
+whose last clock read succeeded, including valid zero readings.
+`gc_worker_cpu_failed` counts workers whose last read failed. Compare
+their sum with `primary_worker_started`, `reclaim_worker_started`,
+`scanner_started` and `mark_extra_started` to identify workers that
+never reached the first poll. Without sampling these CPU counters are
+zero. A hosted baseline predating the counters reports them as `null`.
+
 The [first hosted run](https://github.com/klassic/klassic/actions/runs/47861801347)
 used four mutators. The long workload completed on Linux and Windows and timed
 out on Apple Silicon. The separate Apple Silicon functional job passed.

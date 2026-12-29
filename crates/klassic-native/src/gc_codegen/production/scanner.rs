@@ -31,6 +31,7 @@ pub(super) fn emit<E: PortableAsm>(
     a.bind_text_label(w.scanner_entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
+    super::worker_cpu::poll(a, l, super::worker::Sleeper::Scanner);
     // The sequence before the claim: work published after this read
     // makes the park below return at once.
     lea_rt(a, R::V7, RT_WORK_SEQ);
@@ -59,6 +60,7 @@ pub(super) fn emit<E: PortableAsm>(
     lea_rt(a, R::V7, RT_WORK_SEQ);
     super::worker::rest(
         a,
+        l,
         super::worker::Sleeper::Scanner,
         w.hooks.park_scanner,
         w.hooks.doze,
@@ -70,6 +72,7 @@ pub(super) fn emit<E: PortableAsm>(
 /// The fourth worker owns a mark slot and has no relocation buffers.
 pub(super) fn emit_extra_marker<E: PortableAsm>(
     a: &mut E,
+    l: &Labels<E::TextLabel>,
     w: &WorkerLabels<E::TextLabel>,
     runtime: E::DataLabel,
 ) {
@@ -77,6 +80,7 @@ pub(super) fn emit_extra_marker<E: PortableAsm>(
     a.bind_text_label(w.mark_extra_entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
+    super::worker_cpu::poll(a, l, super::worker::Sleeper::MarkExtra);
     lea_rt(a, R::V7, super::mark_help::EXTRA_SEQUENCE);
     a.atomic_load_acquire(R::V6, R::V7);
     a.push_reg(R::V6);
@@ -87,6 +91,7 @@ pub(super) fn emit_extra_marker<E: PortableAsm>(
     lea_rt(a, R::V7, super::mark_help::EXTRA_SEQUENCE);
     super::worker::rest(
         a,
+        l,
         super::worker::Sleeper::MarkExtra,
         w.hooks.park_mark_extra,
         w.hooks.doze,

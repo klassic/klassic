@@ -1520,6 +1520,9 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         );
         if let Some(dir) = &log_dir {
             assert_pause_samples(&stderr);
+            assert_eq!(stats["gc_worker_cpu_failed"], 0);
+            // Both helpers did real work in this acceptance workload.
+            assert!(stats["gc_worker_cpu_sampled"] >= 2, "{stats:?}");
             fs::create_dir_all(dir).expect("create GC acceptance artifact directory");
             fs::write(dir.join(format!("mutators-{mutators}.jsonl")), run.stderr)
                 .expect("write GC acceptance samples");

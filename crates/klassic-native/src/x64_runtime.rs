@@ -2392,6 +2392,57 @@ impl X64Runtime {
         self.asm.add_reg_imm32(Reg::Rsp, 16);
     }
 
+    /// CPU consumed by this worker since it started. The optional report
+    /// cannot turn an unsupported platform clock into an application error.
+    pub(crate) fn emit_thread_cpu_ns_to_rax(&mut self) {
+        let failed = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        if self.is_windows {
+            self.asm.push_reg(Reg::Rbp);
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            // Shadow space, fifth argument and four FILETIME outputs.
+            self.emit_win_shim_align_stack(80);
+            self.asm.call_import(ImportSymbol::GetCurrentThread);
+            self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+            self.asm.lea(Reg::Rdx, Reg::Rsp, 40);
+            self.asm.lea(Reg::R8, Reg::Rsp, 48);
+            self.asm.lea(Reg::R9, Reg::Rsp, 56);
+            self.asm.lea(Reg::Rax, Reg::Rsp, 64);
+            self.asm.store_ptr(Reg::Rsp, 32, Reg::Rax);
+            self.asm.call_import(ImportSymbol::GetThreadTimes);
+            self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, failed);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, 56); // kernel
+            self.asm.load_ptr(Reg::Rcx, Reg::Rsp, 64); // user
+            self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
+            self.asm.mov_imm64(Reg::Rcx, 100); // FILETIME ticks to ns
+            self.asm.imul_reg_reg(Reg::Rax, Reg::Rcx);
+        } else {
+            self.asm.sub_reg_imm8(Reg::Rsp, 16);
+            self.emit_syscall_number(PlatformSyscall::ClockGettime);
+            self.asm.mov_imm64(Reg::Rdi, 3); // CLOCK_THREAD_CPUTIME_ID
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+            self.asm.syscall();
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, failed);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
+            self.asm.mov_imm64(Reg::R8, 1_000_000_000);
+            self.asm.imul_reg_reg(Reg::Rax, Reg::R8);
+            self.asm.load_ptr(Reg::R8, Reg::Rsp, 8);
+            self.asm.add_reg_reg(Reg::Rax, Reg::R8);
+        }
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(failed);
+        self.asm.mov_imm64(Reg::Rax, u64::MAX);
+        self.asm.bind_text_label(done);
+        if self.is_windows {
+            self.asm.leave();
+        } else {
+            self.asm.add_reg_imm32(Reg::Rsp, 16);
+        }
+    }
+
     /// Create the M-G1 labels and data (`--gc=generational`).
     pub(crate) fn prepare_generational_runtime(&mut self) {
         use gc_codegen::production::{Host, MutatorHooks, prepare};
