@@ -308,8 +308,8 @@ impl HeapGeometry {
             ),
             (l.near < i32::MAX as u64, "metadata offsets fit disp32"),
             (
-                l.pages >= size_of::<Runtime>() as u64,
-                "the runtime block fits",
+                l.pages >= stats::SNAPSHOT_END as u64,
+                "the runtime block and exit report fit",
             ),
             (
                 l.pages < l.starts && l.starts < l.roots && l.roots < l.near,
@@ -402,7 +402,7 @@ impl Layout {
 
 fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
     let heap_pages = g.pages + g.old_pages;
-    let pages = round_up(size_of::<Runtime>() as u64, 4096);
+    let pages = round_up(stats::SNAPSHOT_END as u64, 4096);
     let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
     let starts = young_slots + g.pages * 8;
     let roots = round_up(starts + g.pages * STARTS_WORDS * 8, 64);
