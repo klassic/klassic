@@ -1,5 +1,8 @@
 import std.result.{attempt}
 
+// Per-user folders, available disk space and Shell shortcuts on Windows.
+// These operations return Err on other operating systems.
+
 export record ShellShortcut { target: String; workingDirectory: String }
 
 // Shell paths belong to the current user, including any folder redirection.
