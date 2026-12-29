@@ -70,14 +70,16 @@ def fontCommands(path: Long, scale: Double, x: Double, y: Double): Array<Outline
 }
 
 def fontRun(context: Long, layout: Long, text: String, size: Double, family: String, weight: Int, style: String, x: Double, baseline: Double): TextOutline = {
-  // Shape at 128 pixels per em. Pango sizes are in 1/1024 pixel units.
-  val scale = size / 128.0
+  // Leave space for eight-em tab stops in Pango's signed 32-bit units.
+  // One pixel is 1024 units. A long line can otherwise saturate the width.
+  val em = if(String#byteLength(text) > 2047) 31.0 else 128.0
+  val scale = size / em
   val description = fontCheck(fontDescription())
   {
     fontSetFace(description, if(family == "") "sans" else family)
     fontSetWeight(description, weight)
     fontSetStyle(description, if(style == "italic") 2 else 0)
-    fontSetSize(description, 131072.0)
+    fontSetSize(description, em * 1024.0)
     fontSetDescription(layout, description)
     fontSetText(layout, text, -1)
     val resolved = fontResolved(layout, description)

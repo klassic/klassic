@@ -22,7 +22,7 @@ export {
     if(style != "normal" && style != "italic") __fail("textOutline: style must be normal or italic")
     val zero = __stringOfBytes(0L, 1)
     if(contains(text, zero) || contains(family, zero)) __fail("textOutline: embedded zero byte")
-    if(contains(text, "\n") || contains(text, "\r")) __fail("textOutline: pass one line at a time")
+    if(contains(text, "\n") || contains(text, "\r") || contains(text, "\u0085") || contains(text, "\u2028") || contains(text, "\u2029")) __fail("textOutline: pass one line at a time")
     if(String#byteLength(text) > 8192 || String#byteLength(family) > 1024) __fail("textOutline: text or family is too long")
     fontOutline(text, size, family, weight, style, x, baseline)
   }
