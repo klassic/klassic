@@ -217,164 +217,112 @@ msgid "Architecture Overview"
 msgstr "架构概览"
 
 #: introduction.md
-msgid "The Klassic Book"
-msgstr "Klassic 教程"
+msgid "From a script to a native desktop app. **One language. One compiler.**"
+msgstr "从脚本到原生桌面应用。**一门语言，一个编译器。**"
 
 #: introduction.md
-msgid "Forged straight into _machine code_."
-msgstr "直接锻造成**机器码**。"
+msgid "Built for humans and AI agents alike."
+msgstr "为开发者和 AI 智能体共同设计。"
 
 #: introduction.md
-msgid "Klassic is a statically typed object-functional language whose compiler writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or `link.exe` anywhere in the loop."
-msgstr "Klassic 是一门静态类型的面向对象函数式语言。它的编译器逐字节地写出可执行文件：Linux 上是 ELF，Apple Silicon 上是带临时签名的 Mach-O，Windows 上是 PE64。整个过程不需要 `cc`、`as`、`ld`、`codesign` 或 `link.exe`。"
+msgid "[Install Klassic](./getting-started/install.md) [Try the example](#script) [Connect an AI assistant](./getting-started/ai-assistants.md)"
+msgstr "[安装 Klassic](./getting-started/install.md) [试试示例](#script) [连接 AI 助手](./getting-started/ai-assistants.md)"
 
 #: introduction.md
-msgid "Hindley–Milner inference"
-msgstr "Hindley–Milner 类型推断"
+msgid "For every software engineer who wants to be lazy."
+msgstr "献给每一位想偷懒的软件工程师。"
 
 #: introduction.md
-msgid "ADTs + match"
-msgstr "代数数据类型与 match"
+msgid "You just wanted to turn a CSV file into a chart. Now you're comparing libraries, tracking down subtle differences between your laptop and CI, and figuring out which versions still work together."
+msgstr "你只是想把 CSV 文件画成图表，结果却在比较各种库、排查本机和 CI 环境之间的细微差别，还要弄清哪些版本能搭配使用。"
 
 #: introduction.md
-msgid "generational GC"
-msgstr "分代垃圾回收"
+msgid "We move as much of that tedious work as we can into the language, the standard tools and the standard library. We do it once so you can skip it every time."
+msgstr "我们尽可能把这些麻烦事交给语言、标准工具和标准库。我们解决一次，你以后每次都能省下这份工夫。"
 
 #: introduction.md
-msgid "linux · macos · windows"
-msgstr "linux · macos · windows"
+msgid "Native by design."
+msgstr "原生编译"
 
 #: introduction.md
-msgid "zero toolchain"
-msgstr "零工具链依赖"
+msgid "One compiler turns scripts and apps into native code quickly. Its concurrent, generational garbage collector is designed for short pauses."
+msgstr "同一个编译器将脚本和应用快速编译为原生代码。分代垃圾回收器与程序并发运行，缩短停顿时间。"
 
 #: introduction.md
-msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
-msgstr "同一条 `build` 命令会针对当前机器生成代码：Linux 上直接写出 ELF64，macOS 上直接写出 arm64 Mach-O（包含 Apple Silicon 要求的内嵌临时签名），Windows x86_64 上直接写出 PE64。如上面的演示所示，加上 `--target` 就能在任何机器上为其他平台交叉构建，全程不涉及 C 编译器、汇编器或链接器。`klassic file.kl`、`klassic -e` 和 REPL 使用同一个编译器，并立即运行结果。"
+msgid "Batteries included."
+msgstr "工具一应俱全"
+
+#: introduction.md
+msgid "Read CSV, query databases and draw charts with the standard library. Klassic also includes a formatter, test runner and profiler."
+msgstr "用标准库就能读取 CSV、查询数据库和绘制图表。Klassic 还自带格式化工具、测试运行器和性能分析器。"
+
+#: introduction.md
+msgid "AI-friendly by design."
+msgstr "方便 AI 协作"
+
+#: introduction.md
+msgid "The compiler gives AI agents a language guide, API search and suggested edits through the CLI or its built-in MCP server."
+msgstr "AI 智能体可通过命令行或内置的 MCP 服务器阅读语言指南、搜索 API 并获取编译器给出的修改建议。"
 
 #: introduction.md
 msgid "Desktop programs from one source"
 msgstr "一份源代码，多个系统的桌面程序"
 
 #: introduction.md
-msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
-msgstr "这是[同一个程序](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)，共 266 行，分别在每个系统上录制。`std.gui` 使用 Windows、macOS 和 Linux 各自的控件，而且一台机器就能为这三个系统构建程序。"
+msgid "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) uses **one source file and zero third-party packages**. Watch the same app on each system as you edit a row, search the table and explore the charts."
+msgstr "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) 只有**一个源文件，零个第三方包**。切换系统，看看同一款应用如何编辑行、搜索表格和查看图表。"
 
 #: introduction.md
-msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
-msgstr "[桌面程序](./getting-started/desktop-programs.md)从一个 15 行的窗口讲起，并展示更多程序。"
+msgid "Start with a script"
+msgstr "从脚本开始"
 
 #: introduction.md
-msgid "Why Klassic?"
-msgstr "为什么选择 Klassic？"
+msgid "Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`."
+msgstr "将以下代码保存为 `expenses.kl` 并运行 `klassic expenses.kl`，便会输出 `Total: 200.0`。"
 
 #: introduction.md
-msgid "type system"
-msgstr "类型系统"
+msgid "Give it a window"
+msgstr "加上窗口"
 
 #: introduction.md
-msgid "Inference that works for you"
-msgstr "真正帮得上忙的类型推断"
+msgid "Keep the calculation and use `std.gui` to show the total and a chart. Replace the file with this version and run the same command."
+msgstr "保留计算逻辑，用 `std.gui` 显示总计和图表。将文件内容替换为以下代码，再次运行同一条命令。"
 
 #: introduction.md
-msgid "Hindley–Milner inference with generalized schemes, nominal algebraic data types with exhaustiveness checking, row-polymorphic records, and type classes — annotations are for APIs, not for appeasing the compiler."
-msgstr "支持泛化的 Hindley–Milner 推断、带穷尽性检查的代数数据类型、行多态记录以及类型类。类型标注是写给 API 看的，而不是用来讨好编译器的。"
+msgid "Build for Windows, macOS or Linux from one machine. The compiler writes each executable directly, without an external C compiler or linker."
+msgstr "在一台机器上即可为 Windows、macOS 和 Linux 构建应用。编译器直接生成可执行文件，无需外部 C 编译器或链接器。"
 
 #: introduction.md
-msgid "backend"
-msgstr "后端"
+msgid "Linux desktops need GTK 3. See [Building Executables](./native/building.md#programs-with-windows) for app icons and macOS signing."
+msgstr "Linux 桌面需要 GTK 3。有关应用图标和 macOS 签名，请参阅[构建可执行文件](./native/building.md#programs-with-windows)。"
 
 #: introduction.md
-msgid "No toolchain, anywhere"
-msgstr "到处都不需要工具链"
+msgid "A language that teaches itself to AI."
+msgstr "一门能把自己教给 AI 的语言"
 
 #: introduction.md
-msgid "The compiler emits machine code and the executable container itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via `svc #0x80` on macOS, PE64 calling `kernel32.dll` through a hand-built import table on Windows. One static file per program, no runtime to install."
-msgstr "编译器自己生成机器码和可执行文件格式：Linux 上是直接发起系统调用的 ELF64，macOS 上是通过 `svc #0x80` 工作的已签名 arm64 Mach-O，Windows 上是通过自建导入表调用 `kernel32.dll` 的 PE64。每个程序就是一个静态文件，无需安装运行时。"
+msgid "Ask your assistant to extend the app using the library installed on your machine."
+msgstr "请助手利用本机安装的库，为应用添加一项功能。"
 
 #: introduction.md
-msgid "memory"
-msgstr "内存"
+msgid "When I click a slice, show the category and amount below the chart. Look up the chart events in `std.gui`, then check the edited file."
+msgstr "点击扇区时，在图表下方显示类别和金额。查阅 `std.gui` 的图表事件，然后检查修改后的文件。"
 
 #: introduction.md
-msgid "A real garbage collector"
-msgstr "真正的垃圾回收器"
+msgid "The compiler reports errors with source locations and suggested edits. `--fix` applies unambiguous corrections. [AI Assistants](./getting-started/ai-assistants.md) shows how to connect Codex, Claude Code, Antigravity or another MCP client."
+msgstr "编译器会指出错误位置并提供修改建议。`--fix` 会自动应用明确的修正。[AI 助手](./getting-started/ai-assistants.md)介绍了如何连接 Codex、Claude Code、Antigravity 或其他 MCP 客户端。"
 
 #: introduction.md
-msgid "Native binaries embed a generational, concurrent, moving collector that runs alongside parallel threads — strings, lists, maps, records, and enums all live on its heap."
-msgstr "原生可执行文件内置分代、并发、可移动对象的回收器，与并行线程同时工作。字符串、列表、映射、记录和枚举都存放在它管理的堆上。"
+msgid "A taste of the type system"
+msgstr "初识类型系统"
 
 #: introduction.md
-msgid "pattern matching"
-msgstr "模式匹配"
+msgid "Klassic is statically typed. It infers types and checks that `match` covers every case. Add a variant to `Shape` and the compiler shows you which function needs updating."
+msgstr "Klassic 是静态类型语言，会推断类型并检查 `match` 是否覆盖所有情况。试着给 `Shape` 添加一个变体，编译器会指出需要更新的函数。"
 
 #: introduction.md
-msgid "Enums and match, compiled"
-msgstr "编译成原生代码的枚举与 match"
-
-#: introduction.md
-msgid "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` — construction, nested patterns, guards, and recursive functions over them compile natively on all three targets."
-msgstr "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` 这样的类型，其构造、嵌套模式、守卫以及递归函数，在三个系统上都会编译为原生代码。"
-
-#: introduction.md
-msgid "stdlib"
-msgstr "标准库"
-
-#: introduction.md
-msgid "A standard library in Klassic"
-msgstr "用 Klassic 写成的标准库"
-
-#: introduction.md
-msgid "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` and more — written in the language itself and compiled into every native build."
-msgstr "`std.list`、`std.string`、`std.option`、`std.result`、`std.json`、`std.time` 等模块都用 Klassic 自身写成，并随每次原生构建一起编译。"
-
-#: introduction.md
-msgid "proofs"
-msgstr "证明"
-
-#: introduction.md
-msgid "A trust surface"
-msgstr "看得见的信任关系"
-
-#: introduction.md
-msgid "A lightweight `axiom` / `theorem` layer models trust dependencies; `--warn-trust` and `--deny-trust` decide how much faith your build is allowed to take on."
-msgstr "轻量的 `axiom` / `theorem` 层描述信任依赖；`--warn-trust` 和 `--deny-trust` 决定构建时允许信任到什么程度。"
-
-#: introduction.md
-msgid "A taste"
-msgstr "先睹为快"
-
-#: introduction.md
-msgid "How this book is organized"
-msgstr "本书结构"
-
-#: introduction.md
-msgid "🚀 **Getting Started** — install with one command, run your first `hello.kl`, and meet the typed REPL."
-msgstr "🚀 **快速入门** — 一条命令完成安装，运行第一个 `hello.kl`，认识会显示类型的 REPL。"
-
-#: introduction.md
-msgid "🧭 **Language Tour** — one chapter per syntactic surface (variables, functions, records, type classes, …)."
-msgstr "🧭 **语言导览** — 每章介绍一个语法主题（变量、函数、记录、类型类等）。"
-
-#: introduction.md
-msgid "🍳 **Cookbook** — six runnable recipes that solve real scripting tasks (filter, word count, calculator, …)."
-msgstr "🍳 **实用示例** — 六个可直接运行的示例，解决真实的脚本任务（过滤器、单词计数、计算器等）。"
-
-#: introduction.md
-msgid "⚙️ **Native Compilation** — producing standalone executables for Linux, Apple Silicon, and Windows."
-msgstr "⚙️ **原生编译** — 为 Linux、Apple Silicon 和 Windows 生成独立的可执行文件。"
-
-#: introduction.md
-msgid "📚 **Reference** — the comprehensive native compiler coverage and architecture overview."
-msgstr "📚 **参考** — 原生编译器的完整支持范围与架构概览。"
-
-#: introduction.md
-msgid "Status"
-msgstr "现状"
-
-#: introduction.md
-msgid "Klassic is alive and shipping features in small commits. One native code generator serves Linux on x86_64 and arm64, Windows on x86_64, and Apple Silicon macOS, and anything it cannot lower fails with a source-located diagnostic instead of producing wrong code. Releases ship as static binaries for Linux, both macOS architectures, and Windows; the installer verifies itself by running a Klassic program on your machine."
-msgstr "Klassic 正在活跃开发，以小步提交的方式不断增加功能。同一个原生代码生成器服务于 x86_64 和 arm64 的 Linux、x86_64 的 Windows 以及 Apple Silicon 的 macOS。遇到无法翻译的内容时，它会给出标明源码位置的诊断信息，而不会生成错误的代码。每个版本都为 Linux、两种架构的 macOS 和 Windows 提供静态二进制文件，安装程序会在你的机器上运行一个 Klassic 程序来自我验证。"
+msgid "Continue with the [language tour](./tour/variables.md), build another [desktop app](./getting-started/desktop-programs.md) or try a [recipe](./cookbook/index.md)."
+msgstr "继续阅读[语言导览](./tour/variables.md)，构建另一个[桌面应用](./getting-started/desktop-programs.md)，或试试[实用示例](./cookbook/index.md)。"
 
 #: getting-started/install.md
 msgid "One command (recommended)"

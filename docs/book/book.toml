@@ -1,7 +1,7 @@
 [book]
 title = "The Klassic Book"
 authors = ["Klassic contributors"]
-description = "Statically typed object-functional programming language that compiles straight to native executables for Linux, macOS and Windows, with no external toolchain."
+description = "From a script to a native desktop app. One language. One compiler. Klassic brings native compilation, a standard GUI library and built-in AI tools to Windows, macOS and Linux."
 language = "en"
 multilingual = false
 src = "src"

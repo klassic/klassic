@@ -488,142 +488,122 @@ ul#searchresults span.teaser {
 /* === First page ===================================================== */
 
 .kl-hero {
-  margin: 3.2rem 0 4rem;
+  margin: 3.2rem 0 3.6rem;
 }
 
-.kl-eyebrow p {
-  margin: 0;
-  color: var(--kl-accent);
-  font-size: 1.5rem;
-  font-weight: 600;
+.kl-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  color: var(--kl-strong);
+  font-size: 2rem;
+  font-weight: 700;
+}
+
+.kl-eyebrow::before {
+  content: "";
+  width: 3.2rem;
+  height: 3.2rem;
+  background: url("../favicon.svg") center / contain no-repeat;
 }
 
 .content main .kl-wordmark h1 {
-  margin: 0.8rem 0 2rem;
-  font-size: clamp(3.4rem, 6vw, 5.2rem);
+  margin: 0.8rem 0 1.6rem;
+  font-size: clamp(3rem, 4.2vw, 4.2rem);
   line-height: 1.2;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.035em;
 }
 
 :is(:lang(ja), :lang(zh-CN), :lang(ko)) .content main .kl-wordmark h1 {
-  font-size: clamp(3rem, 5vw, 4.4rem);
-  line-height: 1.35;
-  letter-spacing: 0;
+  font-size: clamp(2.6rem, 3.8vw, 3.8rem);
+  line-height: 1.4;
+  letter-spacing: -0.025em;
 }
 
-.content main .kl-wordmark :is(em, strong) {
+:lang(ja) .content main .kl-wordmark h1 {
+  font-size: clamp(2.05rem, 5.9vw, 3.2rem);
+  line-break: strict;
+}
+
+.content main .kl-wordmark strong {
+  display: block;
   color: var(--kl-accent);
-  font-style: normal;
   font-weight: inherit;
+  text-wrap: balance;
 }
 
-.kl-tagline p {
+.content main .kl-tagline p {
   margin: 0;
   color: var(--kl-muted);
-  font-size: 1.8rem;
+  font-size: clamp(1.45rem, 4.2vw, 1.9rem);
+  text-wrap: balance;
 }
 
-.content main .kl-chips ul {
+.content main .kl-actions p {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.8rem;
-  margin: 2.4rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.content main .kl-chips li {
-  margin: 0;
-  padding: 0.3rem 1.2rem;
-  border: 1px solid var(--kl-line);
-  border-radius: 999px;
-  color: var(--kl-muted);
-  font-size: 1.35rem;
-}
-
-/* A terminal is dark in both schemes. */
-.kl-terminal {
-  margin: 3.2rem 0;
-  overflow: hidden;
-  border: 1px solid #2d333b;
-  border-radius: 10px;
-  background: #1a1e24;
-}
-
-.kl-terminal-bar {
-  display: flex;
   align-items: center;
-  gap: 0.7rem;
-  padding: 1rem 1.6rem;
-  border-block-end: 1px solid #2d333b;
+  gap: 1.2rem 2rem;
+  margin: 2.2rem 0 0;
+  font-size: 1.5rem;
+  font-weight: 600;
 }
 
-.kl-terminal-bar span {
-  width: 1.1rem;
-  height: 1.1rem;
-  border-radius: 50%;
-  background: #48505b;
+.content main .kl-actions a:first-child {
+  padding: 0.8rem 1.6rem;
+  border-radius: 7px;
+  background: var(--kl-accent);
+  color: var(--bg);
+  text-decoration: none;
 }
 
-.kl-terminal-title {
-  margin-inline-start: 0.8rem;
-  color: #9ba5b1;
-  font-size: 1.3rem;
-  font-style: normal;
+.content main .kl-actions a:first-child:hover {
+  background: var(--kl-strong);
 }
 
-.content .kl-terminal pre {
-  margin: 0;
-  border: none;
-  border-radius: 0;
-  background: none;
+.content main .kl-why h2 {
+  margin: 0 0 1.2rem;
 }
 
-.content .kl-terminal pre > code {
-  color: #e6e9ee;
+.content main .kl-why p {
+  margin: 0.8rem 0;
 }
 
-.kl-terminal .kl-prompt {
-  color: #f3a366;
-  user-select: none;
-}
-
-.kl-terminal .kl-out {
-  color: #a8d8b3;
-}
-
-.kl-terminal .kl-dim {
-  color: #9ba5b1;
-}
-
-.kl-cards {
+.kl-pillars {
+  margin-block-start: 2.4rem;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(32rem, 100%), 1fr));
-  gap: 1.6rem;
-  margin: 2.4rem 0 4rem;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+  gap: 0.8rem 2.6rem;
+  padding-block: 2.4rem;
+  border-block: 1px solid var(--kl-line);
 }
 
-.kl-card {
-  padding: 2rem 2.2rem;
-  border: 1px solid var(--kl-line);
-  border-radius: 10px;
+.content main .kl-pillars h3 {
+  margin: 0;
+  font-size: 1.85rem;
 }
 
-.content main .kl-card h3 {
-  margin: 0.4rem 0 0.8rem;
-  font-size: 1.75rem;
-}
-
-.content main .kl-card p {
+.content main .kl-pillars p {
   margin: 0;
   font-size: 1.5rem;
-  line-height: 1.7;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 
-.content main .kl-card .kl-card-glyph p {
-  color: var(--kl-accent);
-  font-size: 1.3rem;
-  font-weight: 600;
+@media (max-width: 1050px) {
+  .kl-pillars {
+    display: block;
+  }
+
+  .content main .kl-pillars h3 {
+    margin-block-end: 0.5rem;
+  }
+
+  .content main .kl-pillars p + h3 {
+    margin-block-start: 2rem;
+  }
 }
 
 /* === Recordings and pictures of programs ============================ */
