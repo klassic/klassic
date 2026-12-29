@@ -93,6 +93,7 @@ pub struct Project {
 /// The program of a project.
 pub struct MainProgram {
     pub source: PathBuf,
+    pub project_files: Vec<PathBuf>,
     /// Where its executable goes, without the ending that Windows wants.
     pub executable: PathBuf,
     pub kind: ProgramKind,
@@ -291,6 +292,11 @@ pub fn main_program(directory: &Path) -> Result<MainProgram, String> {
     };
     Ok(MainProgram {
         source: root.join(main),
+        project_files: [MANIFEST, LOCK]
+            .map(|name| root.join(name))
+            .into_iter()
+            .filter(|path| path.is_file())
+            .collect(),
         executable: root.join("build").join(name),
         kind: match (&project.manifest.icon, project.manifest.windowed) {
             (None, false) => ProgramKind::Console,

@@ -1648,6 +1648,154 @@ fn versions_of_packages_fit_together() {
     assert!(bad(&["add", "x", "--git", "../nowhere"]).starts_with("error: ../nowhere: "));
 }
 
+#[test]
+fn build_output_refuses_to_replace_any_input() {
+    let project = Project::new(
+        "build-inputs",
+        &[
+            (
+                "klassic.toml",
+                "[package]\nname = \"Demo\"\nmain = \"main.kl\"\n",
+            ),
+            ("klassic.lock", "# keep this lock\n"),
+            (
+                "main.kl",
+                "import lib.hello\nprintln(hello() + Map#keys(Dir#embedded(\"assets\")))\n",
+            ),
+            (
+                "lib/hello.kl",
+                "module lib.hello\nimport lib.message\ndef hello() = message()\n",
+            ),
+            (
+                "lib/message.kl",
+                "module lib.message\ndef message() = FileInput#embedded(\"note.txt\")\n",
+            ),
+            ("lib/note.txt", "hello"),
+            ("assets/data.txt", "keep"),
+        ],
+    );
+    let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gui/checks.png");
+    fs::copy(picture, project.path().join("picture.png")).unwrap();
+    fs::hard_link(project.path().join("main.kl"), project.path().join("alias")).unwrap();
+    let refuses = |args: &[&str], output: &str| {
+        let path = project.path().join(output);
+        let saved = fs::read(&path).unwrap();
+        let (code, _, error) = project.run(&[args, &["-o", output]].concat());
+        assert_eq!(fs::read(&path).unwrap(), saved, "{output}");
+        assert_eq!(code, Some(1), "{output}: {error}");
+        assert!(
+            error.contains("refusing to overwrite build input") && error.contains(output),
+            "{error}"
+        );
+    };
+    for output in [
+        "./main.kl",
+        "lib/../main.kl",
+        "lib/hello.kl",
+        "lib/message.kl",
+        "lib/note.txt",
+        "assets/data.txt",
+        "alias",
+    ] {
+        refuses(&["build", "main.kl"], output);
+    }
+    refuses(&["build"], "main.kl");
+    refuses(&["build"], "klassic.toml");
+    refuses(&["build"], "klassic.lock");
+    refuses(
+        &[
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "build",
+            "--icon",
+            "picture.png",
+            "main.kl",
+        ],
+        "picture.png",
+    );
+    #[cfg(unix)]
+    {
+        let link = project.path().join("linked");
+        std::os::unix::fs::symlink("main.kl", &link).unwrap();
+        let saved = fs::read(&link).unwrap();
+        let (code, _, error) = project.run(&["build", "main.kl", "-o", "linked"]);
+        assert_eq!(code, Some(1));
+        assert!(error.contains("linked"), "{error}");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(link).unwrap(), saved);
+    }
+}
+
+#[test]
+fn build_output_replaces_only_a_finished_executable() {
+    let project = Project::new(
+        "build-publish",
+        &[("main.kl", "println(1)\n"), ("program", "previous")],
+    );
+    let output = project.path().join("program");
+    let previous = project.path().join("old");
+    fs::hard_link(&output, &previous).unwrap();
+    for _ in 0..2 {
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(0), "{errors}");
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            output.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let saved = fs::read(&output).unwrap();
+    #[cfg(windows)]
+    {
+        // Force a rename failure after the entire replacement was written.
+        use std::os::windows::fs::OpenOptionsExt;
+        let _in_use = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&output)
+            .unwrap();
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(1), "{errors}");
+        assert!(errors.contains("program"), "{errors}");
+        assert_eq!(fs::read(&output).unwrap(), saved);
+    }
+    fs::write(project.path().join("main.kl"), "println(1 + true)\n").unwrap();
+    let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(fs::read(output).unwrap(), saved);
+    assert_eq!(fs::read_dir(project.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn build_output_keeps_the_previous_app_when_a_resource_fails() {
+    let project = Project::new(
+        "build-app",
+        &[
+            ("main.kl", "println(1)\n"),
+            ("Demo.app/Contents/MacOS/Demo", "old image"),
+            ("Demo.app/Contents/Info.plist/unrelated", "keep"),
+        ],
+    );
+    let (code, _, error) = project.run(&[
+        "--target",
+        "aarch64-apple-darwin",
+        "build",
+        "--windowed",
+        "main.kl",
+        "-o",
+        "Demo",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("Demo.app/Contents/Info.plist"), "{error}");
+    let bin = project.path().join("Demo.app/Contents/MacOS");
+    assert_eq!(fs::read(bin.join("Demo")).unwrap(), b"old image");
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
+}
+
 /// `--windowed` and `--icon`, or `klassic.toml`, make an application.
 #[test]
 fn applications_have_an_icon_and_no_console() {

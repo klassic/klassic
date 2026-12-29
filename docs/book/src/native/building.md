@@ -11,6 +11,16 @@ klassic build path/to/program.kl -o program
 ./program
 ```
 
+Choose a separate output file. `build` refuses to overwrite the main source,
+an imported module, an embedded file or the input icon, even through a hard
+link. For a project build it also protects `klassic.toml` and `klassic.lock`.
+An existing output must be a regular file. Symbolic links are rejected.
+
+Klassic writes the new executable to a temporary file in the destination
+directory and sets its permissions before renaming it into place. If the
+build fails, the previous executable stays in place. For a macOS application,
+Klassic installs the resources before replacing the executable.
+
 A target-less `build` compiles for the **detected host**:
 
 | Host | Backend | Output |

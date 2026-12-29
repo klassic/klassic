@@ -21,7 +21,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::fmt;
 
-pub use embedded::embedded_files;
+pub use embedded::{embedded_files, embedded_paths};
 use type_names::{TypeNames, Unit, unclear_message};
 
 use klassic_rewrite::rewrite_expression;
