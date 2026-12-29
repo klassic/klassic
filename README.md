@@ -1,4 +1,4 @@
-# <img src="./docs/book/src/images/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
+# <img src="./assets/pico/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
 
 <table>
   <tr>
@@ -270,7 +270,7 @@ The compiler crates live under `crates/`, sample programs under
 
 ## Meet Pico
 
-[Pico](docs/book/src/images/pico.png) is a long-tailed tit from Hokkaido.
+[Pico](assets/pico/) is a long-tailed tit from Hokkaido.
 Look closely at the orange wing and you'll see the Klassic REPL prompt, `>`.
 
 ## License

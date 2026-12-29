@@ -1,4 +1,4 @@
-# <img src="./docs/book/src/images/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
+# <img src="./assets/pico/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
 
 <table>
   <tr>
@@ -249,7 +249,7 @@ cargo test
 
 ## マスコットの Pico
 
-[Pico（ピコ）](docs/book/src/images/pico.png) は北海道のシマエナガです。オレンジ色の羽をよく見ると、Klassic の REPL でおなじみの `>` が隠れています。
+[Pico（ピコ）](assets/pico/) は北海道のシマエナガです。オレンジ色の羽をよく見ると、Klassic の REPL でおなじみの `>` が隠れています。
 
 ## ライセンス
 
