@@ -219,7 +219,8 @@ def main():
     parser.add_argument("--compare-legacy", action="store_true",
                         help="also time the uninstrumented single-thread control with each collector")
     parser.add_argument("--rounds", type=int, default=500_000)
-    parser.add_argument("--max-runs", type=int, default=300)
+    # A large heap can yield fewer than 30 stops per trial after warmup.
+    parser.add_argument("--max-runs", type=int, default=720)
     parser.add_argument("--min-samples", type=int, default=10_000)
     parser.add_argument("--warmup-samples", type=int, default=8)
     args = parser.parse_args()
