@@ -2953,6 +2953,8 @@ def backendTakeFiles(id: Int): Unit = {
 
 def backendLeaveFiles(id: Int): Unit = gtkDragDestUnset(guiHandle(id))
 
+def backendNativeCanvas(id: Int): NativeCanvas = __fail("gui: native canvas handles require Windows")
+
 def guiFilesIn(data: Long): List<String> = {
   val paths: Array<String> = Array#empty()
   val uris = gtkSelectionDataGetUris(data)

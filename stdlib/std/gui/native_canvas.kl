@@ -1,0 +1,51 @@
+// ---- borrowing a native child surface
+
+export {
+  // A snapshot. Width and height are client pixels, not layout units.
+  record NativeCanvas { handle: Long; width: Int; height: Int; visible: Boolean; dpi: Int }
+}
+
+val guiNativeWatches: Array<(Int, NativeCanvas)> = Array#empty()
+
+export {
+  // Borrow the HWND on the GUI thread. The canvas owns it until removal.
+  def nativeCanvas(canvas: Widget): NativeCanvas = backendNativeCanvas(guiCanvasOf(canvas))
+
+  // Send the initial state and changes to the size, DPI or visibility.
+  def onNativeCanvasChanged(canvas: Widget, handler: (NativeCanvas) => Unit): Unit = {
+    val state = nativeCanvas(canvas)
+    val id = canvas.id
+    guiDiscard(guiNativeWatches, (entry) => entry._1 == id)
+    guiNativeWatches.push((id, state))
+    guiOn(id, aNativeSize, () => handler(backendNativeCanvas(id)))
+    guiRaise(id, aNativeSize)
+  }
+
+  // Synchronous so that the controller can release its child HWND first.
+  def onNativeCanvasClosing(canvas: Widget, handler: () => Unit): Unit = {
+    nativeCanvas(canvas)
+    guiOn(canvas.id, aNativeClosing, handler)
+  }
+}
+
+// Tab selection and a monitor change can change the native bounds without
+// changing the size in layout units. Query only the canvases that opted in.
+def guiCheckNativeCanvases(): Unit = {
+  mutable at = 0
+  while(at < guiNativeWatches.size()) {
+    val (id, last) = guiNativeWatches[at]
+    val now = backendNativeCanvas(id)
+    if(last != now) {
+      guiNativeWatches[at] = (id, now)
+      guiRaise(id, aNativeSize)
+    }
+    at += 1
+  }
+}
+
+def guiClosingCanvas(id: Int): Unit = {
+  guiDiscard(guiNativeWatches, (entry) => entry._1 == id)
+  val close = guiActs[id][aNativeClosing]
+  guiOn(id, aNativeClosing, guiNothing)
+  close()
+}

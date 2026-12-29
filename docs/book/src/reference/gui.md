@@ -591,6 +591,34 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
+## Embedding a native child on Windows
+
+On the GUI thread, call `nativeCanvas(area)` on a plain canvas to borrow
+its HWND. This works as soon as `canvas` returns, even on an inactive tab.
+Other backends report an error. The host clips its painting around native
+children and leaves their keyboard messages to Windows.
+
+```klassic,norun
+val area = canvas(page, 320, 240).grow()
+val handle = nativeCanvas(area).handle
+onNativeCanvasChanged(area, (state) => {
+  // Set the controller's bounds to (0, 0, state.width, state.height).
+  println([state.width, state.height, state.dpi])
+  println(state.visible)
+})
+onNativeCanvasClosing(area, () => {
+  // Release the child controller here.
+  println("closing")
+})
+```
+
+The bounds are client pixels. They can be zero before layout. Changes to
+size, visibility and DPI arrive through the event loop, including when
+switching pages. The closing callback runs synchronously before the native
+parent is destroyed, including during removal of a containing page or window.
+Release the child there without modifying the widget tree. Do not destroy the
+borrowed HWND or use it after the callback returns.
+
 ## Charts
 
 ```klassic,norun

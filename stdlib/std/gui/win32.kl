@@ -900,7 +900,8 @@ def backendMake(id: Int): Unit = {
   } else if(guiIsSplit(kind) || guiIsImage(kind)) {
     guiArea(id, 0, 0)
   } else if(guiIsCanvas(kind)) {
-    guiArea(id, guiTabStop, 0)
+    // WS_CLIPCHILDREN keeps the canvas from painting through an embedded view.
+    guiArea(id, guiTabStop + 33554432, 0)
   } else if(guiIsTabs(kind)) {
     guiControl(id, "SysTabControl32", guiTabStop)
     // Wide while the tabs are put in: it makes arrows to scroll with as soon as
@@ -3360,6 +3361,18 @@ def backendTakeFiles(id: Int): Unit = dragAcceptFiles(guiHandle(id), 1)
 // The fields of Windows take no files.
 def backendLeaveFiles(id: Int): Unit = ()
 
+def backendNativeCanvas(id: Int): NativeCanvas = {
+  val handle = guiHandle(id)
+  val before = guiStackTop
+  val rect = guiRoom(24L)
+  val ok = getClientRect(handle, rect)
+  val width = guiInt32(rect + 8L)
+  val height = guiInt32(rect + 12L)
+  guiStackTop = before
+  if(ok == 0) __fail("gui: cannot read the canvas client rectangle")
+  NativeCanvas { handle; width; height; visible = isWindowVisible(handle) != 0; dpi = guiInts[guiOwner(id)][pDpi] }
+}
+
 def guiFilesIn(drop: Long): List<String> = {
   val paths: Array<String> = Array#empty()
   val count = dragQueryFile(drop, -1, 0L, 0)
@@ -5245,7 +5258,7 @@ def guiHand(message: Long): Unit = {
         __pokeWord(message, under)
       } else {
         guiEndOffer()
-        if(under != 0L && getWindowLong(under, -21) != 0L && getAncestor(under, 2) == getAncestor(window, 2)) {
+        if(guiWidgetOf(under) >= 0 && getAncestor(under, 2) == getAncestor(window, 2)) {
           __pokeWord(message, under)
         }
       }
@@ -5307,16 +5320,27 @@ def guiLetter(code: Int): String = if(code < 32 || code == 127) "" else {
 // The widget a window belongs to, or -1, and which part of it that window is.
 def guiWidgetOf(window: Long): Int = {
   val mark = if(window == 0L) 0L else getWindowLong(window, -21)
-  if(mark <= 0L || mark / 4L >= long(guiInts.size())) -1 else int((mark - 1L) / 4L)
+  // GWLP_USERDATA is private to the creator of the HWND. A foreign child
+  // can store a value that looks just like one of our marks.
+  if(mark <= 0L || mark > long(guiInts.size()) * 4L) -1
+  else {
+    val id = int((mark - 1L) / 4L)
+    val part = int((mark - 1L) % 4L)
+    val owned = if(part == guiMainPart) guiHandle(id)
+      else if(part == guiSidePart) guiLongs[id][hMore]
+      else if(part == guiEditPart) guiLongs[id][hEditor]
+      else 0L
+    if(window == owned && guiAlive(id)) id else -1
+  }
 }
 def guiPartOf(window: Long): Int = int((getWindowLong(window, -21) - 1L) % 4L)
 
 // A key was pressed. Whether that is all there is to it.
 def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
   val owner = guiWidgetOf(getAncestor(window, 2))
+  val id = guiWidgetOf(window)
   // VK_PROCESSKEY: it belongs to an input method.
-  if(owner < 0 || code == 229 || guiKind(owner) != guiWindowKind) false else {
-    val id = guiWidgetOf(window)
+  if(owner < 0 || id < 0 || code == 229 || guiKind(owner) != guiWindowKind) false else {
     val kind = guiKind(id)
     val mods = guiModsNow()
     val key = guiKeyName(code)

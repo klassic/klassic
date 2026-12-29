@@ -419,7 +419,9 @@ val aDrop = 10
 val aSelect = 11
 val aCheck = 12
 val aLink = 13
-val guiActCount = 14
+val aNativeSize = 14
+val aNativeClosing = 15
+val guiActCount = 16
 
 def guiNothing(): Unit = ()
 def guiIgnore(place: Int): Unit = ()

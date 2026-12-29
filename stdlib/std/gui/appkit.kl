@@ -2721,6 +2721,8 @@ def backendTakeFiles(id: Int): Unit = {
 
 def backendLeaveFiles(id: Int): Unit = guiSay0(guiHandle(id), "unregisterDraggedTypes")
 
+def backendNativeCanvas(id: Int): NativeCanvas = __fail("gui: native canvas handles require Windows")
+
 def guiFilesIn(board: Long): List<String> = {
   val paths: Array<String> = Array#empty()
   val kinds = sendA(objcClass("NSArray"), selector("arrayWithObject:"), objcClass("NSURL"))

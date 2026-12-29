@@ -1,0 +1,83 @@
+import std.gui
+import std.result.{attempt, isErr}
+
+extern "user32.dll" def makeEdit(ex: Int, kind: String, title: String, style: Int, x: Int, y: Int, w: Int, h: Int, owner: Long, menu: Long, inst: Long, data: Long): Long = "CreateWindowExA"
+extern "user32.dll" def aliveHandle(hwnd: Long): Int = "IsWindow"
+extern "user32.dll" def postKey(hwnd: Long, code: Int, key: Long, flags: Long): Int = "PostMessageW"
+extern "user32.dll" def getStyle(hwnd: Long, index: Int): Long = "GetWindowLongPtrW"
+extern "user32.dll" def setMark(hwnd: Long, index: Int, mark: Long): Long = "SetWindowLongPtrW"
+extern "user32.dll" def currentFocus(): Long = "GetFocus"
+extern "user32.dll" def sendEdit(hwnd: Long, code: Int, first: Long, second: Long): Long = "SendMessageW"
+extern "user32.dll" def moveChild(hwnd: Long, x: Int, y: Int, width: Int, height: Int, repaint: Int): Int = "MoveWindow"
+
+def steps(): Unit = { step(false); step(false) }
+def attach(handle: Long): Long = {
+  val edit = makeEdit(0, "EDIT", "", 0x50000000, 0, 0, 80, 20, handle, 0L, 0L, 0L)
+  assert(edit != 0L)
+  edit
+}
+
+val win = window("Native children", 640, 480)
+val field = textField(win)
+val book = documents(win)
+val first = page(book, "one")
+val a = canvas(first, 100, 80).grow()
+val second = page(book, "two")
+val b = canvas(second, 100, 80).grow()
+val ha = nativeCanvas(a).handle
+val hb = nativeCanvas(b).handle
+assert(ha != hb && (getStyle(ha, -16) & 33554432L) != 0L)
+val child = attach(ha)
+val other = attach(hb)
+mutable keys = 0
+shortcut(win, "F5", () => { keys += 1 })
+mutable ended = 0
+onNativeCanvasClosing(a, () => {
+  assert(aliveHandle(ha) != 0 && aliveHandle(child) != 0)
+  ended += 1
+})
+onNativeCanvasClosing(b, () => { assert(aliveHandle(hb) != 0); ended += 1 })
+mutable lastWidth = 0
+mutable seen = false
+onNativeCanvasChanged(a, (s) => {
+  lastWidth = s.width
+  seen = s.visible
+  assert(s.handle == ha && s.dpi > 0)
+  assert(moveChild(child, 0, 0, s.width, s.height, 1) != 0)
+})
+showPage(first)
+show(win)
+steps()
+assert(seen && !nativeCanvas(b).visible && lastWidth > 0)
+val original = lastWidth
+setWindowSize(win, 790, 520)
+steps()
+assert(lastWidth != original && lastWidth == nativeCanvas(a).width)
+
+// A foreign HWND may have no mark or the same mark as a genuine widget.
+foreach(mark in [0L, getStyle(ha, -21)]) {
+  setMark(child, -21, mark)
+  assert(postKey(child, 256, 116L, 1L) != 0)
+  assert(postKey(child, 260, 116L, 1L) != 0)
+  steps()
+  assert(keys == 0)
+}
+assert(postKey(child, 258, 65L, 1L) != 0)
+steps()
+assert(sendEdit(child, 14, 0L, 0L) == 1L)
+focus(field)
+steps()
+assert(postKey(currentFocus(), 256, 116L, 1L) != 0)
+steps()
+assert(keys == 1)
+showPage(second)
+steps()
+assert(!seen && nativeCanvas(b).visible)
+remove(first)
+steps()
+assert(ended == 1 && aliveHandle(child) == 0)
+assert(isErr(attempt(() => nativeCanvas(a))))
+assert(aliveHandle(other) != 0 && nativeCanvas(b).handle == hb)
+close(win)
+assert(ended == 2 && aliveHandle(other) == 0)
+println("ok")
