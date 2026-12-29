@@ -1,7 +1,7 @@
 //! Run-time text to `Double`, emitted once per program through `PortableAsm`
 //! so the x86-64 and AArch64 backends share one routine.
 //!
-//! It accepts what the compile-time fold, Rust's `text.trim().parse::<f64>()`,
+//! It accepts what the compile-time fold, Rust's `parse::<f64>()` after `trim_number`,
 //! accepts -- ASCII white space around it, an optional sign, then `inf`,
 //! `infinity` or `nan` in either case, or digits with an optional point and an
 //! optional exponent -- and returns the nearest `Double`, ties to even, for

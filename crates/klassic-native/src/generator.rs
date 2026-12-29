@@ -10059,9 +10059,11 @@ impl<M: Machine> Emitter<M> {
             ("String#isInt" | "__isInt64" | "String#isDouble", 1) => {
                 if let Some(text) = self.literal_string(&arguments[0]) {
                     let answer = if name == "String#isDouble" {
-                        text.trim().parse::<f64>().is_ok()
+                        crate::numeric_fold::trim_number(&text)
+                            .parse::<f64>()
+                            .is_ok()
                     } else {
-                        crate::numeric_fold::parse_int(name, text.trim()).is_some()
+                        crate::numeric_fold::parse_int(name, &text).is_some()
                     };
                     self.asm.mov_imm64(Reg::X0, u64::from(answer));
                     return Ok(Some(ValueType::Bool));
@@ -11889,7 +11891,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Leave the trimmed window of the string in x0 as `[x3, x2)` over the
-    /// bytes at x1: `is_int` starts with `trim()`, and everything after
+    /// bytes at x1: `is_int` starts with `trim_number`, and everything after
     /// reads that window.
     fn emit_trim_window(&mut self) {
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // length
@@ -11932,7 +11934,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// `String#isInt(s)` for a string only known at run time: what
-    /// Rust's `s.trim().parse()` accepts, range included. Only a number as
+    /// Rust's `parse()` accepts after trimming ASCII whitespace, range included. Only a number as
     /// long as the limits needs comparing, and it compares digits, so no
     /// 128-bit arithmetic is involved.
     fn emit_str_is_int(&mut self, positive_limit: &[u8], negative_limit: &[u8]) {
@@ -13887,7 +13889,9 @@ impl<M: Machine> Emitter<M> {
     /// The `Double` that `text` spells, when it is a string known while
     /// compiling and does spell one.
     fn literal_parsed_double(&self, text: &Expr) -> Option<f64> {
-        self.literal_string(text)?.trim().parse().ok()
+        crate::numeric_fold::trim_number(&self.literal_string(text)?)
+            .parse()
+            .ok()
     }
 
     /// The value of a `Double` expression, when it is one this backend can work

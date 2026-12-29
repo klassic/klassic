@@ -8,6 +8,12 @@
 
 use klassic_syntax::NarrowKind;
 
+/// The whitespace accepted by the emitted integer and double parsers.
+/// This includes vertical tab and excludes non-ASCII spaces.
+pub(crate) fn trim_number(text: &str) -> &str {
+    text.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+}
+
 /// `UnaryOp::Narrow` of a floating point value.
 pub(crate) fn narrow_double(kind: NarrowKind, value: f64) -> Option<f64> {
     match kind {
@@ -19,6 +25,7 @@ pub(crate) fn narrow_double(kind: NarrowKind, value: f64) -> Option<f64> {
 /// `String#parseInt` / `String#isInt`, and their `Long` forms, on text known
 /// while compiling.
 pub(crate) fn parse_int(name: &str, text: &str) -> Option<i64> {
+    let text = trim_number(text);
     match name {
         "__parseInt64" | "__isInt64" => text.parse::<i64>().ok(),
         _ => text.parse::<i32>().ok().map(i64::from),

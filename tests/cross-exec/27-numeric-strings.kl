@@ -53,6 +53,33 @@ println(String#isDouble("1e999"))
 assertResult(true)(String#isDouble(".5"))
 assertResult(false)(String#isDouble("1e"))
 
+// All six ASCII whitespace bytes are accepted, including vertical tab.
+// A Unicode space is part of the input, even in a folded literal.
+assert(String#isInt("\u{b}42\u{b}"))
+assert(String#isLong("\u{c}-9223372036854775808\r"))
+assert(String#isDouble("\u{b}42\u{b}"))
+assertResult(42.0)(String#parseDouble("\u{b}42\u{b}"))
+assertResult(false)(String#isInt("\u{3000}42\u{3000}"))
+assertResult(false)(String#isLong("\u{a0}42"))
+assertResult(false)(String#isDouble("42\u{3000}"))
+assertResult(-1)(String#parseIntOr("\u{3000}42", -1))
+assertResult(-1.0)(String#parseDoubleOr("42\u{a0}", -1.0))
+foreach (s in ["\u{3000}42\u{3000}", "\u{a0}42", "42\u{3000}", "42\u{a0}"]) {
+  assertResult(false)(String#isInt(s))
+  assertResult(false)(String#isLong(s))
+  assertResult(false)(String#isDouble(s))
+  assertResult(-1)(String#parseIntOr(s, -1))
+  assertResult(-1.0)(String#parseDoubleOr(s, -1.0))
+}
+foreach (s in ["\u{b}42\u{b}", "\t \n42\r\u{c}"]) {
+  assert(String#isInt(s))
+  assert(String#isLong(s))
+  assert(String#isDouble(s))
+  assertResult(42)(String#parseInt(s))
+  assertResult(42L)(String#parseLong(s))
+  assertResult(42.0)(String#parseDouble(s))
+}
+
 // The same questions, of text only known while running.
 val candidates = ["42", "  7  ", "-42", "+42", "4a", "", "2147483647",
   "2147483648", "-2147483648", "-2147483649", "9223372036854775807",
