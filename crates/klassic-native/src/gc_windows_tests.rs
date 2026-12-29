@@ -349,6 +349,13 @@ fn gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls() {
         g.asm.call_import(I::CloseHandle);
         g.asm.mov_reg_reg(Reg::Rsp, Reg::R12);
         g.asm.call_label(threads.unblock);
+        // The zero-live join must also close the registry. A late call
+        // cannot publish a new owner or replace this thread's TLS binding.
+        g.asm.call_label(threads.join);
+        g.asm.mov_reg_reg(Reg::Rdi, Reg::Rsp);
+        g.asm.call_label(attach);
+        g.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+        g.asm.jcc_label(Condition::NotEqual, failed);
         g.asm.jmp_label(done);
 
         g.asm.bind_text_label(child);

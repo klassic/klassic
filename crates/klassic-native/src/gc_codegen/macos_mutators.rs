@@ -502,9 +502,16 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     ret(a, &CALLER[..2]);
 
     a.bind(t.join);
-    push(a, &CALLER[..2]);
-    call(a, t.block);
+    push(a, &CALLER[..3]);
+    // Serialize closing foreign admission with claim and publication. An
+    // attached pthread remains counted until its own detach.
+    call(a, t.hooks.enter_gate);
     runtime(a, Reg::X1, data);
+    address(a, Reg::X2, Reg::X1, o.foreign_closed);
+    a.mov_imm64(Reg::X0, 1);
+    a.str_imm(Reg::X0, Reg::X2, 0);
+    call(a, t.hooks.leave_gate);
+    call(a, t.block);
     let wait = a.new_label();
     let joined = a.new_label();
     a.bind(wait);
@@ -514,7 +521,7 @@ pub(super) fn emit_protocol(a: &mut Assembler, t: Mutators, l: &Labels<Label>, d
     a.branch(wait, BranchKind::Unconditional);
     a.bind(joined);
     call(a, t.unblock);
-    ret(a, &CALLER[..2]);
+    ret(a, &CALLER[..3]);
 }
 
 fn mapped(a: &mut Assembler, field: i32, bytes: u64, map: Label, failed: Label) {
@@ -723,6 +730,10 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     push(a, &SAVED);
     a.mov_reg(Reg::X24, Reg::X0); // native stack floor
     call(a, t.take_gate);
+    runtime(a, Reg::X19, data);
+    load(a, Reg::X0, Reg::X19, o.foreign_closed);
+    let closed = a.new_label();
+    a.branch(closed, BranchKind::CompareNonZero(Reg::X0));
     call(a, claim);
     let attached = a.new_label();
     a.branch(attached, BranchKind::CompareZero(Reg::X0));
@@ -734,6 +745,10 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     a.bind(attached);
     call(a, t.hooks.leave_gate);
     ret(a, &SAVED);
+
+    a.bind(closed);
+    a.mov_imm64(Reg::X0, 0);
+    a.branch(attached, BranchKind::Unconditional);
 
     a.bind(failed);
     a.emit_write_rodata(
@@ -787,6 +802,8 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     call(a, l.flush_remembered);
     runtime(a, Reg::X3, data);
     a.mov_imm64(Reg::X0, 0);
+    a.str_imm(Reg::X0, Reg::X28, o.floor as u32);
+    a.str_imm(Reg::X0, Reg::X28, o.recover as u32);
     publish(a, Reg::X28, o.state, Reg::X0);
     publish(a, Reg::X28, o.running, Reg::X0);
     address(a, Reg::X9, Reg::X3, o.live);

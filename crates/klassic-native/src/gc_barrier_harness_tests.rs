@@ -74,6 +74,43 @@ impl<'a> H<'a> {
         self.g.load_ptr(R::V3, R::V3, 0);
     }
 
+    /// Spawn real mutators with independent copies of the parent's frame.
+    /// Each child counts itself ready once it has rooted or pinned the source.
+    fn spawn_and_wait(
+        &mut self,
+        count: u64,
+        child: TextLabel,
+        ready: DataLabel,
+        failed: TextLabel,
+    ) {
+        let threads = self.g.gc_gen.as_ref().unwrap().threads.unwrap();
+        let captures = self.g.asm.data_label_with_i64s(&[0]);
+        self.repeat(count, |h| {
+            h.g.asm.lea_text_addr(crate::Reg::Rdi, child);
+            h.g.mov_imm64(R::V6, 2048);
+            h.g.mov_data_addr(R::V2, captures);
+            h.g.call_label(threads.spawn);
+            h.g.test_reg_reg(R::V0, R::V0);
+            h.g.jcc_label(C::Equal, failed);
+        });
+        self.wait_for(ready, count);
+    }
+
+    fn arrive(&mut self, stage: DataLabel) {
+        self.g.mov_data_addr(R::V1, stage);
+        self.g.increment_shared_word(R::V1, 0, R::V2);
+    }
+
+    fn wait_for(&mut self, stage: DataLabel, count: u64) {
+        let wait = self.g.create_text_label();
+        self.g.bind_text_label(wait);
+        self.g.emit_mutator_poll();
+        self.g.mov_data_addr(R::V1, stage);
+        self.g.atomic_load_acquire(R::V0, R::V1);
+        self.g.cmp_reg_imm32(R::V0, count as i32);
+        self.g.jcc_label(C::NotEqual, wait);
+    }
+
     /// V0 = the operand's payload address (or immediate).
     pub(super) fn value(&mut self, src: Src) {
         match src {

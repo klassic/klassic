@@ -160,6 +160,43 @@ fn calls_agree_with_a_c_compiler() {
 }
 
 #[test]
+fn native_callbacks_keep_their_roots_while_other_threads_collect() {
+    let directory = library_directory("callbacks");
+    let program = build_with_library(
+        &directory,
+        "library_callback_gc",
+        &[
+            "--gc=generational",
+            "--gc-stress",
+            "--gc-poison",
+            "--gc-verify",
+            "--gc-log",
+        ],
+    );
+    for owners in [1, 2, 8] {
+        let output = Command::new(&program)
+            .arg(owners.to_string())
+            .output()
+            .expect("run the callback probe");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{owners} owners: {log}");
+        assert_eq!(output.stdout, b"ok\n", "{owners} owners: {log}");
+        let count = |key: &str| {
+            log.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("no {key} in {log}"))
+        };
+        assert!(
+            count("collections=") > 0 && count("slow_loads=") > 0,
+            "{log}"
+        );
+        assert_eq!(count("old_pin_scopes=") + count("young_pin_scopes="), 0);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn a_function_given_to_c_ends_with_the_call() {
     let directory = library_directory("late");
     let program = build_with_library(&directory, "library_late", &[]);

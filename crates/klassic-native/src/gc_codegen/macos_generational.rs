@@ -543,6 +543,10 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
     a.branch(threads.unblock, BranchKind::Link);
     a.branch(threads.join, BranchKind::Link);
+    // No new foreign owner can register after a zero-live join.
+    a.add_reg_sp_imm(Reg::X0, 0);
+    a.branch(threads.attach, BranchKind::Link);
+    a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
     a.add_reg_sp_imm(Reg::X0, 16);
     a.ldr_imm(Reg::X0, Reg::X0, 0);
     a.branch(failed, BranchKind::CompareNonZero(Reg::X0));
