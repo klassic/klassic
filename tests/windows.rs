@@ -19,13 +19,15 @@ fn output(command: &mut Command) -> String {
 
 #[cfg(windows)]
 fn shell(directory: &Path, commands: &str) -> String {
+    // WScript.Shell can reject a shortcut path outside the system code page.
+    // The Shell folder's GetLink interface preserves the full Unicode path.
     output(
         Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!(
                 "$ErrorActionPreference = 'Stop'\n\
                  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n\
-                 $shell = New-Object -ComObject WScript.Shell\n{commands}"
+                 $folder = (New-Object -ComObject Shell.Application).Namespace($pwd.Path)\n{commands}"
             ))
             .current_dir(directory),
     )
@@ -48,8 +50,9 @@ fn check_shell(directory: &Path) {
     let reference = shell(
         directory,
         r#"
-        $link = $shell.CreateShortcut((Join-Path $pwd 'other.lnk'))
-        $link.TargetPath = Join-Path $pwd 'other.exe'
+        New-Item -ItemType File -Path 'other.lnk' | Out-Null
+        $link = $folder.ParseName('other.lnk').GetLink
+        $link.Path = Join-Path $PSHOME 'powershell.exe'
         $link.WorkingDirectory = $pwd.Path
         $link.Save()
         [Environment]::GetFolderPath('LocalApplicationData')
@@ -86,10 +89,10 @@ fn check_shell(directory: &Path) {
     shell(
         directory,
         r#"
-        $link = $shell.CreateShortcut((Join-Path $pwd 'test.lnk'))
+        $link = $folder.ParseName('test.lnk').GetLink
         $target = (Get-ChildItem -Filter '*.exe').FullName
-        if ($link.TargetPath -ne $target -or $link.WorkingDirectory -ne $pwd.Path) {
-            throw "wrong shortcut $($link.TargetPath) in $($link.WorkingDirectory)"
+        if ($link.Path -ne $target -or $link.WorkingDirectory -ne $pwd.Path) {
+            throw "wrong shortcut $($link.Path) in $($link.WorkingDirectory)"
         }
         "#,
     );
@@ -108,7 +111,7 @@ fn check_shell(directory: &Path) {
 #[test]
 fn shell_paths_and_shortcuts() {
     let directory =
-        std::env::temp_dir().join(format!("klassic shell 日本語 {}", std::process::id()));
+        std::env::temp_dir().join(format!("klassic shell 日本語 🐦 {}", std::process::id()));
     fs::create_dir(&directory).unwrap();
     fs::write(directory.join("shell.kl"), include_str!("windows/shell.kl")).unwrap();
     // Also compile the implementation other than the one we're running.

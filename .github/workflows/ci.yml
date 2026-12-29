@@ -406,6 +406,9 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Check Unicode Shell shortcuts
+        run: cargo test --locked --test windows
+
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance
