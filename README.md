@@ -1,5 +1,12 @@
 # Klassic
 
+<table>
+  <tr>
+    <td><strong>English</strong></td>
+    <td><a href="./README-ja.md">日本語</a></td>
+  </tr>
+</table>
+
 ## From a script to a native desktop app. One language. One compiler.
 
 **Built for humans and AI agents alike.**
@@ -11,8 +18,6 @@ a window and build an app your colleagues can open with a double-click.
 [Install Klassic](#install) · [Try the example](#start-with-a-script) · [Set up an AI assistant](#work-with-an-ai-assistant) · [Read the Book](https://klassic.github.io/klassic/)
 
 ## For every software engineer who wants to be lazy.
-
-*[怠けたい全てのソフトウェアエンジニアのために](https://klassic.github.io/klassic/ja/#why-klassic)*
 
 You just wanted to turn a CSV file into a chart. Now you're comparing
 libraries, tracking down subtle differences between your laptop and CI,
