@@ -32,8 +32,12 @@ println(atan2(1.0, 1.0))    // 0.7853981633974483
 ## Parsing numbers
 
 `String#parseDouble(s)` parses a floating-point literal, like
-`String#parseInt` for integers. The forms that do not stop the program
-are in `std.string`:
+`String#parseInt` and `String#parseLong` for integers. These parsers, their
+`isInt`, `isLong` and `isDouble` checks, and the forms with a fallback ignore
+ASCII spaces and character codes 9 through 13 at either end. Other characters,
+including a non-breaking space or an ideographic space, stay part of the input.
+
+The forms that do not stop the program are in `std.string`:
 
 ```klassic
 import std.string

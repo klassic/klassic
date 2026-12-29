@@ -3,9 +3,9 @@ module std.unicode_data
 // Written by tools/unicode_tables.py, not by hand, from version 18.0.0 of the
 // Unicode Character Database, which its license allows to pass on
 // (https://www.unicode.org/license.txt). Compressed by deflate, in base 64.
-def unicodeVersion(): String = "18.0.0"
+export def unicodeVersion(): String = "18.0.0"
 
-def unicodeData(): String = """7V3pkqu6rv5/n4Lfq+iqMMPjQBIIEEJGpqe/lj4Zm3Svvdeez1lnV1fHspAnSZ5le+d4ju8ETuhETuwkTupkTu4Uzt45OEendCrn
+export def unicodeData(): String = """7V3pkqu6rv5/n4Lfq+iqMMPjQBIIEEJGpqe/lj4Zm3Svvdeez1lnV1fHspAnSZ5le+d4ju8ETuhETuwkTupkTu4Uzt45OEendCrn
 5NRO47TO2emci9M7V+fm3J2H83RezuCMzuTMzuJ4O8fzHM93vED5vZB+IseLHS9xvNTxMsfLHa9wvL3jHRzv+O3qeCW5vkJXBASO
 d1KJeLXjNY7XOp6CO8e7OF7veIr65nh3x3s43tPxXn8vcnDmb5PKo+ONjjdRJlXpFsffOb7inu/4geOHjh85fqw++onjp46fOapo
 fuH4e8c/OP7R8UvHrxz/5Pi14zeO3zq+Iu4c/+L4veNfHf/m+HfHfzj+0/Ffjj84Z8UVf3T8yfFnlQcV5aJwoRPslHN0Ak85Snq+

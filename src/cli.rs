@@ -42,6 +42,7 @@ pub struct ExecutionConfig {
     pub gc_generational: bool,
     /// Whether the user requires the generational collector.
     pub gc_generational_explicit: bool,
+    pub gc_workers: Option<u8>,
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
     pub gc_allocation_rate_limit: u64,
@@ -67,6 +68,7 @@ impl ExecutionConfig {
             gc_poison: false,
             gc_generational: false,
             gc_generational_explicit: false,
+            gc_workers: None,
             gc_live_limit: 0,
             gc_young_rate_limit: 0,
             gc_allocation_rate_limit: 0,
@@ -83,6 +85,14 @@ pub enum ProgramKind {
     Console,
     /// `--windowed`: one with windows, perhaps with the picture of its icon.
     Windowed { icon: Option<PathBuf> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestOptions {
+    pub name: Option<String>,
+    pub coverage: bool,
+    pub minimum: Option<usize>,
+    pub json: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,10 +149,7 @@ pub enum RunAction {
     /// `test`: run the `@test` functions of these files and directories.
     TestFiles {
         paths: Vec<PathBuf>,
-        /// Only the tests with this text in their name.
-        name: Option<String>,
-        /// Say which lines have run.
-        coverage: bool,
+        options: TestOptions,
     },
     /// `fmt`: lay out these files and directories, or with `--check` only
     /// name the files whose layout would change.
@@ -150,6 +157,8 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         check: bool,
     },
+    /// Make visibility explicit in modules written before the default changed.
+    MigrateExports(Vec<PathBuf>),
     /// `new`: begin a project.
     NewProject {
         directory: PathBuf,
@@ -201,6 +210,7 @@ impl RunAction {
         !matches!(
             self,
             RunAction::FormatFiles { .. }
+                | RunAction::MigrateExports(_)
                 | RunAction::DescribeModules { .. }
                 | RunAction::ListModules
                 | RunAction::SearchModules { .. }
@@ -235,6 +245,7 @@ pub enum CommandLineError {
     /// Arguments don't match any recognised invocation. Driver should
     /// print the standard usage block.
     Usage,
+    InvalidCoverage,
     /// `--target` was given without a value.
     MissingTargetArgument,
     /// `--backend` was given. Klassic only builds through its own native
@@ -272,6 +283,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_poison = false;
     let mut gc_mode = None;
     let mut gc_heap_options = None;
+    let mut gc_workers = None;
     let mut gc_live_limit = 0;
     let mut gc_young_rate_limit = 0;
     let mut gc_allocation_rate_limit = 0;
@@ -356,6 +368,16 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     "generational" => gc_mode = Some(true),
                     other => return Err(CommandLineError::UnknownGcMode(other.to_owned())),
                 }
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-workers=") => {
+                let count = flag["--gc-workers=".len()..]
+                    .parse::<u8>()
+                    .map_err(|_| CommandLineError::InvalidGcOption(flag.to_owned()))?;
+                if !(1..=4).contains(&count) {
+                    return Err(CommandLineError::InvalidGcOption(flag.to_owned()));
+                }
+                gc_workers = Some(count);
                 index += 1;
             }
             flag if flag.starts_with("--gc-assume-live-bytes=")
@@ -457,6 +479,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_epoch_stress = gc_epoch_stress;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
+    config.gc_workers = gc_workers;
     config.gc_live_limit = gc_live_limit;
     config.gc_young_rate_limit = gc_young_rate_limit;
     config.gc_allocation_rate_limit = gc_allocation_rate_limit;
@@ -553,17 +576,35 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [command, rest @ ..] if command == "test" => {
             let mut paths = rest;
-            let mut name = None;
-            let mut coverage = false;
+            let mut options = TestOptions::default();
             loop {
                 match paths {
-                    [flag, text, rest @ ..] if flag == "--name" => {
-                        name = Some(text.clone());
+                    [flag, text, rest @ ..] if flag == "--name" && !text.starts_with("--") => {
+                        options.name = Some(text.clone());
                         paths = rest;
                     }
                     [flag, rest @ ..] if flag == "--coverage" => {
-                        coverage = true;
+                        options.coverage = true;
                         paths = rest;
+                    }
+                    [flag, rest @ ..] if flag == "--json" => {
+                        options.json = true;
+                        paths = rest;
+                    }
+                    [flag, text, rest @ ..]
+                        if flag == "--min-coverage" && options.minimum.is_none() =>
+                    {
+                        let minimum = text
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n <= 100 && text.bytes().all(|c| c.is_ascii_digit()))
+                            .ok_or(CommandLineError::InvalidCoverage)?;
+                        options.minimum = Some(minimum);
+                        options.coverage = true;
+                        paths = rest;
+                    }
+                    [flag, ..] if flag == "--min-coverage" => {
+                        return Err(CommandLineError::InvalidCoverage);
                     }
                     _ => break,
                 }
@@ -577,8 +618,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 } else {
                     paths.iter().map(PathBuf::from).collect()
                 },
-                name,
-                coverage,
+                options,
             }
         }
         [command, flag, paths @ ..]
@@ -598,6 +638,13 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 paths: paths.iter().map(PathBuf::from).collect(),
                 check: false,
             }
+        }
+        [command, paths @ ..]
+            if command == "migrate-exports"
+                && !paths.is_empty()
+                && !paths.iter().any(|path| path.starts_with('-')) =>
+        {
+            RunAction::MigrateExports(paths.iter().map(PathBuf::from).collect())
         }
         [command] if command == "guide" => RunAction::ShowGuide,
         [command] if command == "mcp" => RunAction::ServeAssistant,
@@ -687,9 +734,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         _ => return Err(CommandLineError::Usage),
     };
     config.gc_generational = gc_mode.unwrap_or(
-        action.compiles_natively()
-            && !gc_poison
-            && (explicit_target || NativeTarget::host().is_some()),
+        action.compiles_natively() && (explicit_target || NativeTarget::host().is_some()),
     );
     config.gc_generational_explicit = gc_mode == Some(true);
 
@@ -779,8 +824,8 @@ pub fn usage() -> String {
          build [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
-         check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [<path>...] | \
-         fmt [--check] <path>... | rename <file>:<line> <name> <new name> | \
+         check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \
+         fmt [--check] <path>... | migrate-exports <path>... | rename <file>:<line> <name> <new name> | \
          doc [-o <directory> | --brief] [<path or module>...] | \
          doc --search <words> [<path>...] | guide | new [--lib] <directory> | \
          add <name> (--git <url> [--version <version> | --rev <rev>] | --path <path>) [--directory <directory>] | \
@@ -798,13 +843,14 @@ pub fn usage() -> String {
        --gc-verify        : validate generational heap invariants\n\
        --gc-poison        : force slow field barriers in a direct generational build\n\
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
-       --gc-pause-samples : record individual pauses in a direct generational build\n\
+       --gc-pause-samples : record individual stops, parks and allocation stalls\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
                           to 17179869184 (16 GiB) and default to 4 GiB\n\
        --gc-soft-max=<bytes> : start concurrent marking earlier to stay below this size\n\
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
        --gc-min-heap=<bytes> : committed heap that uncommit keeps (at most the soft max)\n\
+       --gc-workers=<count> : cap generational GC workers at 1 to 4 (default 4)\n\
        --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
        --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
        --gc-assume-allocation-bytes-per-ms=<rate> : report when total heap allocation exceeds this rate\n\
@@ -828,9 +874,11 @@ leave no doubt, such as a missing import, with --json report for other programs\
        rename <file>:<line> <name> <new name> : change a name that stands in that line, in every \
 file of the project that means the same thing by it\n\
        test [<path>...]   : run the @test functions of these files and directories \
-(default: the current directory); with --name only those with <text> in their name, with --coverage also say which lines have run\n\
+(default: the current directory); --name filters by name, --coverage reports lines run, \
+--min-coverage requires a percentage of lines run, --json prints the report as data\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
+       migrate-exports <path>... : mark public declarations in legacy modules in place\n\
        doc <path>...      : describe the modules among these files and directories in \
 Markdown, from their declarations and comments; with -o write a file for each, with --brief give each \
 declaration one line; a module of the standard library goes by its name, `std.list`, and what needs \
@@ -867,6 +915,9 @@ of the program (CommandLine#args())\n",
 pub fn render_command_line_error(error: &CommandLineError) -> String {
     match error {
         CommandLineError::Usage => usage(),
+        CommandLineError::InvalidCoverage => {
+            "error: --min-coverage takes one integer from 0 to 100\n".to_owned()
+        }
         CommandLineError::MissingTargetArgument => {
             format!("error: --target requires an argument\n{}", usage())
         }
@@ -891,6 +942,9 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
         CommandLineError::UnknownGcMode(argument) => format!(
             "error: unknown --gc mode '{argument}'\n  help: supported modes: legacy, generational\n"
         ),
+        CommandLineError::InvalidGcOption(argument) if argument.starts_with("--gc-workers=") => {
+            format!("error: invalid GC option value in '{argument}', expected 1 to 4 workers\n")
+        }
         CommandLineError::InvalidGcOption(argument) => {
             format!("error: invalid GC option value in '{argument}'\n")
         }
@@ -908,7 +962,8 @@ mod tests {
     use crate::profile::Stacks;
 
     use super::{
-        CommandLineError, RunAction, parse_command_line, render_command_line_error, usage,
+        CommandLineError, RunAction, TestOptions, parse_command_line, render_command_line_error,
+        usage,
     };
 
     #[test]
@@ -962,16 +1017,21 @@ mod tests {
         let tests = |path: &str, name: Option<&str>| {
             Ok(RunAction::TestFiles {
                 paths: vec![path.into()],
-                name: name.map(str::to_owned),
-                coverage: false,
+                options: TestOptions {
+                    name: name.map(str::to_owned),
+                    ..TestOptions::default()
+                },
             })
         };
         assert_eq!(
             parse(&["test", "--coverage", "--name", "add"]),
             Ok(RunAction::TestFiles {
                 paths: vec![".".into()],
-                name: Some("add".into()),
-                coverage: true,
+                options: TestOptions {
+                    name: Some("add".into()),
+                    coverage: true,
+                    ..TestOptions::default()
+                },
             })
         );
         assert_eq!(parse(&["test"]), tests(".", None));
@@ -982,6 +1042,41 @@ mod tests {
             tests("a.kl", Some("add"))
         );
         assert_eq!(parse(&["test", "--name"]), Err(CommandLineError::Usage));
+        assert_eq!(
+            parse(&[
+                "test",
+                "--json",
+                "--min-coverage",
+                "80",
+                "--name",
+                "one",
+                "src"
+            ]),
+            Ok(RunAction::TestFiles {
+                paths: vec!["src".into()],
+                options: TestOptions {
+                    name: Some("one".into()),
+                    coverage: true,
+                    minimum: Some(80),
+                    json: true
+                },
+            })
+        );
+        for value in ["", "-1", "1.5", "80%", "101", "lots"] {
+            assert_eq!(
+                parse(&["test", "--min-coverage", value]),
+                Err(CommandLineError::InvalidCoverage)
+            );
+        }
+        assert_eq!(
+            parse(&["test", "--min-coverage"]),
+            Err(CommandLineError::InvalidCoverage)
+        );
+        assert_eq!(
+            parse(&["test", "--min-coverage", "0", "--min-coverage", "100"]),
+            Err(CommandLineError::InvalidCoverage)
+        );
+        assert!(parse(&["test", "--min-coverage", "100"]).is_ok());
         assert_eq!(
             parse(&["doc", "-o", "out", "a.kl"]),
             Ok(RunAction::DescribeModules {
@@ -1082,6 +1177,15 @@ mod tests {
         let parsed = parse_command_line(&args).expect("build command should parse");
         assert!(parsed.config.gc_poison);
         assert!(matches!(parsed.action, RunAction::BuildFile { .. }));
+        assert_eq!(
+            parsed.config.gc_generational,
+            NativeTarget::host().is_some()
+        );
+        let mut legacy = vec!["--gc=legacy".to_string()];
+        legacy.extend(args);
+        let parsed = parse_command_line(&legacy).unwrap();
+        assert!(parsed.config.gc_poison);
+        assert!(!parsed.config.gc_generational);
     }
 
     #[test]

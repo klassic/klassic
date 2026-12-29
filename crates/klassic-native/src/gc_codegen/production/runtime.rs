@@ -98,6 +98,10 @@ pub(super) struct Runtime {
     pub(super) pause_samples_dropped: u64,
     pub(super) park_sample_len: u64,
     pub(super) park_samples_dropped: u64,
+    pub(super) stall_sample_len: u64,
+    pub(super) stall_samples_dropped: u64,
+    pub(super) heap_reserved_bytes: u64,
+    pub(super) metadata_reserved_bytes: u64,
     /// Keeps the words around it off this cache line (`isolate`).
     pub(super) pad_before_budget: [u64; 8],
     pub(super) budget: u64,
@@ -457,6 +461,10 @@ pub(super) struct Runtime {
     pub(super) mark_extra_backlog_streak: u64,
     pub(super) mark_extra_sequence: u64,
     pub(super) rests: [super::worker::Rest; super::worker::SLEEPERS],
+    pub(super) worker_cpu: [super::worker_cpu::Sample; super::worker::SLEEPERS],
+    pub(super) worker_cpu_ns: u64,
+    pub(super) worker_cpu_sampled: u64,
+    pub(super) worker_cpu_failed: u64,
     pub(super) mark_helper_batch: [u64; mark_help::BATCH_FIELDS as usize],
     pub(super) mark_helper_fields: u64,
     pub(super) mark_helper_marked: u64,
@@ -689,6 +697,9 @@ pub(super) struct Runtime {
     pub(super) pace: pace::State,
     /// The heap offset up to which Young is committed (`on_demand.rs`).
     pub(super) young_usable: u64,
+    /// The owner has begun its final join. Only registered mutators may
+    /// create more work. Read and written under the registry gate.
+    pub(super) foreign_closed: u64,
 }
 
 /// The third collector thread's private state (`scanner.rs`).

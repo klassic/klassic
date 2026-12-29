@@ -1317,6 +1317,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                         param_annotations.insert(0, Some((**receiver_type).clone()));
                         known.push(Candidate {
                             index,
+                            private_scope: None,
                             receiver: receiver_type.text.trim().to_owned(),
                             instance: None,
                             function,
@@ -1329,6 +1330,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                 for_type_annotation,
                 constraints,
                 methods: declared,
+                private_to,
                 ..
             } if checker.typeclasses.contains_key(class_name.as_str()) => {
                 instance_number += 1;
@@ -1359,6 +1361,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
+                                private_scope: private_to.as_ref().map(|owner| owner.1),
                                 receiver: String::new(),
                                 instance: Some(((**class_name).clone(), instance)),
                                 function,
@@ -1433,6 +1436,7 @@ pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) -> (P
 struct Candidate {
     /// Position of the declaration the method comes from.
     index: usize,
+    private_scope: Option<Span>,
     /// What an extension method is declared for, as written.
     receiver: String,
     /// The class of an instance and the types it is for; `None` for an
@@ -1464,7 +1468,7 @@ impl Dispatch<'_> {
         if !self.checker.numeric.class_methods.contains(&key(expr)) {
             return None;
         }
-        self.find_instance(name, &self.checker.node_type(expr)?)
+        self.find_instance(name, &self.checker.node_type(expr)?, expr.span())
     }
 
     /// Whether `visit` would change `expr`.
@@ -1523,7 +1527,7 @@ impl Dispatch<'_> {
 
     /// The instance method that `method` stands for as a function of the type
     /// `used`, once that says which instance it is.
-    fn find_instance(&self, method: &str, used: &Type) -> Option<(usize, Expr)> {
+    fn find_instance(&self, method: &str, used: &Type, span: Span) -> Option<(usize, Expr)> {
         let candidates = self.methods.get(&(String::new(), method.to_string()))?;
         // The method belongs to one class.
         let class = &candidates.first()?.instance.as_ref()?.0;
@@ -1536,6 +1540,11 @@ impl Dispatch<'_> {
         }
         let matching: Vec<(Vec<Type>, &Candidate)> = candidates
             .iter()
+            .filter(|candidate| {
+                candidate
+                    .private_scope
+                    .is_none_or(|scope| scope.start <= span.start && span.end <= scope.end)
+            })
             .filter_map(|candidate| Some((candidate.instance.as_ref()?.1.clone(), candidate)))
             .filter(|(provided, _)| match_types(provided, &arguments).is_some())
             .collect();
@@ -1758,8 +1767,12 @@ impl Lowering<'_> {
         expr.for_each_annotation_mut(&mut |annotation| {
             annotation.text = erase_annotation(&annotation.text);
         });
-        if let Expr::InstanceDeclaration { for_type, .. } = expr {
-            *for_type = erase_annotation(for_type).into();
+        if let Expr::InstanceDeclaration {
+            for_type_annotation,
+            ..
+        } = expr
+        {
+            for_type_annotation.name = erase_annotation(&for_type_annotation.name);
         }
         // Whether it is null is asked of the whole.
         match expr {

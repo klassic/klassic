@@ -67,7 +67,7 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
          answers `Err(message)` or `Ok(value)`",
     ),
     (
-        &["use", "using", "from", "include", "require"],
+        &["use", "from", "include", "require"],
         "a module is imported by `import std.list`, some names of it by \
          `import std.list.{range, sum}`",
     ),
@@ -77,8 +77,8 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
          special kind of function for it",
     ),
     (
-        &["public", "pub", "export", "static", "protected", "internal"],
-        "definitions are public unless `private` stands in front of them",
+        &["public", "pub", "static", "protected", "internal"],
+        "module definitions are private by default. Use `export` to make a declaration public",
     ),
     (&["not"], "write `!condition`"),
 ];
@@ -90,9 +90,9 @@ const LINKS: &[(&[&str], &str)] = &[
         "write `else if(condition) { ... }`",
     ),
     (
-        &["catch", "except", "finally", "rescue"],
+        &["catch", "except", "rescue"],
         "a run-time error is received by `attempt(() => ...)` of `std.result`; what has to run \
-         in any case stands in `cleanup { ... }` behind the expression",
+         in any case stands in `finally { ... }` behind the expression",
     ),
     (&["and"], "write `a && b`"),
     (&["or"], "write `a || b`"),
@@ -535,7 +535,7 @@ mod tests {
         ("from a import b", "from", "`import std.list`"),
         ("use a::b", "use", "`import std.list`"),
         ("import a.{b as c}", "as", "`import std.list as L`"),
-        ("public def f() = 1", "public", "`private`"),
+        ("public def f() = 1", "public", "`export`"),
         ("# text\n1", "#", "`//`"),
     ];
 

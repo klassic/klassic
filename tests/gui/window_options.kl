@@ -1,0 +1,20 @@
+import std.gui
+import std.result.{isErr, attempt}
+
+val win = window("Options", 360, 240)
+setResizable(win, false)
+setWindowSize(win, 400, 260)
+val (width, height) = windowSize(win)
+assert(width == 400 && height == 260)
+setResizable(win, true)
+val form = dialog(win, "Dialog")
+assert(isErr(attempt(() => setResizable(form, false))))
+close(form)
+scriptDialogs(Some("chosen path"))
+assert(openFolder(win) == Some("chosen path"))
+assert(openFolder(win, initialDirectory = "日本語 folder") == Some("chosen path"))
+scriptDialogs(None)
+assert(openFolder(win, Dir#current()) == None)
+assert(openFolder(win) == None)
+close(win)
+println("ok")

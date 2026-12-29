@@ -403,9 +403,6 @@ pub(crate) struct GcTestProgram {
 }
 
 /// The M-G1 `--gc=generational` routines' labels and data.
-pub(crate) const TOO_MANY_THREADS_TEXT: &[u8] = b"klassic: too many threads
-";
-
 pub(crate) struct GenerationalRuntime {
     pub(crate) labels: gc_codegen::production::Labels<TextLabel>,
     pub(crate) data: gc_codegen::production::Data<DataLabel>,
@@ -440,7 +437,6 @@ pub(crate) struct GenerationalThreads {
     pub(crate) join: TextLabel,
     /// Internal native entry/exit for an existing OS thread.
     pub(crate) foreign: Option<(TextLabel, TextLabel)>,
-    pub(crate) too_many_text: DataLabel,
 }
 
 pub(crate) struct X64Runtime {
@@ -2396,6 +2392,57 @@ impl X64Runtime {
         self.asm.add_reg_imm32(Reg::Rsp, 16);
     }
 
+    /// CPU consumed by this worker since it started. The optional report
+    /// cannot turn an unsupported platform clock into an application error.
+    pub(crate) fn emit_thread_cpu_ns_to_rax(&mut self) {
+        let failed = self.asm.create_text_label();
+        let done = self.asm.create_text_label();
+        if self.is_windows {
+            self.asm.push_reg(Reg::Rbp);
+            self.asm.mov_reg_reg(Reg::Rbp, Reg::Rsp);
+            // Shadow space, fifth argument and four FILETIME outputs.
+            self.emit_win_shim_align_stack(80);
+            self.asm.call_import(ImportSymbol::GetCurrentThread);
+            self.asm.mov_reg_reg(Reg::Rcx, Reg::Rax);
+            self.asm.lea(Reg::Rdx, Reg::Rsp, 40);
+            self.asm.lea(Reg::R8, Reg::Rsp, 48);
+            self.asm.lea(Reg::R9, Reg::Rsp, 56);
+            self.asm.lea(Reg::Rax, Reg::Rsp, 64);
+            self.asm.store_ptr(Reg::Rsp, 32, Reg::Rax);
+            self.asm.call_import(ImportSymbol::GetThreadTimes);
+            self.asm.mov_u32_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::Equal, failed);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, 56); // kernel
+            self.asm.load_ptr(Reg::Rcx, Reg::Rsp, 64); // user
+            self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
+            self.asm.mov_imm64(Reg::Rcx, 100); // FILETIME ticks to ns
+            self.asm.imul_reg_reg(Reg::Rax, Reg::Rcx);
+        } else {
+            self.asm.sub_reg_imm8(Reg::Rsp, 16);
+            self.emit_syscall_number(PlatformSyscall::ClockGettime);
+            self.asm.mov_imm64(Reg::Rdi, 3); // CLOCK_THREAD_CPUTIME_ID
+            self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
+            self.asm.syscall();
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, failed);
+            self.asm.load_ptr(Reg::Rax, Reg::Rsp, 0);
+            self.asm.mov_imm64(Reg::R8, 1_000_000_000);
+            self.asm.imul_reg_reg(Reg::Rax, Reg::R8);
+            self.asm.load_ptr(Reg::R8, Reg::Rsp, 8);
+            self.asm.add_reg_reg(Reg::Rax, Reg::R8);
+        }
+        self.asm.jmp_label(done);
+        self.asm.bind_text_label(failed);
+        self.asm.mov_imm64(Reg::Rax, u64::MAX);
+        self.asm.bind_text_label(done);
+        if self.is_windows {
+            self.asm.leave();
+        } else {
+            self.asm.add_reg_imm32(Reg::Rsp, 16);
+        }
+    }
+
     /// Create the M-G1 labels and data (`--gc=generational`).
     pub(crate) fn prepare_generational_runtime(&mut self) {
         use gc_codegen::production::{Host, MutatorHooks, prepare};
@@ -2443,7 +2490,6 @@ impl X64Runtime {
                 .mutators
                 .is_some()
                 .then(|| (self.asm.create_text_label(), self.asm.create_text_label())),
-            too_many_text: self.asm.data_label_with_bytes(TOO_MANY_THREADS_TEXT),
         });
         self.gc_gen = Some(GenerationalRuntime {
             labels,
@@ -3237,6 +3283,14 @@ impl X64Runtime {
             self.asm.jcc_label(Condition::Equal, child);
             self.asm.jcc_label(Condition::Less, failed);
         }
+        // Capacity is recoverable: no record was claimed or published.
+        // Return to the parent only after releasing the registry gate.
+        let returning = self.asm.create_text_label();
+        self.asm.mov_imm64(Reg::Rax, 1);
+        self.asm.jmp_label(returning);
+        self.asm.bind_text_label(too_many);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.bind_text_label(returning);
         if let Some(h) = hooks {
             self.asm.call_label(h.leave_gate);
         }
@@ -3313,13 +3367,6 @@ impl X64Runtime {
             self.asm.bind_text_label(done);
             self.emit_win_shim_epilogue();
         }
-        self.asm.bind_text_label(too_many);
-        self.emit_write_data_raw(
-            self.platform.stderr_fd(),
-            t.too_many_text,
-            TOO_MANY_THREADS_TEXT.len(),
-        );
-        self.asm.jmp_label(failed);
         self.asm.bind_text_label(too_many_roots);
         const TOO_MANY_ROOTS: &[u8] = b"generational GC: too many native thread roots\n";
         let message = self.asm.data_label_with_bytes(TOO_MANY_ROOTS);
@@ -3370,6 +3417,10 @@ impl X64Runtime {
             flush_mutator_buffers(&mut self.asm);
         }
         self.asm.mov_imm64(Reg::Rdx, 0);
+        // A root buffer may be reused, but the native stack it described
+        // belongs to the departing thread.
+        self.asm.store_ptr(Reg::R15, o.floor, Reg::Rdx);
+        self.asm.store_ptr(Reg::R15, o.recover, Reg::Rdx);
         self.asm.store_ptr(Reg::R15, o.state, Reg::Rdx);
         self.asm.store_ptr(Reg::R15, o.running, Reg::Rdx);
         self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
@@ -3398,6 +3449,10 @@ impl X64Runtime {
             take_ticket(&mut self.asm, o.gate_next);
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
             wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
+            // A failed late attach must not claim a record or replace native TLS.
+            self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.foreign_closed);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, unavailable);
             claim_record(&mut self.asm, unavailable);
             self.asm.load_ptr(Reg::Rax, Reg::R15, o.cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -3410,15 +3465,18 @@ impl X64Runtime {
             self.asm.store_ptr(Reg::R15, o.top, Reg::Rax);
             self.asm.add_reg_imm32(Reg::Rax, usable);
             self.asm.store_ptr(Reg::R15, o.limit, Reg::Rax);
-            self.asm.store_ptr(Reg::R15, o.floor, Reg::R13);
             if let Some(tls) = windows_tls {
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
                 self.asm.call_label(tls.bind);
             } else {
+                // Keep the native base private until installing the new
+                // one succeeds. Failed admission leaves the slot clean.
+                self.asm.push_reg(Reg::R12);
                 self.asm.mov_imm64(Reg::Rdi, arch_get);
-                self.asm.lea(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
+                self.asm.pop_reg(Reg::R12);
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
                 self.asm.jcc_label(Condition::NotEqual, unavailable);
                 self.asm.mov_imm64(Reg::Rdi, arch_set);
@@ -3427,7 +3485,9 @@ impl X64Runtime {
                 self.asm.syscall();
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
                 self.asm.jcc_label(Condition::NotEqual, unavailable);
+                self.asm.store_ptr(Reg::R15, o.native_fs, Reg::R12);
             }
+            self.asm.store_ptr(Reg::R15, o.floor, Reg::R13);
             publish_record(&mut self.asm);
             self.asm.call_label(t.unblock);
             release(&mut self.asm, windows_sleep, &o);
@@ -3454,6 +3514,8 @@ impl X64Runtime {
                 self.asm.call_label(tls.bind);
             } else {
                 self.asm.load_ptr(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_imm64(Reg::Rax, 0);
+                self.asm.store_ptr(Reg::R15, o.native_fs, Reg::Rax);
                 self.asm.mov_imm64(Reg::Rdi, arch_set);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
@@ -3524,6 +3586,14 @@ impl X64Runtime {
         self.asm.bind_text_label(t.join);
         self.asm.push_reg(Reg::Rbx);
         load_runtime(&mut self.asm, runtime);
+        if let Some(h) = hooks {
+            // Close admission before even the zero-live fast path. An attach
+            // already inside the gate must publish before we count owners.
+            self.asm.call_label(h.enter_gate);
+            self.asm.mov_imm64(Reg::Rax, 1);
+            self.asm.store_ptr(Reg::Rbx, o.foreign_closed, Reg::Rax);
+            self.asm.call_label(h.leave_gate);
+        }
         self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, none);

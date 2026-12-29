@@ -27,6 +27,18 @@ foreach(line in lines) {
 `FileInput#readAll` and `FileInput#readLines` accept both static
 literal paths and runtime string paths.
 
+For a file you read in stages, [`using`](../tour/cleanup.md) closes the
+file when you leave its block, even on an early return or an error.
+
+```kl,norun
+import std.file
+
+val first = using (val file = openFile("notes.txt")) {
+  file.readLine()
+}
+println(first)
+```
+
 ## Writing
 
 ```kl
@@ -92,7 +104,7 @@ compose correctly.
 
 ## Errors
 
-Failing syscalls (missing files, permission denied, target already
-exists) emit a source-located diagnostic to stderr and exit with a
-non-zero status. There is no exception machinery — fatal failures are
-fatal.
+To handle an error such as a missing file, wrap the entire `using`
+expression in [`attempt`](../reference/stdlib-modules.md#recovering-from-errors)
+so it also covers opening the file. An uncaught error reports its source
+location on standard error and ends the program with a non-zero status.

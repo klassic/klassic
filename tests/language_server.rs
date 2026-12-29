@@ -168,7 +168,8 @@ impl Drop for Editor {
     }
 }
 
-const MODULE: &str = "module util.text\n\n// Loud.\ndef shout(s: String): String = s + \"!\"\n";
+const MODULE: &str =
+    "module util.text\n\n// Loud.\nexport def shout(s: String): String = s + \"!\"\n";
 
 #[test]
 fn it_reports_problems_as_they_come_and_go() {
@@ -188,7 +189,7 @@ fn it_reports_problems_as_they_come_and_go() {
 
     fs::write(
         editor.directory.join("util/text.kl"),
-        "module util.text\ndef shout(s: String): String = nope\n",
+        "module util.text\nexport def shout(s: String): String = nope\n",
     )
     .expect("module");
     let inside = editor.problems("a.kl", "\nimport util.text.{shout}\nshout(\"a\")\n");
@@ -247,7 +248,7 @@ fn it_finds_declarations_here_and_in_modules() {
         let there = editor.ask("definition", "a.kl", marked);
         assert!(
             there.contains("util/text.kl\"")
-                && there.contains("\"start\":{\"line\":3,\"character\":4}"),
+                && there.contains("\"start\":{\"line\":3,\"character\":11}"),
             "{marked}: {there}"
         );
     }
@@ -282,6 +283,12 @@ fn it_completes_names_and_members() {
         ("val one = 1\n{ val two = 2 }\no|", "\"one\"", "\"two\""),
         ("import util.text.{shout}\ns|", "\"shout\"", "\"__here\""),
         ("import std.l|", "\"list\"", "\"std.list\""),
+        (
+            "val x = 1; import /* note */ util . t|",
+            "\"text\"",
+            "\"util.text\"",
+        ),
+        ("import util . text . {\n  |", "\"shout\"", "\"foldLeft\""),
         ("import std.math.{|", "\"clamp\"", "\"foldLeft\""),
         ("import std.math as M\nM.|", "\"clamp\"", "\"M\""),
         ("val m = Map#g|", "\"Map#getOrElse\"", "\"Set#add\""),
@@ -343,11 +350,13 @@ fn assert_has(answer: &str, parts: &[String]) {
 
 const SHAPES: &str = "\
 module lib.shapes
-record Shape { width: Int; height: Int }
-enum Side { case Top; case Rim(at: Int) }
-typeclass Named<'a> where { nameOf: ('a) => String }
-def area(shape: Shape, times: Int = 1): Int = shape.width * shape.height * times
-extension (this: Shape) { def wider(by: Int) = this.copy(width = this.width + by) }
+export {
+  record Shape { width: Int; height: Int }
+  enum Side { case Top; case Rim(at: Int) }
+  typeclass Named<'a> where { nameOf: ('a) => String }
+  def area(shape: Shape, times: Int = 1): Int = shape.width * shape.height * times
+  extension (this: Shape) { def wider(by: Int) = this.copy(width = this.width + by) }
+}
 ";
 
 const DRAWING: &str = "\
@@ -411,10 +420,10 @@ fn it_finds_uses_in_all_files() {
     assert_has(
         &answer,
         &[
-            at(&library, 1, 15, 20),
-            at(&library, 4, 52, 57),
-            at(&library, 5, 57, 62),
-            at(&library, 5, 70, 75),
+            at(&library, 2, 17, 22),
+            at(&library, 5, 54, 59),
+            at(&library, 6, 59, 64),
+            at(&library, 6, 72, 77),
             at(&drawing, 3, 20, 25),
             at(&drawing, 5, 28, 33),
         ],
@@ -427,7 +436,7 @@ fn it_finds_uses_in_all_files() {
     assert_has(
         &answer,
         &[
-            at(&library, 3, 28, 34),
+            at(&library, 4, 30, 36),
             at(&drawing, 2, 34, 40),
             at(&drawing, 7, 8, 14),
         ],
@@ -461,8 +470,8 @@ fn it_renames_across_files() {
     assert_has(
         &answer,
         &[
-            format!("\"{library}\":[{}", edit(4, 23, 28, "count")),
-            edit(4, 75, 80, "count"),
+            format!("\"{library}\":[{}", edit(5, 25, 30, "count")),
+            edit(5, 77, 82, "count"),
             format!("\"{drawing}\":[{}]", edit(4, 20, 25, "count")),
         ],
     );
@@ -470,7 +479,7 @@ fn it_renames_across_files() {
     let answer = editor.rename("drawing.kl", &marked, "stretched");
     assert_has(
         &answer,
-        &[edit(5, 30, 35, "stretched"), edit(5, 14, 19, "stretched")],
+        &[edit(6, 32, 37, "stretched"), edit(5, 14, 19, "stretched")],
     );
     let answer = editor.ask("prepareRename", "drawing.kl", &marked);
     assert_has(&answer, &["\"placeholder\":\"wider\"".to_string()]);
@@ -567,7 +576,11 @@ fn it_refuses_a_name_that_changes_the_program() {
 
 #[test]
 fn it_offers_fixes() {
-    let mut editor = Editor::new("fixes", &[("lib/shapes.kl", SHAPES)]);
+    let shapes = SHAPES.replace(
+        "module lib.shapes",
+        "// geometry\nmodule /* name */ lib . shapes",
+    );
+    let mut editor = Editor::new("fixes", &[("lib/shapes.kl", &shapes)]);
     for (text, title, edit) in [
         (
             "prinltn(1)",
@@ -585,7 +598,7 @@ fn it_offers_fixes() {
             edit(0, 20, 20, ", range"),
         ),
         (
-            "module m\nval a = \"a\".toBytes()\n",
+            "module m\nexport val a: Array<Byte> = \"a\".toBytes()\n",
             "Import `std.bytes`",
             edit(1, 0, 0, "\nimport std.bytes\n"),
         ),
@@ -680,12 +693,29 @@ fn it_shows_parameters_types_and_what_to_import() {
 
 #[test]
 fn it_sees_changes_that_are_not_saved() {
-    let mut editor = Editor::new("unsaved", &[("lib/a.kl", "module lib.a\ndef one() = 1\n")]);
-    let found = editor.problems("main.kl", "import lib.a\nprintln(two())\n");
+    let mut editor = Editor::new(
+        "unsaved",
+        &[("lib/a.kl", "module lib.a\nexport def one(): Int = 1\n")],
+    );
+    let found = editor.problems("main.kl", "import /* note */ lib . a\nprintln(two())\n");
     assert!(found.contains("undefined variable `two`"));
-    let first = editor.problems("lib/a.kl", "module lib.a\ndef two() = 2\n");
+    let first = editor.problems(
+        "lib/a.kl",
+        "// new\nmodule lib.a\nexport def two(): Int = 2\n",
+    );
     let found = first + &editor.receive();
     assert_eq!(found.matches("\"diagnostics\":[]").count(), 2, "{found}");
+    editor.notify(
+        "textDocument/didClose",
+        &format!(
+            "{{\"textDocument\":{{\"uri\":\"{}\"}}}}",
+            editor.uri("lib/a.kl")
+        ),
+    );
+    let closed = editor.receive();
+    assert!(closed.contains("lib/a.kl"), "{closed}");
+    let restored = editor.receive();
+    assert!(restored.contains("undefined variable `two`"), "{restored}");
     // To a declaration in the standard library.
     let answer = editor.ask("definition", "main.kl", "import std.list\n[1].head|Or(2)");
     assert!(answer.contains("std/list.kl"), "{answer}");

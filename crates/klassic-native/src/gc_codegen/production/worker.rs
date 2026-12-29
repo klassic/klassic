@@ -113,6 +113,7 @@ pub(super) struct WorkerLabels<T> {
     pub(super) hooks: WorkerHooks<T>,
     pub(super) entry: T,
     pub(super) reclaim_entry: T,
+    pub(super) cpu_clock: T,
     pub(super) lock: T,
     /// The collector threads' acquire (`emit_gc_lock`): same contract as
     /// `lock`, but it takes a ticket only when the lock is free, so a
@@ -167,6 +168,7 @@ impl<T: Copy> WorkerLabels<T> {
             hooks,
             entry: create(),
             reclaim_entry: create(),
+            cpu_clock: create(),
             lock: create(),
             gc_lock: create(),
             try_lock: create(),
@@ -632,11 +634,26 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     };
     a.call_label(w.hooks.spawn);
     a.store_ptr(R::V3, d(RT_WORKER_ALIVE), R::V0);
+    if l.geo.worker_limit == 1 {
+        // The primary worker and allocation path can also reclaim pages.
+        return;
+    }
     let done = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
     a.call_label(w.hooks.spawn_reclaimer);
     a.store_ptr(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
+    if l.uncommit.is_some() {
+        // The primary can already be running. Publish the handoff only
+        // on failure, so the timer never has two owners during startup.
+        let started = a.create_text_label();
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, started);
+        lea_rt(a, R::V1, super::uncommit::USE_PRIMARY);
+        a.mov_imm64(R::V0, 1);
+        a.atomic_store_release(R::V1, R::V0);
+        a.bind_text_label(started);
+    }
     if let Some(spawn) = w.hooks.spawn_scanner {
         a.call_label(spawn);
         a.store_ptr(R::V3, d(super::scanner::ALIVE), R::V0);
@@ -768,6 +785,11 @@ pub(super) fn emit_worker<E: PortableAsm>(
     }
     a.ret();
 
+    if l.pause_samples {
+        a.bind_text_label(w.cpu_clock);
+        a.plat_read_thread_cpu_ns();
+        a.ret();
+    }
     // entry: the worker thread's loop. It never returns; the process ends
     // with an exit_group from the mutator (or from a fatal report).
     let top = a.create_text_label();
@@ -778,6 +800,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(w.entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
+    super::worker_cpu::poll(a, l, Sleeper::Primary);
     // Claimed ranges first, without the lock (`page_help.rs`).
     a.call_label(w.page_help_primary);
     a.test_reg_reg(R::V0, R::V0);
@@ -864,15 +887,26 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
     a.load_ptr(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
+    if l.uncommit.is_some() {
+        let park = a.create_text_label();
+        if g.worker_limit > 1 {
+            lea_rt(a, R::V1, super::uncommit::USE_PRIMARY);
+            a.atomic_load_acquire(R::V0, R::V1);
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, park);
+        }
+        super::uncommit::worker_turn(a, l, top);
+        a.bind_text_label(park);
+    }
     lea_rt(a, R::V7, RT_WORK_SEQ);
-    rest(a, Sleeper::Primary, w.hooks.park, w.hooks.doze);
+    rest(a, l, Sleeper::Primary, w.hooks.park, w.hooks.doze);
     load_runtime(a, runtime);
     a.jmp_label(top);
     super::old_inbound::emit_helper(a, l);
     super::remset::emit_helper(a, l);
     super::page_help::emit(a, l);
     super::scanner::emit(a, l, w, runtime);
-    super::scanner::emit_extra_marker(a, w, runtime);
+    super::scanner::emit_extra_marker(a, l, w, runtime);
     super::reclaim::emit_worker(a, l, w, runtime);
 }
 
@@ -938,10 +972,18 @@ pub(super) fn linger<E: PortableAsm>(a: &mut E, sleeper: Sleeper, top: E::TextLa
 /// registers.
 pub(super) fn rest<E: PortableAsm>(
     a: &mut E,
+    l: &Labels<E::TextLabel>,
     sleeper: Sleeper,
     park: E::TextLabel,
     doze: E::TextLabel,
 ) {
+    if l.pause_samples {
+        a.push_reg(R::V6);
+        a.push_reg(R::V7);
+        super::worker_cpu::sample(a, l, sleeper);
+        a.pop_reg(R::V7);
+        a.pop_reg(R::V6);
+    }
     let entry = offset_of!(Runtime, rests) + sleeper as usize * size_of::<Rest>();
     let sequence = d(entry + offset_of!(Rest, sequence));
     let quiet = d(entry + offset_of!(Rest, quiet));

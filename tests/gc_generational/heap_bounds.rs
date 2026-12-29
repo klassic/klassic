@@ -46,6 +46,244 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+#[test]
+fn sampling_reserves_trace_space_only_in_the_metadata_mapping() {
+    let run = |sampled| {
+        let mut flags = vec!["--gc-log-format=json", "--gc-hard-max=33554432"];
+        if sampled {
+            flags.push("--gc-pause-samples");
+        }
+        let source = r#"
+mutable i = 0
+mutable n = 0
+while (i < 2000) {
+    val s = "x#{i}"
+    mutable j = 0
+    mutable t = s
+    while (j < 12) { t = t + t; j += 1 }
+    n += length(t)
+    i += 1
+}
+println(n)
+"#;
+        let result = build_and_run_host("trace_space", &flags, source);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        let gc = json_gc_summary(&stderr);
+        assert_eq!(gc["heap_reserved_bytes"], (32 << 20) + PAGE_BYTES);
+        assert!(gc["metadata_reserved_bytes"] > 0);
+        // Concurrent workers can finish before the next allocation needs
+        // their results. A zero stall count is valid on both paths.
+        assert!(gc["collections"] > 0);
+        if sampled {
+            assert_pause_samples(&stderr);
+            assert_eq!(gc["gc_worker_cpu_failed"], 0);
+            let started = gc["primary_worker_started"]
+                + gc["reclaim_worker_started"]
+                + gc["scanner_started"]
+                + gc["mark_extra_started"];
+            assert!(gc["gc_worker_cpu_sampled"] <= started);
+        } else {
+            assert_eq!(gc["gc_worker_cpu_sampled"], 0);
+            assert_eq!(gc["gc_worker_cpu_failed"], 0);
+            assert_eq!(gc["gc_worker_cpu_ns"], 0);
+            assert_eq!(gc["stall_samples"], 0);
+            assert_eq!(gc["stall_samples_dropped"], 0);
+        }
+        gc["metadata_reserved_bytes"]
+    };
+    assert_eq!(run(false) + (16 << 20), run(true));
+}
+
+/// Exercise the real OS workers, separately from the single-threaded
+/// admission/parking probe in gc_barrier_harness_tests::mark_help. The
+/// array is still live when the Old lane traces its large set of children.
+#[test]
+fn optional_workers_join_only_a_sustained_old_mark_backlog() {
+    check_mark_backlog(None);
+}
+
+#[test]
+fn worker_limits_cap_helpers_without_stopping_collection() {
+    for limit in 1..=4 {
+        check_mark_backlog(Some(limit));
+    }
+}
+
+#[test]
+fn worker_limits_reject_invalid_counts_and_legacy_collection() {
+    for value in ["0", "5", "256", "-1", "two", ""] {
+        let flag = format!("--gc-workers={value}");
+        let stderr = build_failure_stderr("worker_range", &[&flag], "println(1)");
+        assert!(
+            stderr.contains(&flag) && stderr.contains("1 to 4"),
+            "{stderr}"
+        );
+    }
+    let stderr = build_failure_stderr(
+        "legacy_workers",
+        &["--gc=legacy", "--gc-workers=2"],
+        "println(1)",
+    );
+    assert!(stderr.contains("--gc-workers requires"), "{stderr}");
+}
+
+#[test]
+fn a_single_worker_releases_idle_pages_and_recommits_on_demand() {
+    let gc = run_stats(
+        "single_worker_uncommit",
+        &["--gc-workers=1", "--gc-uncommit-delay-ms=50", "--gc-verify"],
+        CHURN_THEN_IDLE,
+        "98317890\nidle\n",
+    );
+    assert_eq!(gc["reclaim_worker_started"], 0);
+    assert!(gc["uncommitted_pages"] > 0, "{gc:?}");
+    assert!(gc["young_recommitted_pages"] > 0, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+}
+
+/// The Linux backend maps a 256 KiB stack for each new worker. Find the
+/// second stack's threshold for this particular image, then leave room
+/// for only the first stack. The primary should take over idle uncommit.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_primary_returns_idle_pages_when_reclaimer_startup_fails() {
+    let input = write_source(
+        "reclaimer_failure",
+        "if(!isEmpty(CommandLine#args())) { sleep(300) }\nprintln(42)\n",
+    );
+    let output = temp_path("reclaimer_failure", "bin");
+    let flags = [
+        "--gc-log",
+        "--gc-pause-samples",
+        "--gc-hard-max=33554432",
+        "--gc-workers=2",
+        "--gc-uncommit-delay-ms=1",
+    ];
+    let built = build(&flags, &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(built.status.success(), "{built:?}");
+    let run = |kib: u64, idle: bool| {
+        let mut child = Command::new("sh");
+        child
+            .args(["-c", "ulimit -v \"$1\" && shift && exec \"$0\" \"$@\""])
+            .arg(&output)
+            .arg(kib.to_string());
+        if idle {
+            child.arg("idle");
+        }
+        child.output().expect("run the memory-limited executable")
+    };
+    let normal = Command::new(&output).output().unwrap();
+    let stats = gc_stats(&String::from_utf8_lossy(&normal.stderr));
+    assert_eq!(stats["reclaim_worker_started"], 1);
+    let mut low = (stats["heap_reserved_bytes"] + stats["metadata_reserved_bytes"]) / 1024;
+    let mut high = low + 32768;
+    while high - low > 32 {
+        let mid = (low + high) / 2;
+        let trial = run(mid, false);
+        if trial.status.success()
+            && gc_stats(&String::from_utf8_lossy(&trial.stderr))["reclaim_worker_started"] == 1
+        {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    let result = run(high - 128, true);
+    let _ = fs::remove_file(output);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let stats = gc_stats(&String::from_utf8_lossy(&result.stderr));
+    assert_eq!(stats["primary_worker_started"], 1);
+    assert_eq!(stats["reclaim_worker_started"], 0);
+    assert_eq!(stats["gc_worker_cpu_sampled"], 1);
+    assert!(stats["uncommitted_pages"] > 0, "{stats:?}");
+}
+
+fn check_mark_backlog(limit: Option<u8>) {
+    let source = r#"
+enum Element { case Entry(value: Int) }
+def read(e: Element): Int = e match { case Entry(n) => n }
+val roots: Array<Element> = Array#empty()
+mutable i = 0
+val count = if(isEmpty(CommandLine#args())) 1 else 30000
+while (i < count) { roots.push(Entry(i)); i += 1 }
+def double(s: String, levels: Int): String =
+    if(levels <= 0) s else double(s + s, levels - 1)
+val seed = double("a", 13)
+i = 0
+mutable total = 0
+while (i < 16000) { total += length(seed + seed); i += 1 }
+println(total)
+println(read(roots[count - 1]))
+"#;
+    let input = write_source("mark_backlog", source);
+    let output = temp_path("mark_backlog", if cfg!(windows) { "exe" } else { "bin" });
+    let mut flags = vec![
+        "--gc-log-format=json",
+        "--gc-verify",
+        "--gc-hard-max=33554432",
+    ];
+    let cap = limit.map(|n| format!("--gc-workers={n}"));
+    if let Some(option) = cap.as_deref() {
+        flags.push(option);
+    }
+    let built = build(&flags, &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = |args: &[&str], expected: &[u8]| {
+        let result = run_built(&output, args, Some(std::time::Duration::from_secs(30)));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert_eq!(result.stdout, expected);
+        let gc = json_gc_summary(&stderr);
+        assert!(gc["old_marks_completed"] >= 2, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        assert!(gc["committed_bytes"] <= 32 << 20, "{gc:?}");
+        let max = limit.unwrap_or(4);
+        assert_eq!(gc["reclaim_worker_started"], u64::from(max >= 2), "{gc:?}");
+        if max < 3 {
+            assert_eq!(gc["scanner_started"], 0, "{gc:?}");
+            assert_eq!(gc["scanner_copies"], 0, "{gc:?}");
+        }
+        if max < 4 {
+            assert_eq!(gc["mark_extra_started"], 0, "{gc:?}");
+        }
+        assert!(gc["mark_extra_started"] <= gc["scanner_started"], "{gc:?}");
+        [
+            (gc["scanner_started"], gc["mark_scanner_fields"]),
+            (gc["mark_extra_started"], gc["mark_extra_fields"]),
+        ]
+    };
+    let idle = run(&[], b"262144000\n0\n");
+    assert!(idle.iter().all(|(_, fields)| *fields == 0), "{idle:?}");
+    // A worker races the primary to claim a batch. Allow another trial
+    // when the primary got them all, but verify every run's output.
+    let mut workers = idle;
+    for _ in 0..3 {
+        let busy = run(&["backlog"], b"262144000\n29999\n");
+        for ((started, fields), (alive, scanned)) in workers.iter_mut().zip(busy) {
+            *started |= alive;
+            *fields += scanned;
+        }
+        if workers
+            .iter()
+            .all(|(alive, fields)| *alive == 0 || *fields > 0)
+        {
+            break;
+        }
+    }
+    let _ = fs::remove_file(output);
+    for (started, fields) in workers {
+        assert_eq!(fields > 0, started != 0, "{workers:?}");
+    }
+}
+
 fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<String, u64> {
     let mut all = vec!["--gc=generational", "--gc-log"];
     all.extend_from_slice(flags);

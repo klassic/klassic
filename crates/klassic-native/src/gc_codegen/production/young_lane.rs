@@ -26,8 +26,8 @@
 //!   value the mutator could reach at the start or allocated since, so the
 //!   entries appended after the start are not roots.
 //! - **Cut** (`at_flip`, in the flip's stop after every SATB buffer was
-//!   published): a drained lane becomes valid, otherwise it is abandoned.
-//!   No tracing runs in the stop. The relocation that follows consumes a
+//!   published): a drained lane becomes valid. Late work sends the
+//!   allocator back to concurrent tracing. The relocation consumes a
 //!   valid cut: `remset::scan_entry` drops an entry whose Young referent is
 //!   unmarked, `copy.rs` counts a copied unmarked Young object as
 //!   `unmarked_copied`, and a weak lookup treats an unmarked Young referent
@@ -206,14 +206,11 @@ pub(super) fn remset_roots<E: PortableAsm>(
 }
 
 /// In the flip's stop (lock held, every SATB buffer published, before the
-/// semispaces change): validate a drained lane, or abandon it. Abandoning
-/// only makes the relocation's consumers conservative. Clobbers V0, V1.
-pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    if l.worker.is_none() {
-        return;
-    }
+/// semispaces change): validate a drained lane, or resume the mutators and
+/// retry. A late SATB enqueue adds work only for a previously unmarked
+/// object. The snapshot is finite and subsequent allocations are born black.
+pub(super) fn at_flip<E: PortableAsm>(a: &mut E, g: &super::HeapGeometry, retry: E::TextLabel) {
     let done = a.create_text_label();
-    let abandon = a.create_text_label();
     a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -225,7 +222,7 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     ] {
         a.load_ptr(R::V0, R::V3, d(field));
         a.test_reg_reg(R::V0, R::V0);
-        a.jcc_label(C::NotEqual, abandon);
+        a.jcc_label(C::NotEqual, retry);
     }
     let (cursor, end) = YOUNG
         .remset_roots
@@ -233,7 +230,7 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.load_ptr(R::V0, R::V3, d(cursor));
     a.load_ptr(R::V1, R::V3, d(end));
     a.cmp_reg_reg(R::V0, R::V1);
-    a.jcc_label(C::Below, abandon);
+    a.jcc_label(C::Below, retry);
     store_rt_imm(a, YOUNG.active, 0);
     store_rt_imm(a, YOUNG.done, 0);
     store_rt_imm(a, YOUNG.valid, 1);
@@ -241,22 +238,15 @@ pub(super) fn at_flip<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.load_ptr(R::V0, R::V3, d(MARK_AGE_BYTES + 8 * age));
         a.store_ptr(R::V3, d(CUT_AGE_BYTES + 8 * age), R::V0);
     }
-    if l.geo.live_limit != 0 {
+    if g.live_limit != 0 {
         a.mov_imm64(R::V0, 0);
         for age in 0..=super::MAX_YOUNG_AGE {
             a.load_ptr(R::V1, R::V3, d(CUT_AGE_BYTES + 8 * age));
             a.add_reg_reg(R::V0, R::V1);
         }
-        super::director::check_assumption(
-            a,
-            l.geo.live_limit,
-            super::director::ASSUMPTION_LAST_LIVE,
-        );
+        super::director::check_assumption(a, g.live_limit, super::director::ASSUMPTION_LAST_LIVE);
     }
     bump(a, COMPLETED, R::V0);
-    a.jmp_label(done);
-    a.bind_text_label(abandon);
-    abandon_active(a);
     a.bind_text_label(done);
 }
 
@@ -373,11 +363,6 @@ pub(super) fn abandon<E: PortableAsm>(a: &mut E) {
     a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    abandon_active(a);
-    a.bind_text_label(done);
-}
-
-fn abandon_active<E: PortableAsm>(a: &mut E) {
     a.mov_imm64(R::V0, 0);
     for field in [
         YOUNG.active,
@@ -391,6 +376,7 @@ fn abandon_active<E: PortableAsm>(a: &mut E) {
     }
     lane::set_roots_pending(a, &YOUNG, 0);
     bump(a, ABANDONED, R::V0);
+    a.bind_text_label(done);
 }
 
 /// Jump to `target` while the lane is active and not drained.
@@ -489,8 +475,7 @@ pub(super) fn stall_step<E: PortableAsm>(
     a.load_ptr(R::V0, R::V3, d(YOUNG.active));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
-    // A referent this mutator buffered would otherwise reach the lane
-    // only in the flip's stop, which abandons a lane with work left.
+    // Publish this mutator's buffer now to avoid another rendezvous.
     a.call_label(l.flush_satb_locked);
     if_unfinished(a, step);
     a.jmp_label(done);

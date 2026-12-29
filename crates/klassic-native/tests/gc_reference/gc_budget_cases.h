@@ -35,7 +35,8 @@ static void gc_run_budget_cases(BudgetStep step,PoolStep pool) {
     const uint64_t sizes[]={1,8,32,sizeof(MarkRecord),4096,UINT64_C(1)<<32,UINT64_MAX-8*sizeof(AllocationPage)};
     for(unsigned i=0;i<sizeof(sizes)/8;i++)for(unsigned slack=0;slack<3;slack++)for(unsigned pending=0;pending<2;pending++) {
         budget_fixture(&a);a.q.bytes=sizes[i];a.h.metadata_max=a.h.metadata_committed+sizes[i];
-        if(slack==0)a.h.metadata_max--;if(slack==2&&a.h.metadata_max<UINT64_MAX)a.h.metadata_max++;
+        if(slack==0)a.h.metadata_max--;
+        if(slack==2&&a.h.metadata_max<UINT64_MAX)a.h.metadata_max++;
         a.h.metadata_pending=pending;budget_copy(&c,&a);
         uint64_t expected=a.h.metadata_pending>a.h.metadata_max-a.h.metadata_committed?GC_BUDGET_INVALID:a.q.bytes>a.h.metadata_max-a.h.metadata_committed-a.h.metadata_pending?GC_BUDGET_LIMIT:GC_BUDGET_OK;
         BUDGET(0,expected);

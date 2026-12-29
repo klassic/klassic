@@ -1,0 +1,41 @@
+// The first slot closes the cycle. Every other reference to a shared node
+// reaches the same backing array. Replace one entry per large allocation to
+// keep populating the remembered set after the table has aged into Old.
+enum Entry { case Data(index: Int, text: String); case Table(slots: Array<Entry>) }
+def repeatText(s: String, n: Int): String = if(n == 0) s else repeatText(s + s, n - 1)
+def through(node: Entry, at: Int): Entry = node match {
+  case Table(slots) => slots[at]
+  case Data(_, _) => node
+}
+def checkNode(node: Entry, expected: Int): Int = node match {
+  case Table(_) => -1
+  case Data(index, text) => { assert(index == expected); length(text) }
+}
+val slots = Array#new(65536, Data(0, ""))
+val edge = Table(slots)
+slots[0] = edge
+val seed = repeatText("x", 17)
+val small = repeatText("s", 14)
+mutable total = 0
+mutable i = 1
+while(i <= 4096) {
+  val big = seed + seed
+  val fresh = Data(i, substring(big, 0, 32))
+  slots[i] = fresh
+  slots[i + 4096] = fresh
+  // Each Old string is accompanied by four short-lived Young strings.
+  mutable k = 0
+  while(k < 4) {
+    total += length(small + small)
+    k += 1
+  }
+  total += length(big)
+  i += 1
+}
+mutable j = 1
+while(j <= 4096) {
+  total += checkNode(through(edge, j), j)
+  total += checkNode(through(through(edge, 0), j + 4096), j)
+  j += 1
+}
+println(total)

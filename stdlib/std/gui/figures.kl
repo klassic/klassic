@@ -1,28 +1,28 @@
 // ---- figures: small widgets that draw themselves, in the colors of the theme
 
-private val guiSpinnerFigure = 0
-private val guiGaugeFigure = 1
-private val guiRatingFigure = 2
-private val guiBadgeFigure = 3
-private val guiAvatarFigure = 4
-private val guiCrumbsFigure = 5
-private val guiStepsFigure = 6
-private val guiStatisticFigure = 7
-private val guiSparkFigure = 8
-private val guiTagFigure = 9
-private val guiScheduleFigure = 10
-private val guiBoardFigure = 11
+val guiSpinnerFigure = 0
+val guiGaugeFigure = 1
+val guiRatingFigure = 2
+val guiBadgeFigure = 3
+val guiAvatarFigure = 4
+val guiCrumbsFigure = 5
+val guiStepsFigure = 6
+val guiStatisticFigure = 7
+val guiSparkFigure = 8
+val guiTagFigure = 9
+val guiScheduleFigure = 10
+val guiBoardFigure = 11
 
 // What a figure shows besides its text and its value, which are where those of other
 // widgets are. `most` is the highest value, `size` how large the program wants it. `ends` are the places where its parts were
 // drawn, two for each: where it begins and where it ends. `state` has the part under
 // the mouse or -1, how far a spinner has turned, its timer or -1, and whether it shows that it has
 // the keyboard: not before the user has turned to it, and not after a press.
-record GuiFigure { id: Int; what: Int; most: Int; size: Int; items: Array<String>; numbers: Array<Double>; ends: Array<Int>; state: Array<Int> }
+export record GuiFigure { id: Int; what: Int; most: Int; size: Int; items: Array<String>; numbers: Array<Double>; ends: Array<Int>; state: Array<Int> }
 
-private val guiFigures: Array<GuiFigure> = Array#empty()
+val guiFigures: Array<GuiFigure> = Array#empty()
 
-private def guiFigurePlace(id: Int): Int = {
+def guiFigurePlace(id: Int): Int = {
   mutable at = guiFigures.size() - 1
   while(at >= 0 && guiFigures[at].id != id) {
     at -= 1
@@ -30,41 +30,31 @@ private def guiFigurePlace(id: Int): Int = {
   at
 }
 
-private def guiIsFigure(id: Int): Boolean = guiMakesFigures && guiIsCanvas(guiKind(id)) && guiFigurePlace(id) >= 0
-private def guiFigureAt(id: Int): GuiFigure = guiFigures[guiFigurePlace(id)]
-private def guiIsOneOf(id: Int, what: Int, other: Int): Boolean = guiIsFigure(id) && (guiFigureAt(id).what == what || guiFigureAt(id).what == other)
+def guiIsFigure(id: Int): Boolean = guiMakesFigures && guiIsCanvas(guiKind(id)) && guiFigurePlace(id) >= 0
+def guiFigureAt(id: Int): GuiFigure = guiFigures[guiFigurePlace(id)]
+def guiIsOneOf(id: Int, what: Int, other: Int): Boolean = guiIsFigure(id) && (guiFigureAt(id).what == what || guiFigureAt(id).what == other)
 // Those with a value, with parts to choose from, and with a row of numbers
-private def guiHasFigureValue(id: Int): Boolean = guiIsOneOf(id, guiGaugeFigure, guiRatingFigure)
-private def guiHasFigureParts(id: Int): Boolean = guiIsOneOf(id, guiCrumbsFigure, guiStepsFigure)
-private def guiIsSpinner(id: Int): Boolean = guiIsOneOf(id, guiSpinnerFigure, guiSpinnerFigure)
+def guiHasFigureValue(id: Int): Boolean = guiIsOneOf(id, guiGaugeFigure, guiRatingFigure)
+def guiHasFigureParts(id: Int): Boolean = guiIsOneOf(id, guiCrumbsFigure, guiStepsFigure)
+def guiIsSpinner(id: Int): Boolean = guiIsOneOf(id, guiSpinnerFigure, guiSpinnerFigure)
 // Those that hold things which can be chosen by their numbers
-private def guiHasFigureItems(id: Int): Boolean = (guiMakesSchedule || guiMakesBoard) && guiIsOneOf(id, guiScheduleFigure, guiBoardFigure)
+def guiHasFigureItems(id: Int): Boolean = (guiMakesSchedule || guiMakesBoard) && guiIsOneOf(id, guiScheduleFigure, guiBoardFigure)
 // Those that are as wide as their place
-private def guiSpreads(id: Int): Boolean = guiHasFigureParts(id) || guiHasFigureItems(id) || guiIsOneOf(id, guiStatisticFigure, guiSparkFigure)
+def guiSpreads(id: Int): Boolean = guiHasFigureParts(id) || guiHasFigureItems(id) || guiIsOneOf(id, guiStatisticFigure, guiSparkFigure)
 
-private def guiFigureStale(id: Int): Unit = if(!guiContains(guiUnpainted, id)) {
+def guiFigureStale(id: Int): Unit = if(!guiContains(guiUnpainted, id)) {
   guiUnpainted.push(id)
 }
 
 // What a figure shows has changed.
-private def guiFigureChanged(id: Int): Unit = {
+def guiFigureChanged(id: Int): Unit = {
   guiMeasureFigure(id)
   guiFigureStale(id)
   guiSpeak(id)
 }
 
-private def guiNewFigure(parent: Widget, what: Int, text: String, value: Int, items: List<String>, most: Int = 0, size: Int = 0): Int = {
+def guiNewFigure(parent: Widget, what: Int, text: String, value: Int, items: List<String>, most: Int = 0, size: Int = 0): Int = {
   guiMakesFigures = true
-  mutable at = guiFigures.size() - 1
-  while(at >= 0) {
-    // Those that are gone
-    if(!guiAlive(guiFigures[at].id)) {
-      guiFigures[at] = guiFigures[guiFigures.size() - 1]
-      guiFigures.pop()
-      ()
-    }
-    at -= 1
-  }
   val id = guiCheck(canvas(parent, 20, 20))
   guiFigures.push(GuiFigure { id; what; most; size; items = Array#fromList(items); numbers = Array#empty(); ends = Array#empty(); state = Array#fromList([-1, 0, -1, -1]) })
   guiTexts[id][tText] = text
@@ -79,7 +69,7 @@ private def guiNewFigure(parent: Widget, what: Int, text: String, value: Int, it
 // The keyboard has come to a figure or left it. The ring that shows it is for those who
 // came with the keyboard: a new window gives the focus to its first widget, and a window
 // that the user comes back to is as it was, noted as -2 or -3 until then.
-private def guiFigureHeard(id: Int): Unit = {
+def guiFigureHeard(id: Int): Unit = {
   val state = guiFigureAt(id).state
   if(guiHandle(id) != 0L && backendFocused(id)) {
     val stops = guiStopsOf(guiOwner(id))
@@ -91,7 +81,7 @@ private def guiFigureHeard(id: Int): Unit = {
 }
 
 // Let the user work with a figure.
-private def guiWorkFigure(id: Int): Unit = {
+def guiWorkFigure(id: Int): Unit = {
   guiOn(id, aMouse, () => guiFigureMouse(id, guiNextMouse()))
   guiOn(id, aKey, () => guiFigureKey(id, guiNextKey()))
   guiInts[id][pLow] = 1
@@ -103,15 +93,15 @@ private def guiWorkFigure(id: Int): Unit = {
 // A ring that turns while something goes on, where there is no room for a
 // `progressBar` with `setBusy`. `setBusy(spinner, false)` stops it: nothing is drawn
 // then, but its room stays.
-def spinner(parent: Widget, size: Int = 24): Widget = {
+export def spinner(parent: Widget, size: Int = 24): Widget = {
   val id = guiNewFigure(parent, guiSpinnerFigure, "", 0, [], 0, guiFigureSize(size, 12, "spinner"))
   guiSpin(id, true)
   Widget { id }
 }
 
-private def guiFigureSize(size: Int, least: Int, name: String): Int = if(size >= least) size else __fail("gui: the size of a #{name} is at least #{least}")
+def guiFigureSize(size: Int, least: Int, name: String): Int = if(size >= least) size else __fail("gui: the size of a #{name} is at least #{least}")
 
-private def guiSpin(id: Int, busy: Boolean): Unit = if(guiInts[id][pFlag] != guiOne(busy)) {
+def guiSpin(id: Int, busy: Boolean): Unit = if(guiInts[id][pFlag] != guiOne(busy)) {
   guiInts[id][pFlag] = guiOne(busy)
   val state = guiFigureAt(id).state
   if(busy) {
@@ -129,13 +119,13 @@ private def guiSpin(id: Int, busy: Boolean): Unit = if(guiInts[id][pFlag] != gui
 // A ring that is filled as far as `value` says, from 0 to 100, with that in the
 // middle. `setValue` changes it; what `setText` gives it stands in the middle
 // instead, and `setColor` is for the ring.
-def gauge(parent: Widget, value: Int = 0, size: Int = 96): Widget =
+export def gauge(parent: Widget, value: Int = 0, size: Int = 96): Widget =
   Widget { id = guiNewFigure(parent, guiGaugeFigure, "", guiBetween(value, 0, 100), [], 100, guiFigureSize(size, 24, "gauge")) }
 
 // Stars for the user to say how good something is: `value` of them are filled, and 0
 // is for no answer. `onChange` gets their number. One that is not `enabled` only shows
 // them.
-def rating(parent: Widget, value: Int = 0, onChange: (Int) => Unit = guiIgnore, stars: Int = 5): Widget = {
+export def rating(parent: Widget, value: Int = 0, onChange: (Int) => Unit = guiIgnore, stars: Int = 5): Widget = {
   if(stars < 1) {
     __fail("gui: a rating has at least one star")
   }
@@ -145,36 +135,38 @@ def rating(parent: Widget, value: Int = 0, onChange: (Int) => Unit = guiIgnore, 
   Widget { id }
 }
 
-// A word or a number that stands out, such as "New" or how many messages there are.
-// `look` is that of a `messageBar`, and `setColor` gives it any color. Without a text
-// it is a dot.
-def badge(parent: Widget, text: String, look: String = "info"): Widget = {
-  val tone = guiLookTone(look)
-  val id = guiNewFigure(parent, guiBadgeFigure, text, 0, [])
-  guiInts[id][pColor] = guiTone + tone
-  Widget { id }
-}
+export {
+  // A word or a number that stands out, such as "New" or how many messages there are.
+  // `look` is that of a `messageBar`, and `setColor` gives it any color. Without a text
+  // it is a dot.
+  def badge(parent: Widget, text: String, look: String = "info"): Widget = {
+    val tone = guiLookTone(look)
+    val id = guiNewFigure(parent, guiBadgeFigure, text, 0, [])
+    guiInts[id][pColor] = guiTone + tone
+    Widget { id }
+  }
 
-// A round sign for a person: the first letters of their name, on a color that is
-// always the same for it.
-def avatar(parent: Widget, name: String, size: Int = 36): Widget =
-  Widget { id = guiNewFigure(parent, guiAvatarFigure, name, 0, [], 0, guiFigureSize(size, 16, "avatar")) }
+  // A round sign for a person: the first letters of their name, on a color that is
+  // always the same for it.
+  def avatar(parent: Widget, name: String, size: Int = 36): Widget =
+    Widget { id = guiNewFigure(parent, guiAvatarFigure, name, 0, [], 0, guiFigureSize(size, 16, "avatar")) }
 
-// Where the user is, as the folders on the way to a file. A press on one of `items`
-// leads there: those behind it go, and `onSelect` gets its place. `selected` is that
-// of the last one, and `setItems` shows another way. Where there is little room, "…"
-// stands for the first ones.
-def breadcrumbs(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = {
-  val id = guiNewFigure(parent, guiCrumbsFigure, "", size(items) - 1, items)
-  guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
-  guiWorkFigure(id)
-  Widget { id }
+  // Where the user is, as the folders on the way to a file. A press on one of `items`
+  // leads there: those behind it go, and `onSelect` gets its place. `selected` is that
+  // of the last one, and `setItems` shows another way. Where there is little room, "…"
+  // stands for the first ones.
+  def breadcrumbs(parent: Widget, items: List<String>, onSelect: (Int) => Unit = guiIgnore): Widget = {
+    val id = guiNewFigure(parent, guiCrumbsFigure, "", size(items) - 1, items)
+    guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
+    guiWorkFigure(id)
+    Widget { id }
+  }
 }
 
 // The steps of something that is done in order, as a purchase: those before `chosen`
 // are done. `select` goes to one. The user can go back to one that is done, whose
 // place `onSelect` gets, unless the widget is not `enabled`.
-def steps(parent: Widget, items: List<String>, chosen: Int = 0, onSelect: (Int) => Unit = guiIgnore): Widget = {
+export def steps(parent: Widget, items: List<String>, chosen: Int = 0, onSelect: (Int) => Unit = guiIgnore): Widget = {
   if(chosen < 0 || chosen >= size(items)) {
     __fail("gui: there is no item #{chosen}")
   }
@@ -184,22 +176,24 @@ def steps(parent: Widget, items: List<String>, chosen: Int = 0, onSelect: (Int) 
   Widget { id }
 }
 
-// A number that matters, written large under its `title`: `text` is the number, which
-// `setText` changes. `setChange` says below it how it has changed, and `setValues`
-// draws how it came about. It looks well in a `card`.
-def statistic(parent: Widget, title: String, text: String): Widget =
-  Widget { id = guiNewFigure(parent, guiStatisticFigure, text, 0, ["", "", title]) }
+export {
+  // A number that matters, written large under its `title`: `text` is the number, which
+  // `setText` changes. `setChange` says below it how it has changed, and `setValues`
+  // draws how it came about. It looks well in a `card`.
+  def statistic(parent: Widget, title: String, text: String): Widget =
+    Widget { id = guiNewFigure(parent, guiStatisticFigure, text, 0, ["", "", title]) }
 
-// A small line without axes that shows how `values` went, for a row of a form or a
-// `card`; `setValues` gives it others.
-def sparkline(parent: Widget, values: List<Double>): Widget = {
-  val spark = Widget { id = guiNewFigure(parent, guiSparkFigure, "", 0, []) }
-  setValues(spark, values)
-  spark
+  // A small line without axes that shows how `values` went, for a row of a form or a
+  // `card`; `setValues` gives it others.
+  def sparkline(parent: Widget, values: List<Double>): Widget = {
+    val spark = Widget { id = guiNewFigure(parent, guiSparkFigure, "", 0, []) }
+    setValues(spark, values)
+    spark
+  }
 }
 
 // What a `sparkline` shows, or the line beside a `statistic`.
-def setValues(widget: Widget, values: List<Double>): Unit = {
+export def setValues(widget: Widget, values: List<Double>): Unit = {
   val id = guiCheck(widget)
   if(!guiIsOneOf(id, guiStatisticFigure, guiSparkFigure)) {
     __fail("gui: this widget is not a sparkline or a statistic")
@@ -217,7 +211,7 @@ def setValues(widget: Widget, values: List<Double>): Unit = {
 // How the number of a `statistic` has changed, such as "+12%". What begins with "+"
 // is good and what begins with "-" is bad, unless `look` says otherwise: "success",
 // "danger", "warning" or "info".
-def setChange(statistic: Widget, change: String, look: String = ""): Unit = {
+export def setChange(statistic: Widget, change: String, look: String = ""): Unit = {
   val id = guiCheck(statistic)
   if(!guiIsOneOf(id, guiStatisticFigure, guiStatisticFigure)) {
     __fail("gui: this widget is not a statistic")
@@ -235,11 +229,11 @@ def setChange(statistic: Widget, change: String, look: String = ""): Unit = {
 // ---- fields for several words
 
 // `chips` holds a figure for each word.
-record GuiTagField { box: Int; chips: Widget; field: Widget }
+export record GuiTagField { box: Int; chips: Widget; field: Widget }
 
-private val guiTagFields: Array<GuiTagField> = Array#empty()
+val guiTagFields: Array<GuiTagField> = Array#empty()
 
-private def guiTagFieldAt(id: Int): Int = {
+def guiTagFieldAt(id: Int): Int = {
   mutable at = if(guiMakesTags) guiTagFields.size() - 1 else -1
   while(at >= 0 && guiTagFields[at].box != id) {
     at -= 1
@@ -247,12 +241,12 @@ private def guiTagFieldAt(id: Int): Int = {
   at
 }
 
-private def guiIgnoreWords(words: List<String>): Unit = ()
+def guiIgnoreWords(words: List<String>): Unit = ()
 
 // A field for several words, such as the topics of a note. Enter or a comma ends each,
 // which then stands above the field, with a cross that takes it away. `onChange` gets
 // all of them; `tags` and `setTags` are for the program.
-def tagField(parent: Widget, tags: List<String> = [], onChange: (List<String>) => Unit = guiIgnoreWords): Widget = {
+export def tagField(parent: Widget, tags: List<String> = [], onChange: (List<String>) => Unit = guiIgnoreWords): Widget = {
   guiMakesTags = true
   val box = column(parent).spacing(6)
   val chips = flow(box).spacing(6)
@@ -275,7 +269,7 @@ def tagField(parent: Widget, tags: List<String> = [], onChange: (List<String>) =
   box
 }
 
-private def guiAddTag(box: Int, words: String): Unit = {
+def guiAddTag(box: Int, words: String): Unit = {
   val word = trim(words)
   val chips = guiTagFields[guiTagFieldAt(box)].chips
   mutable known = word == ""
@@ -296,7 +290,7 @@ private def guiAddTag(box: Int, words: String): Unit = {
   }
 }
 
-private def guiTagFieldOf(field: Widget): GuiTagField = {
+def guiTagFieldOf(field: Widget): GuiTagField = {
   val at = guiTagFieldAt(guiCheck(field))
   if(at < 0) {
     __fail("gui: this widget is not a tag field")
@@ -305,9 +299,9 @@ private def guiTagFieldOf(field: Widget): GuiTagField = {
 }
 
 // The words of a `tagField`.
-def tags(field: Widget): List<String> = guiWordsIn(guiTagFieldOf(field).box)
+export def tags(field: Widget): List<String> = guiWordsIn(guiTagFieldOf(field).box)
 
-private def guiWordsIn(box: Int): List<String> = {
+def guiWordsIn(box: Int): List<String> = {
   val words: Array<String> = Array#empty()
   foreach(chip in guiKids[guiTagFields[guiTagFieldAt(box)].chips.id]) {
     words.push(guiTexts[chip][tText])
@@ -315,7 +309,7 @@ private def guiWordsIn(box: Int): List<String> = {
   Array#toList(words)
 }
 
-def setTags(field: Widget, tags: List<String>): Unit = {
+export def setTags(field: Widget, tags: List<String>): Unit = {
   val chips = guiTagFieldOf(field).chips
   while(guiKids[chips.id].size() > 0) {
     remove(Widget { id = guiKids[chips.id][0] })
@@ -328,12 +322,12 @@ def setTags(field: Widget, tags: List<String>): Unit = {
 
 // ---- how large figures are, and what they say
 
-private val guiStarWide = 26
+val guiStarWide = 26
 
 // The size of the letters of a figure, unless the program has set one
-private def guiFigureLetters(id: Int, usual: Int): Int = if(guiInts[id][pSize] > 0) guiInts[id][pSize] else usual
+def guiFigureLetters(id: Int, usual: Int): Int = if(guiInts[id][pSize] > 0) guiInts[id][pSize] else usual
 
-private def guiMeasureFigure(id: Int): Unit = {
+def guiMeasureFigure(id: Int): Unit = {
   val figure = guiFigureAt(id)
   val words = guiTexts[id][tText]
   val count = figure.items.size()
@@ -359,10 +353,10 @@ private def guiMeasureFigure(id: Int): Unit = {
 }
 
 // Where the line below the number of a statistic begins.
-private def guiStatisticTop(id: Int): Int = 20 + guiFigureLetters(id, 22) * 17 / 10
+def guiStatisticTop(id: Int): Int = 20 + guiFigureLetters(id, 22) * 17 / 10
 
 // What a screen reader says about a figure, after its name.
-private def guiFigureSays(id: Int): String = {
+def guiFigureSays(id: Int): String = {
   val figure = guiFigureAt(id)
   val what = figure.what
   val words = guiTexts[id][tText]
@@ -389,11 +383,11 @@ private def guiFigureSays(id: Int): String = {
 
 // ---- drawing them
 
-private def guiFigureInk(id: Int, x: Int, middle: Int, words: String, size: Int, bold: Boolean, rgb: Int): Unit =
+def guiFigureInk(id: Int, x: Int, middle: Int, words: String, size: Int, bold: Boolean, rgb: Int): Unit =
   guiShapes[id].push(GuiWords(double(x), double(middle) - double(size) * 0.85, words, size, bold, rgb))
 
 // `words` in lines that are not wider than `room`, `most` of them.
-private def guiWrapped(words: String, size: Int, bold: Boolean, room: Int, most: Int): Array<String> = {
+def guiWrapped(words: String, size: Int, bold: Boolean, room: Int, most: Int): Array<String> = {
   val lines: Array<String> = Array#empty()
   mutable rest = words
   while(rest != "") {
@@ -423,7 +417,7 @@ private def guiWrapped(words: String, size: Int, bold: Boolean, room: Int, most:
 }
 
 // `words`, cut so that they are not wider than `room`.
-private def guiFigureCut(words: String, size: Int, bold: Boolean, room: Int): String = if(textWidth(words, size, bold) <= room) words else {
+def guiFigureCut(words: String, size: Int, bold: Boolean, room: Int): String = if(textWidth(words, size, bold) <= room) words else {
   mutable kept = length(words) - 1
   while(kept > 1 && textWidth(substring(words, 0, kept) + "…", size, bold) > room) {
     kept -= 1
@@ -431,7 +425,7 @@ private def guiFigureCut(words: String, size: Int, bold: Boolean, room: Int): St
   substring(words, 0, guiMost(kept, 0)) + "…"
 }
 
-private def guiDrawFigure(id: Int): Unit = {
+def guiDrawFigure(id: Int): Unit = {
   val figure = guiFigureAt(id)
   val what = figure.what
   val width = guiInts[id][pW]
@@ -460,13 +454,13 @@ private def guiDrawFigure(id: Int): Unit = {
 }
 
 // Whether the keyboard is at a figure that takes keys.
-private def guiFigureFocused(id: Int): Boolean = guiFigureAt(id).state[3] == 1 && guiHandle(id) != 0L && backendFocused(id)
+def guiFigureFocused(id: Int): Boolean = guiFigureAt(id).state[3] == 1 && guiHandle(id) != 0L && backendFocused(id)
 
-private def guiFigureFrame(id: Int, x: Int, y: Int, width: Int, height: Int, corner: Int): Unit =
+def guiFigureFrame(id: Int, x: Int, y: Int, width: Int, height: Int, corner: Int): Unit =
   guiPutPath(id, guiRound(double(x) + 1.0, double(y) + 1.0, double(width) - 2.0, double(height) - 2.0, double(corner)), 1.5, guiToneOf(toneAccent))
 
 // A part of a ring that fills the figure, with round ends
-private def guiDrawArc(id: Int, width: Int, height: Int, thick: Int, from: Double, to: Double, rgb: Int): Unit = {
+def guiDrawArc(id: Int, width: Int, height: Int, thick: Int, from: Double, to: Double, rgb: Int): Unit = {
   val radius = double(guiFewest(width, height)) / 2.0 - 1.0
   val x = double(width) / 2.0
   val y = double(height) / 2.0
@@ -480,7 +474,7 @@ private def guiDrawArc(id: Int, width: Int, height: Int, thick: Int, from: Doubl
   }
 }
 
-private def guiDrawGauge(id: Int, width: Int, height: Int): Unit = {
+def guiDrawGauge(id: Int, width: Int, height: Int): Unit = {
   val value = guiInts[id][pValue]
   val size = guiFewest(width, height)
   val thick = guiMost(size / 10, 3)
@@ -498,7 +492,7 @@ private def guiDrawGauge(id: Int, width: Int, height: Int): Unit = {
   }
 }
 
-private def guiDrawRating(figure: GuiFigure, height: Int): Unit = {
+def guiDrawRating(figure: GuiFigure, height: Int): Unit = {
   val id = figure.id
   val hot = figure.state[0]
   val filled = if(hot >= 0) hot + 1 else guiInts[id][pValue]
@@ -516,7 +510,7 @@ private def guiDrawRating(figure: GuiFigure, height: Int): Unit = {
   }
 }
 
-private def guiDrawBadge(id: Int, width: Int, height: Int): Unit = {
+def guiDrawBadge(id: Int, width: Int, height: Int): Unit = {
   val color = guiShade(guiInts[id][pColor], guiToneOf(toneLink))
   val words = guiTexts[id][tText]
   if(words == "") guiPutPath(id, guiOval(0.0, 0.0, double(width), double(height)), 0.0, color) else {
@@ -529,7 +523,7 @@ private def guiDrawBadge(id: Int, width: Int, height: Int): Unit = {
 
 // The first letters of the first and the last word, or the first one of a name that is
 // not written in Latin letters.
-private def guiInitials(name: String): String = {
+def guiInitials(name: String): String = {
   val words: Array<String> = Array#empty()
   foreach(word in split(trim(name), " ")) {
     if(word != "") {
@@ -542,7 +536,7 @@ private def guiInitials(name: String): String = {
   }
 }
 
-private def guiDrawAvatar(id: Int, width: Int, height: Int): Unit = {
+def guiDrawAvatar(id: Int, width: Int, height: Int): Unit = {
   val name = guiTexts[id][tText]
   mutable sum = 0
   mutable at = 0
@@ -558,7 +552,7 @@ private def guiDrawAvatar(id: Int, width: Int, height: Int): Unit = {
   guiFigureInk(id, (width - textWidth(words, letters, true)) / 2, height / 2, words, letters, true, guiInkOn(color))
 }
 
-private def guiDrawCrumbs(figure: GuiFigure, width: Int, height: Int): Unit = {
+def guiDrawCrumbs(figure: GuiFigure, width: Int, height: Int): Unit = {
   val id = figure.id
   val count = figure.items.size()
   val letters = guiFigureLetters(id, 10)
@@ -607,7 +601,7 @@ private def guiDrawCrumbs(figure: GuiFigure, width: Int, height: Int): Unit = {
   }
 }
 
-private def guiDrawSteps(figure: GuiFigure, width: Int): Unit = {
+def guiDrawSteps(figure: GuiFigure, width: Int): Unit = {
   val id = figure.id
   val count = figure.items.size()
   val value = guiInts[id][pValue]
@@ -646,7 +640,7 @@ private def guiDrawSteps(figure: GuiFigure, width: Int): Unit = {
   }
 }
 
-private def guiDrawStatistic(figure: GuiFigure, width: Int, height: Int): Unit = {
+def guiDrawStatistic(figure: GuiFigure, width: Int, height: Int): Unit = {
   val id = figure.id
   val words = guiTexts[id][tText]
   val change = figure.items[0]
@@ -676,7 +670,7 @@ private def guiDrawStatistic(figure: GuiFigure, width: Int, height: Int): Unit =
   }
 }
 
-private def guiDrawSpark(figure: GuiFigure, left: Double, top: Double, wide: Double, tall: Double): Unit = {
+def guiDrawSpark(figure: GuiFigure, left: Double, top: Double, wide: Double, tall: Double): Unit = {
   val id = figure.id
   val numbers = figure.numbers
   if(numbers.size() > 0 && wide > 0.0 && tall > 0.0) {
@@ -712,7 +706,7 @@ private def guiDrawSpark(figure: GuiFigure, left: Double, top: Double, wide: Dou
   }
 }
 
-private def guiDrawTag(figure: GuiFigure, width: Int, height: Int): Unit = {
+def guiDrawTag(figure: GuiFigure, width: Int, height: Int): Unit = {
   val id = figure.id
   val on = guiInts[id][pEnabled] == 1
   guiPutPath(id, guiRound(0.0, 0.0, double(width), double(height), 6.0), 0.0, guiToneOf(toneChosen))
@@ -731,7 +725,7 @@ private def guiDrawTag(figure: GuiFigure, width: Int, height: Int): Unit = {
 // ---- working with them
 
 // Which part of a figure is at `x`, or -1.
-private def guiFigurePart(figure: GuiFigure, x: Int): Int = {
+def guiFigurePart(figure: GuiFigure, x: Int): Int = {
   mutable at = figure.ends.size() / 2 - 1
   while(at >= 0 && (x < figure.ends[at * 2] || x >= figure.ends[at * 2 + 1])) {
     at -= 1
@@ -739,7 +733,7 @@ private def guiFigurePart(figure: GuiFigure, x: Int): Int = {
   at
 }
 
-private def guiFigureMouse(id: Int, event: MouseEvent): Unit = if(guiInts[id][pEnabled] == 1) {
+def guiFigureMouse(id: Int, event: MouseEvent): Unit = if(guiInts[id][pEnabled] == 1) {
   val figure = guiFigureAt(id)
   val inside = event.action != "leave" && event.y >= 0 && event.y < guiInts[id][pH]
   val part = if(inside) guiFigurePart(figure, event.x) else -1
@@ -754,7 +748,7 @@ private def guiFigureMouse(id: Int, event: MouseEvent): Unit = if(guiInts[id][pE
   }
 }
 
-private def guiPressFigure(figure: GuiFigure, part: Int): Unit = {
+def guiPressFigure(figure: GuiFigure, part: Int): Unit = {
   val id = figure.id
   if(figure.what == guiRatingFigure) guiUseFigure(id, if(guiInts[id][pValue] == part + 1) 0 else part + 1)
   else if(figure.what == guiTagFigure) guiRaise(id, aMain)
@@ -762,7 +756,7 @@ private def guiPressFigure(figure: GuiFigure, part: Int): Unit = {
 }
 
 // The user gives a figure the value `value`.
-private def guiUseFigure(id: Int, value: Int): Unit = {
+def guiUseFigure(id: Int, value: Int): Unit = {
   val figure = guiFigureAt(id)
   val wanted = if(guiHasFigureParts(id)) guiMost(value, 0) else guiBetween(value, 0, figure.most)
   if(wanted != guiInts[id][pValue]) {
@@ -771,7 +765,7 @@ private def guiUseFigure(id: Int, value: Int): Unit = {
   }
 }
 
-private def guiSetFigure(id: Int, value: Int): Unit = {
+def guiSetFigure(id: Int, value: Int): Unit = {
   val figure = guiFigureAt(id)
   guiInts[id][pValue] = value
   figure.state[0] = -1
@@ -785,7 +779,7 @@ private def guiSetFigure(id: Int, value: Int): Unit = {
 }
 
 // `select` for those that have parts.
-private def guiTakePart(id: Int, place: Int): Unit = {
+def guiTakePart(id: Int, place: Int): Unit = {
   if(place < 0 || place >= guiFigureAt(id).items.size()) {
     __fail("gui: there is no item #{place}")
   }
@@ -793,7 +787,7 @@ private def guiTakePart(id: Int, place: Int): Unit = {
 }
 
 // `setItems` for them: the last one is where the user is, or the first step.
-private def guiFillParts(id: Int, items: List<String>): Unit = {
+def guiFillParts(id: Int, items: List<String>): Unit = {
   val figure = guiFigureAt(id)
   if(figure.what == guiStepsFigure && size(items) == 0) {
     __fail("gui: there is no item 0")
@@ -809,11 +803,11 @@ private def guiFillParts(id: Int, items: List<String>): Unit = {
 }
 
 // Escape closes the window if it is a dialog.
-private def guiLeaveDialog(id: Int): Unit = if(guiInts[guiOwner(id)][pValue] >= 0) {
+def guiLeaveDialog(id: Int): Unit = if(guiInts[guiOwner(id)][pValue] >= 0) {
   guiRaise(guiOwner(id), aMain)
 }
 
-private def guiFigureKey(id: Int, event: KeyEvent): Unit = {
+def guiFigureKey(id: Int, event: KeyEvent): Unit = {
   val figure = guiFigureAt(id)
   val value = guiInts[id][pValue]
   val key = event.key

@@ -444,10 +444,12 @@ pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr
             span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using,
             body: Box::new(f(*body)),
             cleanup: Box::new(f(*cleanup)),
             span,

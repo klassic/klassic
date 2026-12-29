@@ -1,9 +1,9 @@
 // ---------- Linux --------------------------------------------------------------------
 
-private val fileHere: Long = -100L
+val fileHere: Long = -100L
 
 // O_CLOEXEC, with O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC and O_APPEND.
-private def fileSystemOpen(name: Long, kind: Int): Long = {
+def fileSystemOpen(name: Long, kind: Int): Long = {
   val flags =
     if(kind == 0) 0L
     else if(kind == 1) 577L
@@ -14,13 +14,13 @@ private def fileSystemOpen(name: Long, kind: Int): Long = {
 }
 
 // `statx`, whose structure is the same on every processor.
-private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long =
+def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long =
   __net("fileStatusExtended", fileHere, name, if(followLinks) 0L else 256L, 2047L, memory)
 
-private def fileSystemInfo(path: String, memory: Long): FileInfo =
+def fileSystemInfo(path: String, memory: Long): FileInfo =
   fileInfoOf(path, int(__peekWord(memory + 24L) >> 32 & 65535L), __peekWord(memory + 40L), __peekWord(memory + 112L), __peekWord(memory + 120L) & 4294967295L)
 
-private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
+def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
   mutable at = memory
   while(at <= memory + 16L) {
     __pokeWord(at, fileSeconds(millis))
@@ -30,9 +30,9 @@ private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
   __net("fileTimesAt", fileHere, name, memory, 0L)
 }
 
-private def fileSystemIsLocked(error: Int): Boolean = error == 11
+def fileSystemIsLocked(error: Int): Boolean = error == 11
 
-private def fileSystemReason(error: Int): String =
+def fileSystemReason(error: Int): String =
   if(error == 36) "the name is too long"
   else if(error == 39) "the directory is not empty"
   else if(error == 40) "its links lead in a circle"

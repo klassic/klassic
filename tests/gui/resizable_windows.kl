@@ -1,0 +1,24 @@
+// Check the frame of a real hidden window. Keep all styles except the
+// sizing frame and maximize button, in particular the system menu and minimize.
+import std.gui
+
+extern "kernel32.dll" def processId(): Int = "GetCurrentProcessId"
+extern "user32.dll" def findWindow(kind: String, title: String): Long = "FindWindowA"
+extern "user32.dll" def windowStyle(handle: Long, index: Int): Long = "GetWindowLongPtrW"
+
+val title = "Frame #{processId()}"
+val win = window(title)
+val handle = findWindow("KlassicWindow", title)
+assert(handle != 0L)
+val before = windowStyle(handle, -16)
+val extra = windowStyle(handle, -20)
+val sizing = 262144L + 65536L
+assert((before & sizing) == sizing)
+setResizable(win, false)
+setResizable(win, false)
+assert(windowStyle(handle, -16) == before - sizing)
+assert(windowStyle(handle, -20) == extra)
+setResizable(win, true)
+assert(windowStyle(handle, -16) == before)
+close(win)
+println("ok")

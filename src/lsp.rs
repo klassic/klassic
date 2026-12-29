@@ -41,8 +41,10 @@ const KEYWORDS: &[&str] = &[
     "def",
     "else",
     "enum",
+    "export",
     "extension",
     "false",
+    "finally",
     "foreach",
     "if",
     "import",
@@ -59,6 +61,7 @@ const KEYWORDS: &[&str] = &[
     "true",
     "trust",
     "typeclass",
+    "using",
     "val",
     "where",
     "while",
@@ -134,6 +137,7 @@ pub fn write_message(output: &mut impl Write, message: &Json) -> io::Result<()> 
 
 struct Document {
     source: SourceFile,
+    paths: klassic_syntax::ModulePaths,
     path: PathBuf,
     /// Whether it has to be checked again.
     changed: bool,
@@ -147,8 +151,10 @@ type Texts = BTreeMap<PathBuf, String>;
 impl Document {
     fn new(uri: &str, text: String) -> Self {
         let path = real_path(&path_of(uri));
+        let text = strip_shebang(text);
         Self {
-            source: SourceFile::new(path.display().to_string(), strip_shebang(text)),
+            paths: klassic_syntax::module_paths(&text),
+            source: SourceFile::new(path.display().to_string(), text),
             path,
             changed: true,
             problems: Vec::new(),
@@ -361,19 +367,21 @@ impl Server {
 
     fn opened(&mut self, uri: &str, text: &str) {
         let document = Document::new(uri, text.to_string());
-        // The files that may import it.
-        let header = document.text().trim_start();
-        if let Some(module) = header
-            .strip_prefix("module ")
-            .and_then(|rest| rest.split_whitespace().next())
-        {
-            for other in self.documents.values_mut() {
-                other.changed |= other.text().contains(module);
-            }
+        if let Some(old) = self.documents.remove(uri) {
+            self.invalidate_importers(&old);
         }
+        self.invalidate_importers(&document);
         self.texts
             .insert(document.path.clone(), document.text().to_string());
         self.documents.insert(uri.to_string(), document);
+    }
+
+    fn invalidate_importers(&mut self, document: &Document) {
+        if let Some(module) = &document.paths.header {
+            for other in self.documents.values_mut() {
+                other.changed |= other.paths.import_of(module).is_some();
+            }
+        }
     }
 
     fn change_folders(&mut self, folders: &Json, is_added: bool) {
@@ -430,6 +438,7 @@ impl Server {
             "textDocument/didClose" => {
                 if let Some(document) = self.documents.remove(uri) {
                     self.texts.remove(&document.path);
+                    self.invalidate_importers(&document);
                 }
                 publish(uri, Vec::new());
             }
@@ -639,7 +648,9 @@ fn problems(document: &Document, texts: &Texts, config: NativeCompilerConfig) ->
     );
     for problem in &mut found {
         if let Some(module) = &problem.module {
-            problem.span = import_of(document.text(), module);
+            problem.span = document.paths.import_of(module).unwrap_or_else(|| {
+                Span::new(0, document.text().lines().next().map_or(0, str::len))
+            });
             problem.message = format!("in `{module}`: {}", problem.message);
         }
     }
@@ -676,19 +687,6 @@ fn diagnostic(document: &Document, problem: &Problem) -> Json {
         members.push(("tags".to_string(), vec![tag.into()].into()));
     }
     Json::Object(members)
-}
-
-/// The line that imports `module`, or the first one.
-fn import_of(text: &str, module: &str) -> Span {
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let line_end = offset + line.trim_end().len();
-        if line.trim_start().starts_with("import ") && line.contains(module) {
-            return Span::new(offset, line_end);
-        }
-        offset += line.len();
-    }
-    Span::new(0, text.lines().next().map_or(0, str::len))
 }
 
 fn formatting(document: &Document) -> Option<Json> {
@@ -1273,10 +1271,9 @@ fn item_kind(kind: NameKind) -> usize {
 fn completion(context: &Context, document: &Document, params: &Json) -> Option<Json> {
     let offset = document.offset(params)?;
     let text = document.text();
-    let line = &text[text[..offset].rfind('\n').map_or(0, |end| end + 1)..offset];
     let modules = document.modules(context.texts);
-    if let Some(import) = line.trim_start().strip_prefix("import ") {
-        let mut found = import_completion(import, &modules);
+    if let Some(import) = klassic_syntax::import_prefix(&text[..offset]) {
+        let mut found = import_completion(&import, &modules);
         if !import.contains(".{") {
             let others = context.workspace.importable(&document.path);
             let prefix = import.rsplit_once('.').map_or("", |(before, _)| before);
@@ -1433,7 +1430,7 @@ fn items_to_import(
             name.top_level
                 && name.name.starts_with(written)
                 && !known.contains_key(&name.name)
-                && !names.private.contains(&name.name)
+                && names.is_exported(name)
         }) {
             let source = crate::quick_fixes::Source {
                 module: module.clone(),
@@ -1506,9 +1503,9 @@ fn exports_of(path: &str, modules: &[UserModuleSource]) -> Vec<(String, usize)> 
     };
     names
         .names
-        .into_iter()
-        .filter(|name| name.top_level)
-        .map(|name| (name.name, item_kind(name.kind)))
+        .iter()
+        .filter(|name| name.top_level && names.is_exported(name))
+        .map(|name| (name.name.clone(), item_kind(name.kind)))
         .collect()
 }
 

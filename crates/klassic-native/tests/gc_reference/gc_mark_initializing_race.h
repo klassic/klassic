@@ -51,10 +51,12 @@ static void *initializing_reader(void *argument)
         initializing_yield();
         initializing_access(r->access,&s->cell,&s->scope,GC_SA_ENTER);
     }
-    /* READY's acquire of the published header orders all initializer writes. */
-    const uint64_t *payload=(const uint64_t *)(s->heap+48);
-    assert(atomic_load_explicit((const _Atomic uint64_t *)payload,memory_order_relaxed)==((UINT64_C(48)<<16)|0x1510)&&
-        !atomic_load_explicit((const _Atomic uint64_t *)(payload+1),memory_order_relaxed)&&payload[2]==r->scalar);
+    /* The C actors access all three words atomically. Relaxed operations
+     * leave publication ordering to the emitted header release and READY acquire. */
+    const _Atomic uint64_t *payload=(const _Atomic uint64_t *)(s->heap+48);
+    assert(atomic_load_explicit(payload,memory_order_relaxed)==((UINT64_C(48)<<16)|0x1510)&&
+        !atomic_load_explicit(payload+1,memory_order_relaxed)&&
+        atomic_load_explicit(payload+2,memory_order_relaxed)==r->scalar);
     assert(!r->f.q.prepare.lease.token&&r->f.q.prepare.output.metadata_lease);
     initializing_access(r->access,&s->cell,&s->scope,GC_SA_EXIT);
     return 0;
@@ -78,9 +80,10 @@ static void gc_run_mark_initializing_races(MarkRouter route,
 #endif
         while(!atomic_load_explicit(&r.waited,memory_order_acquire))initializing_yield();
         initializing_access(access,&r.f.f.field.cell,&scope,GC_SA_ENTER);
-        uint64_t *payload=(uint64_t *)(r.f.f.field.heap+48);
-        atomic_store_explicit((_Atomic uint64_t *)payload,(UINT64_C(48)<<16)|0x1510,memory_order_relaxed);
-        atomic_store_explicit((_Atomic uint64_t *)(payload+1),0,memory_order_relaxed);payload[2]=r.scalar;
+        _Atomic uint64_t *payload=(_Atomic uint64_t *)(r.f.f.field.heap+48);
+        atomic_store_explicit(payload,(UINT64_C(48)<<16)|0x1510,memory_order_relaxed);
+        atomic_store_explicit(payload+1,0,memory_order_relaxed);
+        atomic_store_explicit(payload+2,r.scalar,memory_order_relaxed);
         assert(publish(&publication)==GC_INIT_OK);
         initializing_access(access,&r.f.f.field.cell,&scope,GC_SA_EXIT);
 #ifdef _WIN32

@@ -15,7 +15,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Metadata mapping; the runtime block sits at its start.
     super::on_demand::map_metadata(a, l);
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, l.oom);
+    a.jcc_label(C::Equal, l.metadata_oom);
     a.mov_reg_reg(R::V3, R::V0);
     a.mov_data_addr(R::V1, runtime);
     a.store_ptr(R::V1, 0, R::V3);
@@ -26,6 +26,14 @@ pub(super) fn emit_startup<E: PortableAsm>(
     a.store_ptr(R::V3, d(RT_HEAP_BASE), R::V0);
     if pre_touch {
         emit_pre_touch(a, g);
+    }
+    if l.timing {
+        store_rt_imm(a, offset_of!(Runtime, heap_reserved_bytes), g.heap_bytes);
+        store_rt_imm(
+            a,
+            offset_of!(Runtime, metadata_reserved_bytes),
+            g.layout.total,
+        );
     }
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));

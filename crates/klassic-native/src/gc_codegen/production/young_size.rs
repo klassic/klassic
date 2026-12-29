@@ -18,7 +18,8 @@
 //!
 //! What the flip can copy is added to that. Copies and new objects share the
 //! semispace while the relocation runs, and a program that finds little room
-//! left has to help with the copying.
+//! left has to help with the copying. Grow immediately, but shrink only
+//! when at least one eighth of the current pages can be released.
 //!
 //! A program that fills the semispace while the Young lane still traces would
 //! have to wait for the lane. `extend` gives it more of the range instead.
@@ -49,6 +50,8 @@ const CYCLE_FACTOR: u64 = 4;
 const UNKNOWN_FACTOR_SHIFT: u8 = 2;
 /// log2 of the part of its size that a semispace grows by at once.
 const EXTENSION_SHIFT: u8 = 2;
+/// Minimum reduction before shrinking, as a power-of-two fraction.
+const SHRINK_SHIFT: u8 = 3;
 /// How often a semispace grew while it was in use.
 pub(super) const EXTENSIONS: usize = offset_of!(Runtime, young_extensions);
 
@@ -162,6 +165,19 @@ pub(super) fn choose<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.jcc_label(C::Below, fits);
     a.mov_imm64(R::V7, g.half);
     a.bind_text_label(fits);
+    // A small drop in survival or allocation rate should not cause
+    // repeated shrink/grow cycles. Never delay an increase in demand.
+    let resize = a.create_text_label();
+    a.load_ptr(R::V6, R::V3, d(FROM_PAGES));
+    a.cmp_reg_reg(R::V7, R::V6);
+    a.jcc_label(C::AboveOrEqual, resize);
+    a.mov_reg_reg(R::V0, R::V6);
+    a.shr_reg_imm8(R::V0, SHRINK_SHIFT);
+    a.sub_reg_reg(R::V6, R::V0);
+    a.cmp_reg_reg(R::V6, R::V7);
+    a.jcc_label(C::AboveOrEqual, resize);
+    a.load_ptr(R::V7, R::V3, d(FROM_PAGES));
+    a.bind_text_label(resize);
     super::on_demand::ensure_young(a, l, R::V7, FROM_PAGES, l.oom);
     a.store_ptr(R::V3, d(PAGES), R::V7);
     // The watermark of the marks keeps its place in what is allocated.

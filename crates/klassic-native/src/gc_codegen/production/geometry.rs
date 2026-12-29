@@ -115,6 +115,7 @@ pub(crate) struct HeapGeometry {
     /// The requested hard max (the default when none was given).
     pub(super) hard_max: u64,
     pub(super) soft_max: u64,
+    pub(super) worker_limit: u8,
     pub(super) live_limit: u64,
     pub(super) young_rate_limit: u64,
     pub(super) allocation_rate_limit: u64,
@@ -177,6 +178,7 @@ pub(super) struct Layout {
     pub(super) remset_page_moved: usize,
     pub(super) pause_samples: u64,
     pub(super) park_samples: u64,
+    pub(super) stall_samples: u64,
     pub(super) cycle_events: u64,
     /// End of the part of a fixed size; the arrays of `on_demand.rs` follow.
     pub(super) near: u64,
@@ -257,6 +259,7 @@ impl HeapGeometry {
             old_trigger_step: (old_half / 8).min(MAX_OLD_TRIGGER / 2),
             hard_max: 0,
             soft_max: 0,
+            worker_limit: 4,
             live_limit: 0,
             young_rate_limit: 0,
             allocation_rate_limit: 0,
@@ -265,8 +268,14 @@ impl HeapGeometry {
             max_large_payload: old_half - reserve_bytes - 4096,
             layout: Layout::EMPTY,
         };
-        geometry.layout = layout(&geometry);
+        geometry.layout = layout(&geometry, false);
         geometry
+    }
+
+    pub(super) fn with_sample_buffers(mut self) -> Result<Self, String> {
+        self.layout = layout(&self, true);
+        self.check()?;
+        Ok(self)
     }
 
     /// The invariants the emitted code relies on (formerly `const` asserts).
@@ -301,8 +310,8 @@ impl HeapGeometry {
             ),
             (l.near < i32::MAX as u64, "metadata offsets fit disp32"),
             (
-                l.pages >= size_of::<Runtime>() as u64,
-                "the runtime block fits",
+                l.pages >= stats::SNAPSHOT_END as u64,
+                "the runtime block and exit report fit",
             ),
             (
                 l.pages < l.starts && l.starts < l.roots && l.roots < l.near,
@@ -386,15 +395,16 @@ impl Layout {
         remset_page_moved: 0,
         pause_samples: 0,
         park_samples: 0,
+        stall_samples: 0,
         cycle_events: 0,
         near: 0,
         total: 0,
     };
 }
 
-fn layout(g: &HeapGeometry) -> Layout {
+fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
     let heap_pages = g.pages + g.old_pages;
-    let pages = round_up(size_of::<Runtime>() as u64, 4096);
+    let pages = round_up(stats::SNAPSHOT_END as u64, 4096);
     let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
     let starts = young_slots + g.pages * 8;
     let roots = round_up(starts + g.pages * STARTS_WORDS * 8, 64);
@@ -451,11 +461,10 @@ fn layout(g: &HeapGeometry) -> Layout {
     let page_generations = round_up(spill, 8);
     let young_page_epochs = page_generations + heap_pages * 8;
     let pause_samples = round_up(young_page_epochs + heap_pages * 8, 4096);
-    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES;
-    let cycle_events = round_up(
-        park_samples + PARK_SAMPLE_CAPACITY * PAUSE_SAMPLE_BYTES,
-        4096,
-    );
+    let sample_bytes = if sampling { PAUSE_SAMPLE_BYTES } else { 0 };
+    let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * sample_bytes;
+    let stall_samples = park_samples + PARK_SAMPLE_CAPACITY * sample_bytes;
+    let cycle_events = round_up(stall_samples + STALL_SAMPLE_CAPACITY * sample_bytes, 4096);
     let near = round_up(
         cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES,
         4096,
@@ -496,6 +505,7 @@ fn layout(g: &HeapGeometry) -> Layout {
         remset_page_moved,
         pause_samples,
         park_samples,
+        stall_samples,
         cycle_events,
         near,
         total,
@@ -538,6 +548,18 @@ mod tests {
                 4096
             )
         );
+    }
+
+    #[test]
+    fn only_tracing_reserves_pause_park_and_stall_buffers() {
+        let normal = HeapGeometry::new(MAX_HARD_MAX).unwrap();
+        let sampled = normal.with_sample_buffers().unwrap();
+        assert_eq!(normal.layout.pause_samples, normal.layout.cycle_events);
+        assert_eq!(
+            sampled.layout.cycle_events - sampled.layout.pause_samples,
+            16 * MIB
+        );
+        assert_eq!(sampled.layout.total - normal.layout.total, 16 * MIB);
     }
 
     #[test]

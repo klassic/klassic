@@ -316,6 +316,15 @@ impl Constraint {
 struct InstanceInfo {
     provided: Constraint,
     requirements: Vec<Constraint>,
+    private_to: Option<(String, Span)>,
+}
+
+impl InstanceInfo {
+    fn visible_at(&self, span: Span) -> bool {
+        self.private_to
+            .as_ref()
+            .is_none_or(|(_, owner)| owner.start <= span.start && span.end <= owner.end)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +335,7 @@ struct ProofSignature {
 
 #[derive(Default)]
 struct TypeChecker {
+    private_methods: private_methods::PrivateMethods,
     scopes: Vec<Scope>,
     /// The variables that the program itself declares, wherever that is.
     own_variables: HashSet<String>,
@@ -357,6 +367,8 @@ struct TypeChecker {
     next_binding: u32,
     /// Which names are known not to hold `null` here.
     flow: nullable::Flow,
+    /// Bindings assigned while checking each enclosing match guard.
+    guard_writes: Vec<HashSet<u32>>,
     /// The names that functions in the innermost block assign.
     assigned_by_functions: HashSet<String>,
     substitutions: Substitutions,
@@ -694,6 +706,8 @@ mod isolated;
 mod method_calls;
 mod notes;
 mod nullable;
+mod private_methods;
+mod stdlib_exports;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
 mod operators;
@@ -703,6 +717,7 @@ pub use method_calls::{arrange_calls_up_to_error, arrange_method_calls};
 pub use notes::{Member, ProgramNotes, Receiver, TypeNote, program_notes};
 pub use numeric::usual_type_name;
 pub use numeric::{is_builtin_type, read_tuple_part};
+pub use stdlib_exports::stdlib_function_names;
 /// Check one standalone translation unit with only builtins, restoring the
 /// caller's REPL/module registries on success, error or unwind.
 pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
@@ -916,8 +931,7 @@ where
             checker.declare(binding, false, from_known_type(ty), Vec::new(), Vec::new());
         }
     }
-    let result = checker
-        .infer_program(expr)
+    let result = private_methods::in_file(expr, || checker.infer_program(expr))
         .map(|ty| display_type(&checker.resolve(&ty)));
     if result.is_ok() {
         if let Some(inferred) = inferred {
@@ -942,9 +956,26 @@ where
             }
         }
 
-        export_user_record_schemas(checker.user_record_schemas());
-        export_user_enum_schemas(checker.user_enum_schemas());
-        export_user_typeclass_infos(checker.user_typeclass_infos());
+        let private = match expr {
+            Expr::Block { expressions, .. } => expressions.first(),
+            single => Some(single),
+        }
+        .and_then(|first| match first {
+            Expr::ModuleHeader { private, .. } => Some(private.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default();
+        let mut records = checker.user_record_schemas();
+        let mut enums = checker.user_enum_schemas();
+        let mut classes = checker.user_typeclass_infos();
+        for name in private {
+            records.remove(name);
+            enums.remove(name);
+            classes.remove(name);
+        }
+        export_user_record_schemas(records);
+        export_user_enum_schemas(enums);
+        export_user_typeclass_infos(classes);
         export_user_instance_types(checker.user_instance_types());
         // Module-scoped translation units export their root bindings
         // under the module's name only — leaking them into
@@ -953,7 +984,11 @@ where
         // module semantics and previously masked builtin names like
         // `isEmpty` for List.
         if let Some(module) = &checker.current_module {
-            export_current_module_types(module, checker.root_exports());
+            let mut exports = checker.root_exports();
+            for name in private {
+                exports.remove(name);
+            }
+            export_current_module_types(module, exports);
         } else {
             export_user_binding_types(checker.root_exports());
         }
@@ -1180,7 +1215,11 @@ impl TypeChecker {
     }
 
     fn user_instance_types(&self) -> Vec<InstanceInfo> {
-        self.instances.clone()
+        self.instances
+            .iter()
+            .filter(|instance| instance.private_to.is_none())
+            .cloned()
+            .collect()
     }
 
     fn fresh_var(&mut self) -> Type {
@@ -2151,6 +2190,7 @@ impl TypeChecker {
     }
 
     fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+        self.private_methods = private_methods::PrivateMethods::of(expr);
         self.top_level_scopes = self.scopes.len();
         self.predeclare_classes(match expr {
             Expr::Block { expressions, .. } => expressions,
@@ -2373,11 +2413,27 @@ impl TypeChecker {
         let provided: Vec<Constraint> = self
             .instances
             .iter()
+            .filter(|instance| instance.visible_at(span))
             .map(|instance| instance.provided.clone())
             .filter(|provided| provided.class_name == constraint.class_name)
             .collect();
         let class = &constraint.class_name;
         match provided.as_slice() {
+            // A result-only call such as zero() must not fall through to
+            // the backend's sole instance if that instance isn't in scope.
+            [] if let Some((path, _)) = self
+                .instances
+                .iter()
+                .find(|instance| instance.provided.class_name == *class)
+                .and_then(|instance| instance.private_to.as_ref()) =>
+            {
+                Err(type_error(
+                    span,
+                    format!(
+                        "instance of `{class}` is private to the module `{path}`. Use `export instance` to make it public"
+                    ),
+                ))
+            }
             // A class without instances belongs to code that never runs.
             [] => Ok(()),
             [only] => {
@@ -2852,7 +2908,7 @@ impl TypeChecker {
                 Ok(self.present_here(expr, ty))
             }
             Expr::ModuleHeader { name, .. } => {
-                self.current_module = Some(name.clone());
+                self.current_module = Some((**name).clone());
                 Ok(Type::Unit)
             }
             Expr::Import {
@@ -2887,11 +2943,18 @@ impl TypeChecker {
                 for_type_annotation,
                 constraints,
                 methods,
+                private_to,
                 span,
                 ..
             } => {
                 if self.scopes.len() > self.top_level_scopes {
-                    self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                    self.register_instance(
+                        class_name,
+                        for_type_annotation,
+                        constraints,
+                        *span,
+                        private_to.as_deref(),
+                    )?;
                 }
                 let since = self.inferred_constraints.len();
                 // Type-check each instance method against the class. Two checks:
@@ -3115,9 +3178,10 @@ impl TypeChecker {
                 let mut arm_type = self.fresh_var();
                 let mut bodies = Vec::with_capacity(arms.len());
                 let mut null_taken = false;
+                let mut subject = self.place(scrutinee);
                 let mut end: Option<nullable::Flow> = None;
                 for arm in arms {
-                    let before = self.flow.clone();
+                    let mut before = self.flow.clone();
                     let is_null =
                         matches!(arm.pattern, klassic_syntax::Pattern::LiteralNull { .. });
                     if is_null {
@@ -3127,23 +3191,18 @@ impl TypeChecker {
                     }
                     let matched = self.matched_type(&arm.pattern, &scrutinee_type, null_taken);
                     if !is_null && !matches!(matched, Type::Nullable(_)) {
-                        self.assume_present(scrutinee);
+                        self.flow.assume_present(&subject);
                     }
                     self.push_scope();
                     self.declare_pattern_bindings(&arm.pattern, &matched)?;
                     if let Some(guard) = &arm.guard {
-                        let guard_type = self.infer_expr(guard)?;
-                        let _ = self.unify(guard_type, Type::Bool, guard.span())?;
-                        self.assume(guard, true);
+                        self.check_match_guard(guard, &mut before, &mut subject)?;
                     }
                     let body_type = self.infer_expr(&arm.body)?;
                     self.pop_scope();
                     bodies.push((&arm.body, body_type));
                     null_taken |= is_null && arm.guard.is_none();
                     let after = std::mem::replace(&mut self.flow, before);
-                    if let Some(guard) = &arm.guard {
-                        self.forget_assigned_in(&[guard]);
-                    }
                     end = Some(match end {
                         Some(end) => end.meet(after),
                         None => after,
@@ -3169,6 +3228,7 @@ impl TypeChecker {
                 receiver_type,
                 methods,
                 span,
+                ..
             } => {
                 self.in_extension = true;
                 let result = self.infer_extension_declaration(
@@ -3903,6 +3963,7 @@ impl TypeChecker {
                 Ok(self.fresh_var())
             }
             Expr::Cleanup {
+                using,
                 body,
                 cleanup,
                 span: _,
@@ -3912,7 +3973,16 @@ impl TypeChecker {
                 // It also runs when the body stops halfway.
                 std::mem::swap(&mut self.flow, &mut before);
                 self.forget_assigned_in(&[body]);
-                let _ = self.infer_expr(cleanup)?;
+                let result = self.infer_expr(cleanup)?;
+                if *using {
+                    self.enforce_assignable(Type::Unit, result, cleanup.span())
+                        .map_err(|_| {
+                            type_error(
+                                cleanup.span(),
+                                "`using` requires a `close()` method returning `Unit`",
+                            )
+                        })?;
+                }
                 self.flow = before;
                 self.forget_assigned_in(&[cleanup]);
                 Ok(self.resolve(&body_type))
@@ -5432,12 +5502,19 @@ impl TypeChecker {
                 for_type_annotation,
                 constraints,
                 methods,
+                private_to,
                 span,
                 ..
             } = expression
             {
                 self.reject_wrong_methods(class_name, methods, *span)?;
-                self.register_instance(class_name, for_type_annotation, constraints, *span)?;
+                self.register_instance(
+                    class_name,
+                    for_type_annotation,
+                    constraints,
+                    *span,
+                    private_to.as_deref(),
+                )?;
             }
         }
         Ok(())
@@ -5612,7 +5689,7 @@ impl TypeChecker {
         }
         fits &= constraints.iter().all(|constraint| {
             let resolved = self.resolve_constraint(constraint);
-            self.constraint_is_satisfied(&resolved, &mut Vec::new())
+            self.constraint_is_satisfied(&resolved, &mut Vec::new(), span)
         });
         self.substitutions = bindings;
         if !fits {
@@ -5744,6 +5821,7 @@ impl TypeChecker {
         for_type_annotation: &TypeAnnotation,
         constraints: &[TypeClassConstraint],
         span: Span,
+        private_to: Option<&(String, Span)>,
     ) -> Result<(), Diagnostic> {
         let mut named = HashMap::default();
         // `Convert<Int, String>` is an instance of a class about two types.
@@ -5762,11 +5840,12 @@ impl TypeChecker {
         let covers = |general: &Constraint, special: &Constraint| {
             match_constraint_pattern(general, special).is_some()
         };
-        if self
-            .instances
-            .iter()
-            .any(|known| covers(&known.provided, &provided) && covers(&provided, &known.provided))
-        {
+        if self.instances.iter().any(|known| {
+            // Instances local to two different modules never compete.
+            let disjoint =
+                matches!((&known.private_to, private_to), (Some(a), Some(b)) if a.0 != b.0);
+            !disjoint && covers(&known.provided, &provided) && covers(&provided, &known.provided)
+        }) {
             let types = &for_type_annotation.text;
             return Err(type_error(
                 span,
@@ -5776,6 +5855,7 @@ impl TypeChecker {
         self.instances.push(InstanceInfo {
             provided,
             requirements,
+            private_to: private_to.cloned(),
         });
         Ok(())
     }
@@ -5845,18 +5925,36 @@ impl TypeChecker {
     ) -> Result<(), Diagnostic> {
         for constraint in constraints {
             let resolved = self.resolve_constraint(constraint);
-            if !self.constraint_is_satisfied(&resolved, &mut Vec::new()) {
+            let site = constraint
+                .origin
+                .as_ref()
+                .map_or(span, |origin| origin.span);
+            if !self.constraint_is_satisfied(&resolved, &mut Vec::new(), site) {
                 let args = resolved
                     .arguments
                     .iter()
                     .map(display_type)
                     .collect::<Vec<_>>()
                     .join(", ");
+                if let Some((path, _)) = self
+                    .instances
+                    .iter()
+                    .find(|instance| {
+                        !instance.visible_at(site)
+                            && match_constraint_pattern(&instance.provided, &resolved).is_some()
+                    })
+                    .and_then(|instance| instance.private_to.as_ref())
+                {
+                    return Err(type_error(
+                        site,
+                        format!(
+                            "instance `{}<{args}>` is private to the module `{path}`. Use `export instance` to make it public",
+                            resolved.class_name
+                        ),
+                    ));
+                }
                 return Err(type_error(
-                    constraint
-                        .origin
-                        .as_ref()
-                        .map_or(span, |origin| origin.span),
+                    site,
                     format!(
                         "missing instance for {}<{}>{}",
                         resolved.class_name,
@@ -5869,7 +5967,12 @@ impl TypeChecker {
         Ok(())
     }
 
-    fn constraint_is_satisfied(&self, required: &Constraint, stack: &mut [Constraint]) -> bool {
+    fn constraint_is_satisfied(
+        &self,
+        required: &Constraint,
+        stack: &mut [Constraint],
+        site: Span,
+    ) -> bool {
         if required.is_method() || required.class_name.is_empty() {
             return true;
         }
@@ -5897,23 +6000,25 @@ impl TypeChecker {
         if stack.contains(required) {
             return true;
         }
-        let Some(requirements) = self.instance_requirements(required) else {
+        let Some(requirements) = self.instance_requirements(required, site) else {
             return false;
         };
         let mut next_stack = stack.to_owned();
         next_stack.push(required.clone());
         requirements
             .iter()
-            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack))
+            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack, site))
     }
 
     /// What the instance that `required` means asks for in turn: `Show<'a>` for
     /// `Show<List<'a>>`.
-    fn instance_requirements(&self, required: &Constraint) -> Option<Vec<Constraint>> {
+    fn instance_requirements(&self, required: &Constraint, site: Span) -> Option<Vec<Constraint>> {
         let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
             .instances
             .iter()
-            .filter(|instance| instance.provided.class_name == required.class_name)
+            .filter(|instance| {
+                instance.visible_at(site) && instance.provided.class_name == required.class_name
+            })
             .map(|instance| {
                 // Its type may have been declared after it.
                 let provided = instance.provided.arguments.iter();
@@ -5953,7 +6058,11 @@ impl TypeChecker {
         {
             return false;
         }
-        let Some(requirements) = self.instance_requirements(required) else {
+        let site = required
+            .origin
+            .as_ref()
+            .map_or(Span::new(0, 0), |origin| origin.span);
+        let Some(requirements) = self.instance_requirements(required, site) else {
             return false;
         };
         stack.push(required.clone());
@@ -6186,14 +6295,8 @@ impl TypeChecker {
         }
     }
 
-    /// Exhaustiveness and reachability for a `match` over a known enum:
-    /// every variant must be covered by an unguarded arm (a wildcard /
-    /// variable arm covers everything; a constructor arm covers its
-    /// variant), and an arm after an unguarded irrefutable one is dead.
-    /// Guarded arms never count as covering — guards are undecidable.
-    /// Coverage is variant-granular: refutable sub-patterns
-    /// (`case Some(5)` with no other `Some` arm) still fall through to
-    /// the runtime match-failure path, as do non-enum scrutinees.
+    /// Guarded arms can be unreachable, but never rule out later arms:
+    /// their guards might fail. Only unguarded patterns count as covering.
     fn check_match_coverage(
         &mut self,
         scrutinee_type: &Type,
@@ -6206,21 +6309,16 @@ impl TypeChecker {
         let scrutinee = self.resolve(scrutinee_type);
         let may_hold_null = self.mentions(&scrutinee, |ty| matches!(ty, Type::Nullable(_)));
         let scrutinee_type = without_null(&scrutinee);
-        for arm in arms {
+        let covered_at = self.covered_before_last(arms, &scrutinee);
+        for (index, arm) in arms.iter().enumerate() {
             if closed {
                 return Err(type_error(
                     arm.span,
                     "unreachable match arm: a preceding pattern already matches every value",
                 ));
             }
-            // A later unguarded arm for a constructor that an earlier
-            // unguarded arm already matches with irrefutable payloads is
-            // dead (e.g. a second `case None` or `case Some(_)`). An arm
-            // with a refutable payload such as `case Some(1)` does not
-            // close the variant, so `case Some(x)` after it stays live.
-            if arm.guard.is_none()
-                && let klassic_syntax::Pattern::Constructor { name, args, .. } = &arm.pattern
-            {
+            // `Some(1)` leaves `Some(x) if ...` live, but covers `Some(1) if ...`.
+            if let klassic_syntax::Pattern::Constructor { name, args, .. } = &arm.pattern {
                 if closed_variants.contains(name) {
                     return Err(type_error(
                         arm.span,
@@ -6236,24 +6334,41 @@ impl TypeChecker {
                         ),
                     ));
                 }
+                if arm.guard.is_some()
+                    && arms[..index].iter().any(|earlier| {
+                        earlier.guard.is_none() && subsumes(&earlier.pattern, &arm.pattern)
+                    })
+                {
+                    return Err(type_error(
+                        arm.span,
+                        "unreachable match arm: a preceding pattern already matches these values",
+                    ));
+                }
                 // A tuple or a record in it may leave out null.
-                if args.iter().all(is_open_pattern)
-                    || !may_hold_null && args.iter().all(pattern_is_irrefutable)
+                if arm.guard.is_none()
+                    && (args.iter().all(is_open_pattern)
+                        || !may_hold_null && args.iter().all(pattern_is_irrefutable))
                 {
                     closed_variants.insert(name.clone());
                 }
             }
-            // The same is true for a repeated literal pattern: a second
-            // unguarded `case true` or `case 1` can never run because the
-            // first already matches that value. A guarded literal arm does
-            // not close the value, so a later arm for it stays live.
-            if arm.guard.is_none()
-                && let Some(key) = literal_pattern_key(&arm.pattern)
-                && !closed_literals.insert(key.clone())
-            {
+            if let Some(key) = literal_pattern_key(&arm.pattern) {
+                if closed_literals.contains(&key) {
+                    return Err(type_error(
+                        arm.span,
+                        format!(
+                            "unreachable match arm: {key} is already matched by a preceding arm"
+                        ),
+                    ));
+                }
+                if arm.guard.is_none() {
+                    closed_literals.insert(key);
+                }
+            }
+            if covered_at == Some(index) {
                 return Err(type_error(
                     arm.span,
-                    format!("unreachable match arm: {key} is already matched by a preceding arm"),
+                    "unreachable match arm: preceding patterns already match every value",
                 ));
             }
             if arm.guard.is_none()
@@ -6368,6 +6483,45 @@ impl TypeChecker {
                 ),
             ))
         }
+    }
+
+    /// The first arm made unreachable by several earlier arms together.
+    /// Only a failing match needs more than one check of the prefix: coverage
+    /// is monotone, so a binary search locates the first redundant arm.
+    fn covered_before_last(&self, arms: &[klassic_syntax::MatchArm], ty: &Type) -> Option<usize> {
+        if !matches!(
+            without_null(ty),
+            Type::Bool | Type::Enum(..) | Type::Record(..) | Type::List(_)
+        ) {
+            return None;
+        }
+        let (_, prefix) = arms.split_last()?;
+        // A single catch-all and its successors are checked directly.
+        let mut high = prefix
+            .iter()
+            .position(|arm| arm.guard.is_none() && is_open_pattern(&arm.pattern))
+            .unwrap_or(prefix.len());
+        let covers = |len| {
+            let patterns = arms[..len]
+                .iter()
+                .filter(|arm| arm.guard.is_none())
+                .map(|arm| &arm.pattern)
+                .collect::<Vec<_>>();
+            self.patterns_cover(&patterns, ty)
+        };
+        if high < 2 || !covers(high) {
+            return None;
+        }
+        let mut low = 1;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if covers(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(high)
     }
 
     /// Whether `patterns` cover every value of `ty`.
@@ -6919,6 +7073,23 @@ impl TypeChecker {
             }
             return Ok(method_type);
         }
+        let private = self.private_methods.lookup(
+            field,
+            dispatch_key_for_type(&self.resolve(target_type)).as_deref(),
+            span,
+        );
+        if let Some(Ok(name)) = &private
+            && let Some(method_type) = self.user_extension_method_type(target_type, name, span)
+        {
+            self.select_method(Some((target_type, name)));
+            if written_here {
+                self.private_methods.select(span, name.clone());
+                if !self.uses_left_out {
+                    self.record_method_use(target_type, name, span, &method_type);
+                }
+            }
+            return Ok(method_type);
+        }
         if let Some(method_type) = self.user_extension_method_type(target_type, field, span) {
             self.select_method(Some((target_type, field)));
             if written_here && !self.uses_left_out {
@@ -6926,7 +7097,19 @@ impl TypeChecker {
             }
             return Ok(method_type);
         }
-        match self.resolve(target_type) {
+        let resolved = self.resolve(target_type);
+        if let Some(Err(module)) = private
+            && !matches!(&resolved, Type::Record(name, _) | Type::Named(name)
+                if self.record_schemas.get(name).is_some_and(|schema| schema.fields.iter().any(|(name, _)| name == field)))
+        {
+            return Err(type_error(
+                span,
+                format!(
+                    "method `{field}` is private to the module `{module}`. Use `export extension` to make it public"
+                ),
+            ));
+        }
+        match resolved {
             Type::Enum(name, args) if tuple_part(&name, field).is_some() => {
                 Ok(args[tuple_part(&name, field).unwrap_or(0)].clone())
             }
@@ -8723,6 +8906,32 @@ fn is_open_pattern(pattern: &klassic_syntax::Pattern) -> bool {
     matches!(pattern, Pattern::Wildcard { .. } | Pattern::Variable { .. })
 }
 
+/// Whether a single earlier pattern takes everything the guarded pattern
+/// could take, including when only part of a constructor's payload matches.
+fn subsumes(earlier: &klassic_syntax::Pattern, guarded: &klassic_syntax::Pattern) -> bool {
+    use klassic_syntax::Pattern::*;
+    match (earlier, guarded) {
+        (Wildcard { .. } | Variable { .. }, _) => true,
+        (
+            Constructor { name, args, .. },
+            Constructor {
+                name: other,
+                args: parts,
+                ..
+            },
+        ) => {
+            name == other
+                && args.len() == parts.len()
+                && args.iter().zip(parts).all(|(a, b)| subsumes(a, b))
+        }
+        (LiteralBool { value, .. }, LiteralBool { value: other, .. }) => value == other,
+        (LiteralInt { value, .. }, LiteralInt { value: other, .. }) => value == other,
+        (LiteralString { value, .. }, LiteralString { value: other, .. }) => value == other,
+        (LiteralNull { .. }, LiteralNull { .. }) => true,
+        _ => false,
+    }
+}
+
 /// Whether a pattern matches every value of its scrutinee type but null.
 fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
     match pattern {
@@ -8898,36 +9107,20 @@ pub const EVERYDAY_MODULES: [&str; 9] = [
 
 /// Which modules of the standard library an undefined name may be missing from.
 fn import_hint(name: &str) -> String {
-    let function = format!("\ndef {name}(");
-    let generic = format!("\ndef {name}<");
-    let variant = format!("\n  case {name}(");
-    modules_hint(&[function, generic, variant])
+    modules_hint(name, |api| {
+        api.functions.iter().any(|declared| declared == name) || api.constructors.contains(name)
+    })
 }
 
 /// The same for the name of a type.
 pub(crate) fn type_import_hint(name: &str) -> String {
-    modules_hint(&[
-        format!("\nenum {name} "),
-        format!("\nenum {name}<"),
-        format!("\nrecord {name} "),
-        format!("\nrecord {name}<"),
-    ])
+    modules_hint(name, |api| api.types.contains(name))
 }
 
-fn modules_hint(declarations: &[String]) -> String {
-    // An arm of a `match` looks like a constructor up to its `=>`.
-    let declares = |source: &str| {
-        declarations.iter().any(|text| {
-            let mut found = source.match_indices(text.as_str());
-            found.any(|(at, _)| {
-                let line = source[at + 1..].lines().next();
-                line.is_some_and(|line| !line.starts_with("  case ") || !line.contains("=>"))
-            })
-        })
-    };
+fn modules_hint(name: &str, declares: impl Fn(&stdlib_exports::Exports) -> bool) -> String {
     let mut declaring: Vec<_> = klassic_runtime::STDLIB_MODULES
         .iter()
-        .filter(|module| declares(module.source))
+        .filter(|module| module.source.contains(name) && declares(stdlib_exports::of(module)))
         .collect();
     // A name of an everyday module is most likely the one that is meant.
     let everyday = |path: &str| EVERYDAY_MODULES.contains(&path);
@@ -8964,12 +9157,11 @@ fn longer_names_hint(name: &str) -> String {
         if module.path.split('.').count() != 2 {
             continue;
         }
-        for line in module.source.lines() {
-            let declared = line.strip_prefix("def ").map(|rest| {
-                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
-                &rest[..end.unwrap_or(rest.len())]
-            });
-            if let Some(declared) = declared.filter(|name| name.to_lowercase().contains(&wanted)) {
+        if !module.source.to_lowercase().contains(&wanted) {
+            continue;
+        }
+        for declared in &stdlib_exports::of(module).functions {
+            if declared.to_lowercase().contains(&wanted) {
                 found.push(format!("`{declared}` of `{}`", module.path));
             }
         }
@@ -8987,12 +9179,7 @@ fn stdlib_module_with_type(name: &str) -> Option<&'static str> {
     klassic_runtime::STDLIB_MODULES
         .iter()
         .find(|module| {
-            module.source.lines().any(|line| {
-                line.strip_prefix("record ")
-                    .or_else(|| line.strip_prefix("enum "))
-                    .and_then(|rest| rest.strip_prefix(name))
-                    .is_some_and(|rest| rest.starts_with([' ', '<']))
-            })
+            module.source.contains(name) && stdlib_exports::of(module).types.contains(name)
         })
         .map(|module| module.path)
 }
@@ -9057,39 +9244,32 @@ fn type_matches(ty: &str, receiver: &str) -> bool {
 }
 
 fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
-    let method = format!("  def {name}(");
     let mut modules: Vec<_> = klassic_runtime::STDLIB_MODULES.iter().collect();
     modules.sort_by_key(|module| !EVERYDAY_MODULES.contains(&module.path));
-    modules.into_iter().find_map(|module| {
-        let mut here = false;
-        for line in module.source.lines() {
-            if let Some(declared) = line.strip_prefix("extension ") {
-                let ty = declared
-                    .split_once("(this: ")
-                    .and_then(|(_, rest)| rest.strip_suffix(") {"))
-                    .unwrap_or_default();
-                here = type_matches(ty, receiver);
-            } else if here && line.starts_with(&method) {
-                return Some(module.path);
-            }
-        }
-        None
-    })
+    modules
+        .into_iter()
+        .filter(|module| module.source.contains(name))
+        .find_map(|module| {
+            let receivers = stdlib_exports::of(module).methods.get(name)?;
+            receivers
+                .iter()
+                .any(|ty| type_matches(ty, receiver))
+                .then_some(module.path)
+        })
 }
 
 /// Which embedded stdlib module defines a `def` with this name, if any, and
 /// whether it is only a free function, and not an extension method.
-/// A text search over the module sources, which is all a diagnostic needs.
 fn stdlib_module_defining(name: &str) -> Option<(&'static str, bool)> {
-    let needle = format!("def {name}(");
-    let free_needle = format!("\n{needle}");
-    let method_needle = format!("\n  {needle}");
-    klassic_runtime::STDLIB_MODULES.iter().find_map(|module| {
-        // A top-level `def` starts its line; extension methods are indented.
-        let is_method = module.source.contains(&method_needle);
-        let is_free = module.source.starts_with(&needle) || module.source.contains(&free_needle);
-        (is_free || is_method).then_some((module.path, !is_method))
-    })
+    klassic_runtime::STDLIB_MODULES
+        .iter()
+        .filter(|module| module.source.contains(name))
+        .find_map(|module| {
+            let api = stdlib_exports::of(module);
+            let is_method = api.methods.contains_key(name);
+            let is_free = api.functions.iter().any(|declared| declared == name);
+            (is_free || is_method).then_some((module.path, !is_method))
+        })
 }
 
 fn display_type(ty: &Type) -> String {
@@ -9254,14 +9434,14 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         },
         Expr::InstanceDeclaration {
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods,
+            private_to,
             span,
         } => Expr::InstanceDeclaration {
+            private_to: private_to.clone(),
             class_name: class_name.clone(),
-            for_type: for_type.clone(),
             for_type_annotation: for_type_annotation.clone(),
             constraints: constraints.clone(),
             methods: methods
@@ -9407,10 +9587,12 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using: *using,
             body: Box::new(substitute_expr_identifiers(body, substitutions)),
             cleanup: Box::new(substitute_expr_identifiers(cleanup, substitutions)),
             span: *span,
@@ -9581,7 +9763,6 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
         (
             Expr::InstanceDeclaration {
                 class_name: lc,
-                for_type: lft,
                 for_type_annotation: lfa,
                 constraints: lcs,
                 methods: lm,
@@ -9589,13 +9770,12 @@ fn expr_equivalent_ignoring_spans(left: &Expr, right: &Expr) -> bool {
             },
             Expr::InstanceDeclaration {
                 class_name: rc,
-                for_type: rft,
                 for_type_annotation: rfa,
                 constraints: rcs,
                 methods: rm,
                 ..
             },
-        ) => lc == rc && lft == rft && lfa == rfa && lcs == rcs && vec_exprs_equivalent(lm, rm),
+        ) => lc == rc && lfa == rfa && lcs == rcs && vec_exprs_equivalent(lm, rm),
         (
             Expr::TheoremDeclaration {
                 name: ln,
@@ -9970,6 +10150,17 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_match_guard_can_change_the_subject() {
+        let program = "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+            case _ if { x = null; false } => 0\n  case v => x + 1\n}";
+        let source = SourceFile::new("test.kl", program);
+        let expr = parse_source(&source).expect("program should parse");
+        let error = typecheck_program(&expr).expect_err("the new x may be null");
+        assert!(error.message.contains("this may be null, its type is Int?"));
+        assert_eq!(error.span.unwrap().start, program.rfind("x + 1").unwrap());
+    }
+
+    #[test]
     fn rejects_partial_application_for_non_curried_functions() {
         let source = SourceFile::new("test.kl", "def f(x, y) = x + y\nf(10)");
         let expr = parse_source(&source).expect("program should parse");
@@ -10004,7 +10195,7 @@ mod tests {
     fn excludes_hidden_import_members_from_unqualified_scope() {
         let module = SourceFile::new(
             "module.kl",
-            "module hidden.test\ndef allowed() = 1\ndef hidden() = 2",
+            "module hidden.test\nexport def allowed(): Int = 1\nexport def hidden(): Int = 2",
         );
         let module_expr = parse_source(&module).expect("module should parse");
         typecheck_program(&module_expr).expect("module should typecheck");

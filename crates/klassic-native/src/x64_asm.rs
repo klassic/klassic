@@ -74,10 +74,12 @@ pub(crate) enum ImportSymbol {
     PeekNamedPipe,
     AcquireSRWLockExclusive,
     ReleaseSRWLockExclusive,
+    GetCurrentThread,
+    GetThreadTimes,
 }
 
 impl ImportSymbol {
-    pub(crate) const ALL: [ImportSymbol; 56] = [
+    pub(crate) const ALL: [ImportSymbol; 58] = [
         ImportSymbol::GetStdHandle,
         ImportSymbol::WriteFile,
         ImportSymbol::ExitProcess,
@@ -131,6 +133,8 @@ impl ImportSymbol {
         ImportSymbol::PeekNamedPipe,
         ImportSymbol::AcquireSRWLockExclusive,
         ImportSymbol::ReleaseSRWLockExclusive,
+        ImportSymbol::GetCurrentThread,
+        ImportSymbol::GetThreadTimes,
         ImportSymbol::GetFileType,
         ImportSymbol::GetCurrentProcess,
         ImportSymbol::GetProcessAffinityMask,
@@ -195,6 +199,8 @@ impl ImportSymbol {
             ImportSymbol::PeekNamedPipe => "PeekNamedPipe",
             ImportSymbol::AcquireSRWLockExclusive => "AcquireSRWLockExclusive",
             ImportSymbol::ReleaseSRWLockExclusive => "ReleaseSRWLockExclusive",
+            ImportSymbol::GetCurrentThread => "GetCurrentThread",
+            ImportSymbol::GetThreadTimes => "GetThreadTimes",
         }
     }
 

@@ -506,7 +506,13 @@ one, as `"ファイル (F)"`, gets that one. Tab goes from widget to widget, Ent
 | `confirmDanger(...)` | the same, for what cannot be undone |
 | `prompt(window, question, text)` | `Some` text or `None` |
 | `askColor(window, color)` | `Some` color, written `"#2563EB"`, or `None` |
-| `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)`, `openFolder` | paths, from the dialog of the system |
+| `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)` | paths, from the dialog of the system |
+| `openFolder(window, initialDirectory = "")` | `Some(path)` or `None` on cancellation |
+
+`openFolder(win, initialDirectory = path)` starts in an existing directory,
+even when the last selection was somewhere else. Omit the argument to let
+the system choose. A missing or inaccessible directory also leaves the
+choice to the system.
 
 `yes` and `no` are the words on the buttons; better than OK is what will happen,
 such as `"Delete"`. A kind of file is written `"Pictures: png, jpg"`.
@@ -542,7 +548,21 @@ that has ended while the user does something else. macOS shows it only for an
 
 `onFilesDropped(window, (paths) => ...)` hears of files that the user drags from
 the desktop or another program onto a window. `clipboard()` and
-`setClipboard(text)` read and write what is copied.
+`setClipboard(text)` read and write what is copied. On Windows, if another
+program has the clipboard open, both retry briefly. If it stays busy,
+`clipboard()` returns `""` and `setClipboard(text)` leaves the clipboard alone.
+
+Use `setClipboardImage(image)` to copy an [`Image`](stdlib-modules.md#stdimage)
+and `clipboardImage()` to paste one. Both use independent copies of straight
+RGBA pixels. `clipboardImage()` returns `None` if the clipboard has no image.
+Use `attempt(() => clipboardImage())` from `std.result` to distinguish a busy
+clipboard or an image that cannot be read from a successful `Ok(None)`.
+
+Windows publishes PNG and a 32-bit DIBV5 with straight BGRA channels and
+explicit alpha. It can also paste ordinary CF_DIB screenshots. On macOS the
+clipboard uses PNG and accepts TIFF on input. GTK exchanges RGB or RGBA
+pixels. On Linux, keep the GUI event loop running to serve other applications
+while the program owns the clipboard. Images are limited to 100 million pixels.
 
 `openLink("https://...")` shows a page in the user's browser, or begins a mail for
 a `mailto:` address. `openDocument(path)` opens a file or a folder in the program
@@ -588,6 +608,97 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 `ctrl` and `alt`. `onKey` gives a `KeyEvent` with `key`, the `text` it types,
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
+
+### Drawing with a pen
+
+Register `onPointer(area, (event) => ...)` to get a `PointerEvent` with the same
+fields plus `device` (`"mouse"`, `"pen"`, `"eraser"` or `"touch"`), `pointerId`,
+`pressure`, `tiltX` and `tiltY`. Track a stroke by ID from `"press"` through
+`"drag"` to `"release"`. Discard an interrupted stroke on `"cancel"`. A mouse
+uses ID 0 and pressure 1 during a press or drag. Pressure runs from 0 to 1
+and falls to 0 on release or cancellation. Tilt ranges from -1 to 1 on each
+axis, or is `null` when unavailable.
+
+Windows reads pen and touch messages and reports capture loss even outside the
+canvas. GTK reads the device and axes of its primary button and motion events
+(ID 1 for a tablet or touch). Each click begins one stroke, including a double
+click's second press. GTK cancels active contacts when the pointer grab breaks.
+AppKit reads tablet data embedded in mouse events and cancels contacts when
+their window loses key status.
+A driver that supplies only mouse input gets the mouse defaults. The last of
+`onPointer`, `onMouse` and `onPress` registered on a canvas handles the stream.
+Use `pointerAt(area, event)` to replay a sample in a test.
+
+### Updating a bitmap
+
+Use `surface(image)` for pixels that change while the window is open. A canvas
+retains each `drawSurface` command. Call `updateSurface` after editing the
+image and all canvases that display it will repaint on the next event loop
+iteration. The drawing stays in place when the window is covered and shown
+again.
+
+```klassic,norun
+import std.gui
+import std.image
+
+val win = window("Pixels", 320, 320)
+val paper = canvas(win, 256, 256)
+val pixels = newImage(32, 32)
+using (val layer = surface(pixels)) {
+  drawSurface(paper, layer, 0, 0, 256, 256)
+  pixels.put(1, 1, Pixel { red = 255; green = 70; blue = 20; alpha = 128 })
+  updateSurface(layer, pixels, 1, 1, 1, 1)
+  show(win)
+  run()
+}
+```
+
+- `surface(image)` copies straight RGBA into a native buffer with premultiplied
+  alpha. Editing the original `Image` has no effect until you update the surface.
+  Images must have positive dimensions, at most 100 million pixels and exactly
+  four bytes per pixel.
+- `updateSurface(layer, image, x, y, width, height)` copies only the indicated
+  rectangle from a same-size image, using the same coordinates in both.
+  Omit the rectangle to copy the whole image.
+- `drawSurface(paper, layer, x, y, width, height, sourceX, sourceY, sourceWidth,
+  sourceHeight, smooth)` maps source pixels into logical canvas coordinates.
+  The default source is the whole image. A zero source extent means the
+  remaining pixels to that edge. A zero destination extent uses the corresponding
+  source extent. The default scaling is nearest neighbour for sharp pixels.
+  Set `smooth = true` for interpolation.
+- A surface can outlive a canvas and can be shared by several canvases.
+  `clear` and closing a window remove their drawings. Use `using` as above,
+  `layer.close()` or `disposeSurface(layer)` to release the buffer. Closing
+  twice is safe. Existing drawings stop painting the closed surface and new
+  updates or draws on it report an error.
+
+## Embedding a native child on Windows
+
+On the GUI thread, call `nativeCanvas(area)` on a plain canvas to borrow
+its HWND. This works as soon as `canvas` returns, even on an inactive tab.
+Other backends report an error. The host clips its painting around native
+children and leaves their keyboard messages to Windows.
+
+```klassic,norun
+val area = canvas(page, 320, 240).grow()
+val handle = nativeCanvas(area).handle
+onNativeCanvasChanged(area, (state) => {
+  // Set the controller's bounds to (0, 0, state.width, state.height).
+  println([state.width, state.height, state.dpi])
+  println(state.visible)
+})
+onNativeCanvasClosing(area, () => {
+  // Release the child controller here.
+  println("closing")
+})
+```
+
+The bounds are client pixels. They can be zero before layout. Changes to
+size, visibility and DPI arrive through the event loop, including when
+switching pages. The closing callback runs synchronously before the native
+parent is destroyed, including during removal of a containing page or window.
+Release the child there without modifying the widget tree. Do not destroy the
+borrowed HWND or use it after the callback returns.
 
 ## Charts
 
@@ -658,8 +769,13 @@ program goes on.
 ## Windows
 
 `run()` shows every window that is there. Later ones appear with `show(window)`.
-`close(window)` closes one, and everything in it is freed; using one of its
-widgets afterwards is a run-time error. `onClose(window, handler)` replaces what
+`close(window)` destroys the window and its children. Closing a window or
+removing a widget releases its text, retained drawing commands and handlers.
+Pending file drops for a closed window are discarded. The library keeps
+small records for old widget ids so that using a removed widget remains a
+run-time error, even after you create another widget.
+
+`onClose(window, handler)` replaces what
 the user's close does, so the window stays open unless the handler calls
 `close`: the place to ask about unsaved changes. `setWindowState` makes a window
 `"maximized"`, `"minimized"`, `"fullscreen"` or `"normal"`. `quit()` ends `run`.
@@ -669,6 +785,12 @@ and as large as it was, also when the screens have changed since. The name says
 which program that is, and for a further window which one: `"my-notes/search"`. It
 is kept in a small file of the user's settings. `windowSize(window)` and
 `setWindowSize(window, width, height)` read and change the size.
+
+`setResizable(win, false)` disables user resizing and maximization for a
+top-level window. It keeps its taskbar entry and minimize and close buttons
+where available. Call it before or after `show`. The program can still call
+`setWindowSize`, and the layout can adapt to new contents or a different
+screen. `setResizable(win, true)` restores the default.
 
 `hide(window)` takes a window off the screen without closing it, and `show` brings
 it back. With an icon in the notification area of Windows, the menu bar of macOS
@@ -719,6 +841,15 @@ reads the picture again.
 `setIcon(window, picture)` changes the icon of a window while the program runs; it takes
 the names of `iconNames()` too, and `""` brings back the icon of `--icon`. On macOS,
 where windows have none, it changes the one in the Dock.
+
+On Windows, closing a window also releases both sizes of its custom icon.
+You do not need to reset the icon before calling `close`. Reuse a picture
+when opening several windows. The image cache belongs to the application
+and can outlive any one window.
+
+On Windows, `std.gui` caches up to 32 fonts. If controls need more fonts at
+once, they keep them until they switch fonts or close. Solid fills use a
+system brush shared across colors.
 
 ## Testing
 

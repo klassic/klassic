@@ -1,0 +1,57 @@
+// Exercise the GDI caches and the actual Windows edit control without showing it.
+import std.gui
+
+extern "kernel32.dll" def processHandle(): Long = "GetCurrentProcess"
+extern "kernel32.dll" def processId(): Int = "GetCurrentProcessId"
+extern "user32.dll" def resourceCount(process: Long, kind: Int): Int = "GetGuiResources"
+extern "user32.dll" def findWindow(kind: String, title: String): Long = "FindWindowA"
+extern "user32.dll" def findEdit(parent: Long, after: Long, kind: String, text: Long): Long = "FindWindowExA"
+extern "user32.dll" def send(window: Long, message: Int, first: Long, second: Long): Long = "SendMessageW"
+extern "gdi32.dll" def objectKind(handle: Long): Int = "GetObjectType"
+extern "gdi32.dll" def memoryDC(like: Long): Long = "CreateCompatibleDC"
+extern "gdi32.dll" def freeDC(dc: Long): Int = "DeleteDC"
+extern "gdi32.dll" def brushColor(dc: Long): Int = "GetDCBrushColor"
+
+val title = "GDI #{processId()}"
+val win = window(title)
+val field = textField(win, "fixed")
+val parent = findWindow("KlassicWindow", title)
+val edit = findEdit(parent, 0L, "EDIT", 0L)
+assert(parent != 0L && edit != 0L)
+// WM_GETFONT: the control keeps this handle until it is given another.
+val font = send(edit, 49, 0L, 0L)
+assert(objectKind(font) == 6)
+val other = textField(win, "changing")
+val dc = memoryDC(0L)
+assert(dc != 0L)
+val process = processHandle()
+val before = resourceCount(process, 0)
+assert(before > 0)
+mutable n = 100
+while(n < 228) {
+  setFont(other, n, true)
+  assert(textWidth("abc", n) > 0)
+  setBackground(field, "#000#{n}")
+  // WM_CTLCOLOREDIT should return a valid brush for this DC.
+  assert(objectKind(send(parent, 307, dc, edit)) == 2)
+  n += 1
+}
+// The final #000227 in Windows' BGR byte order.
+assert(brushColor(dc) == 0x270200)
+assert(send(edit, 49, 0L, 0L) == font && objectKind(font) == 6)
+assert(resourceCount(process, 0) <= before + 40)
+freeDC(dc)
+
+// Even more fonts than fit in the cache can be in use at once. The extra
+// ones should go when their controls are destroyed.
+val many = window("Many fonts")
+n = 12
+while(n < 60) {
+  setFont(textField(many, "sample"), n, false)
+  n += 1
+}
+assert(objectKind(font) == 6)
+close(many)
+assert(resourceCount(process, 0) <= before + 40)
+close(win)
+println("ok")

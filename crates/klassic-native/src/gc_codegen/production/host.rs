@@ -3,7 +3,7 @@
 //! collector threads to start, and writing the exit report. A backend adds
 //! its operating-system leaves and its own calling conventions.
 use super::stats::{
-    ASSUMPTION_COUNT_OFFSET, ASSUMPTION_EVENT_START, assumption_log_fields, log_delimiters,
+    ASSUMPTION_EVENT_START, assumption_count_offset, assumption_log_fields, log_delimiters,
     log_fields,
 };
 use super::*;
@@ -50,8 +50,8 @@ pub(crate) fn prepare<E: PortableAsm>(
     let hooks = WorkerHooks {
         spawn: a.create_text_label(),
         spawn_reclaimer: a.create_text_label(),
-        spawn_scanner: Some(a.create_text_label()),
-        spawn_mark_extra: Some(a.create_text_label()),
+        spawn_scanner: (options.geometry.worker_limit >= 3).then(|| a.create_text_label()),
+        spawn_mark_extra: (options.geometry.worker_limit >= 4).then(|| a.create_text_label()),
         clock: options.clock.then(|| Clock {
             spawn: a.create_text_label(),
             entry: a.create_text_label(),
@@ -89,6 +89,7 @@ pub(crate) fn prepare<E: PortableAsm>(
         invalid_field_text: a.const_bytes(INVALID_FIELD_TEXT),
         missing_heap_target_text: a.const_bytes(MISSING_HEAP_TARGET_TEXT),
         oom_text: a.const_bytes(OOM_TEXT),
+        metadata_oom_text: a.const_bytes(METADATA_OOM_TEXT),
         too_large_text: a.const_bytes(TOO_LARGE_TEXT),
         old_full_text: a.const_bytes(OLD_FULL_TEXT),
         recommit_text: labels
@@ -164,7 +165,7 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
     emit_fields(a, cell, start, end, log_fields(options.log_json));
     if options.log_json && geometry.has_assumptions() {
         let done = a.create_text_label();
-        load_field(a, cell, ASSUMPTION_COUNT_OFFSET);
+        load_field(a, cell, assumption_count_offset());
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, done);
         emit_fields(
@@ -188,6 +189,12 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
             cell,
             park_sample_offsets(geometry),
             [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
+        );
+        emit_samples(
+            a,
+            cell,
+            stall_sample_offsets(geometry),
+            [STALL_SAMPLE_START, STALL_SAMPLE_DURATION],
         );
     }
     if options.log_json {

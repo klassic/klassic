@@ -1,19 +1,25 @@
 # Modules and Imports
 
-A Klassic module is a file whose first line declares a dotted module
-name. The body of the file — everything after the header — belongs to
-that module:
+A Klassic module starts with a header declaring its dotted name. Blank lines
+and comments may precede the header. The rest of the file belongs to that
+module.
 
 ```kl
 module math.demo
 
-def double(x) = x * 2
-def triple(x) = x * 3
+export {
+  def double(x: Int): Int = x * 2
+  def triple(x: Int): Int = x * 3
+}
 ```
 
 Save that as `math/demo.kl` next to your program: imports resolve
 modules from neighboring files, mapping `math.demo` to
 `math/demo.kl` (or `math.demo.kl`).
+
+An import follows the usual rules for spaces, tabs and comments. A semicolon
+can separate two imports on one line. Text inside a comment or a string
+never loads a module.
 
 ```kl,norun
 import math.demo.{double, triple}
@@ -45,23 +51,58 @@ println(M.double(10))   // 20
 println(M#triple(10))   // 30
 ```
 
-## Private definitions
+## What a module exports
 
-`private` in front of a `def`, `val` or `mutable` keeps it inside the module:
+Definitions are private by default. Group the public API in an `export`
+block so a reader can find it and see its types without reading the
+implementation.
 
 ```kl
 module shop.price
 
-private val rate = 8
+val rate = 8
 
-private def tax(amount: Int): Int = amount * rate / 100
+def tax(amount) = amount * rate / 100
 
-def total(amount: Int): Int = amount + tax(amount)
+export {
+  val currency: String = "JPY"
+  def total(amount: Int): Int = amount + tax(amount)
+}
 ```
 
-A program that imports `shop.price` can call `total`, but neither `tax` nor
-`rate`. Within the module nothing changes, except that the compiler warns of
-private functions and variables that nothing uses. Types take no `private`.
+A program that imports `shop.price` can read `currency` and call `total`.
+Only the module can use `tax` and `rate`. The braces mark visibility.
+They introduce no new scope and leave initialization order unchanged.
+A module can have several export blocks. For a single declaration you can
+also write `export def total(amount: Int): Int = amount + tax(amount)`.
+
+Write every parameter type and the return type of an exported top-level
+function, including `Unit` for a function that returns nothing. Give an
+exported `val` or `mutable` a type as well. This makes the public contract
+readable from the signature alone. Private definitions, local variables
+and methods nested inside extensions and instances still allow inference.
+
+Use the same syntax for records, enums, type aliases, type classes,
+instances and extensions. Exporting an enum also exports its cases.
+A public function can pass a private type to another public function.
+Importers can use the returned value, but cannot name its type or use
+the private constructor. Record fields still follow the usual rules.
+A module with no exports provides no names to its importers. An entry
+script needs no `module` or `export`.
+
+### Migrating existing modules
+
+Before switching a package from the old public-by-default rules, add
+any missing types to its public signatures. Run `klassic migrate-exports src`
+on the legacy sources in a clean working tree. It edits the files in place,
+skipping scripts and modules that already use `export`. It checks all
+proposed edits before writing them. Review the result with `klassic doc src`
+and run `klassic check src`. Only use this command on old modules. It
+interprets unmarked declarations as part of the old public API.
+
+The old `private` modifier still works and gives a deprecation warning.
+Remove it to keep the definition private. A future release will remove
+the modifier.
 
 ## The same name twice
 
@@ -79,7 +120,7 @@ import shapes.solid
 import shapes.flat.{Shape}
 ```
 
-Extension methods are the exception: a method belongs to its type in the whole
+Exported extension methods are the exception. A method belongs to its type in the whole
 program. Two methods of one name for the same type are an error, and so is one
 with the name of a method that the type has anyway, like `map` of a list.
 
@@ -90,7 +131,7 @@ Dotted names nest as deep as your directory tree:
 ```kl
 module outer.inner
 
-def f() = 42
+export def f(): Int = 42
 ```
 
 stored as `outer/inner.kl`, imported with:

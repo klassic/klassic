@@ -384,11 +384,11 @@ println(unwrap(attempt(() => port("80"))))   // 80
 ```
 
 `fail(message)` raises an error of your own, and `unwrap(r)` takes the
-value out of an `Ok` or fails with the message of an `Err`. `cleanup`
-clauses inside the block run when an error passes them, and what the
-block had already done, such as assignments and written files, stays
-done. Running out of memory or stack and `Process#exit` end the program
-all the same.
+value out of an `Ok` or fails with the message of an `Err`. Before
+`attempt` returns an `Err`, Klassic [runs the cleanup](../tour/cleanup.md)
+for each `using`, `finally` or `cleanup` block the error leaves. Assignments
+and files already written stay in place. Running out of memory and
+`Process#exit` end the program without cleanup.
 
 ### Chaining
 
@@ -907,8 +907,11 @@ withFile(openFile("log.txt"), (f) => {
 ```
 
 `openFile` reads, `createFile` writes a new or emptied file, `appendFile` writes
-at the end, and `updateFile` reads and writes anywhere. `withFile` closes the file
-afterwards, also after an error; without it, call `close()`.
+at the end, and `updateFile` reads and writes anywhere. `withFile` closes the
+file when the callback finishes. You can also use a [`using` block](../tour/cleanup.md)
+such as `using (val f = openFile(path)) { f.readAll() }`. Both forms close
+the file on error too. When managing a file yourself, call `close()` to
+flush pending writes and release the file.
 
 | Method | |
 |---|---|
@@ -958,6 +961,90 @@ or below it. `Dir#embedded` takes all files of the directory and those below, ex
 a dot. Keep the result in a `val`: each use of `FileInput#embedded` makes a new string.
 `embedded` of a [router](./network.md) serves such a map.
 
+## std.font
+
+Shape one line of text into editable vector contours without creating a
+window. On Linux install PangoCairo and a font such as DejaVu Sans. Windows
+uses GDI and macOS uses Core Text.
+
+```klassic,norun
+import std.font
+val run = textOutline("Aあ", 48.0, family = "Arial", weight = 700, x = 12.0, baseline = 60.0)
+println(run.family)
+println(run.advance)
+```
+
+The `size` is the em size in drawing units, greater than zero and at most
+16384. The default family is the system sans-serif face. Weight ranges
+from 100 to 900 (default 400). Style is `"normal"` or `"italic"`. The font
+system can substitute an available face. The result reports the resolved
+primary family, including when the requested one is unavailable.
+
+`TextOutline.commands` is an array of `OutlineMove(x, y)`, `OutlineLine(x, y)`,
+`OutlineQuad(cx, cy, x, y)`, `OutlineCubic(cx1, cy1, cx2, cy2, x, y)` and
+`OutlineClose`. All coordinates are absolute. The origin defaults to (0, 0)
+at the baseline, and y increases down the page. Fill the contours together
+to preserve holes. Changing `x` or `baseline` does not change `advance`,
+`ascent`, `descent` or `leading`. Ascent and descent are positive distances.
+Leading is zero where the backend reports no separate line gap.
+
+The system shapes the whole line, so several characters may share a glyph
+and fallback glyphs can use a different family. A missing glyph may become
+a substitution mark. Spaces and glyphs without vector outlines can advance
+the pen without adding commands. Exact shapes and metrics depend on installed
+fonts and the platform. The input is limited to 8192 UTF-8 bytes and the
+family to 1024 bytes (31 UTF-16 units on Windows). Split lines before calling
+and omit embedded zero bytes. Invalid arguments and native failures raise
+errors that can be handled with `attempt`.
+
+## std.windows
+
+These functions return a [`Result`](#recovering-from-errors). An `Err`
+contains a message, including when the program runs outside Windows. Folder
+lookups use the current user's shell settings, including redirected folders.
+They do not create missing directories.
+
+| Function | Value in `Ok` |
+| --- | --- |
+| `localAppData()` | The local application data directory |
+| `desktopFolder()` | The user's Desktop directory |
+| `programsFolder()` | The user's Programs directory in the Start menu |
+| `availableSpace(directory)` | Bytes available to this user as a `Long`, taking quotas into account |
+| `shortcutBytes(target, workingDirectory)` | The contents of a Windows Shell shortcut as an `Array<Byte>` |
+| `inspectShortcut(bytes)` | A `ShellShortcut` with `target` and `workingDirectory` strings |
+
+For an installation into a new directory, check the space in an existing
+parent on the same volume. A missing directory returns `Err`. A full volume
+can return `Ok(0L)`.
+
+```kl
+import std.windows
+
+localAppData() match {
+  case Ok(path) => println(availableSpace(path))
+  case Err(message) => println(message)
+}
+```
+
+Give `shortcutBytes` two absolute Windows paths, each shorter than 260 UTF-16
+code units. The result stays in memory. For example, this inspects the
+target and working directory without writing a file or launching a program.
+
+```kl
+import std.windows
+
+shortcutBytes("C:/Tools/My App/app.exe", "C:/Tools/My App") match {
+  case Ok(bytes) => println(inspectShortcut(bytes))
+  case Err(message) => println(message)
+}
+```
+
+For an existing `.lnk` file, use `inspectShortcut(readBytes(path))` with
+[`std.bytes`](#stdbytes). The shell may expand short filenames. The working
+directory can be empty. Inspection reads the stored paths without searching
+for a moved target. It does not check arguments or establish that the file
+is safe to launch or replace. `writeBytes` overwrites an existing file.
+
 ## std.bytes
 
 Files, streams and network formats that are not text. Bytes are an
@@ -977,7 +1064,7 @@ works on them.
 ```kl
 import std.bytes
 
-writeBytes("pixel.bin", Array#fromList([255BY 0BY 127BY]))
+writeBytes("pixel.bin", Array#fromList([255B 0B 127B]))
 val bytes = readBytes("pixel.bin")
 println(bytes[0])               // 255
 println("あ".toBytes())         // [227, 129, 130]
@@ -1761,10 +1848,21 @@ println(people)                   // [Person { name = Ann; age = 31; city = Oslo
 print(encodeCsv(people))          // name,age,city / Ann,31,Oslo / Bob,45,
 ```
 
-Columns are found by name, `first_name` for `firstName` too, and others are passed
-over. An empty field is null for a `T?`. What does not fit is an error that says
-where: `row 2: age needs a whole number, not "x"`. The parts can be of every type
-that [std.json](#stdjson) can read.
+`decodeCsv` finds columns by name, accepts `first_name` for `firstName` and skips
+columns the record does not use. An empty field is null for a `T?`. Fields can
+have any type that [std.json](#stdjson) can read.
+
+In a quoted field, write `""` for a quote. A field can span lines. `decodeCsv`
+reports a quote in an unquoted field, a missing closing quote or text after
+a closing quote. The message identifies the header or data row and the field,
+as in `row 2, field 3: unterminated quoted field`. The first record after the
+header is row 1, even if it spans several lines. For permissive parsing use
+`parse` or `parseLine`.
+
+`encodeCsv` uses the first record's field names as the header. It also accepts
+maps with string keys. The first map sets the column order for every row.
+Each map must have the same keys. A missing or extra key gives an error such
+as `row 2: missing column name`.
 
 ## std.random
 
@@ -2154,7 +2252,7 @@ memory and is smaller than 2 GB.
 
 ## std.image
 
-Pictures in memory: PNG and JPEG files, read, changed and written.
+Read, edit and write PNG, JPEG, BMP, GIF, TIFF and WebP images.
 
 ```kl
 import std.image
@@ -2167,12 +2265,35 @@ println(imageSize(bytes))                            // (300, 200)
 println(decodeImage(encodePng(small)).at(0, 0))      // Pixel { red = 40; green = 90; blue = 160; alpha = 255 }
 ```
 
-- `readImage(path)` and `writeImage(path, image)` work with files, `decodeImage`,
-  `encodePng` and `encodeJpeg` with bytes. PNG keeps everything; JPEG is smaller for
-  photos, and `quality`, 1 to 100, says how small.
-- `most` limits how many pixels an image may have, 100 million unless you say otherwise.
-  Set it lower for files from outside: a small file can claim to be a very large image.
-  `imageSize(bytes)` finds the size without reading the image.
+- `readImage(path)` and `decodeImage(bytes)` identify the format from the file signature.
+  `imageFormat(bytes)` returns `"png"`, `"jpeg"`, `"bmp"`, `"gif"`, `"tiff"`, `"webp"`
+  or `""` for an unknown signature. `imageSize(bytes)` reads dimensions without decoding pixels.
+- `writeImage(path, image)` selects the encoder by the file extension, ignoring case.
+  Each encoder also returns bytes directly. `encodePng(image)` keeps transparency.
+  `encodeJpeg(image, quality)` produces photos with adjustable quality from 1 to 100.
+  Only JPEG (`.jpg` or `.jpeg`) uses the `quality` argument of `writeImage`.
+- `encodeWebp(image)` writes a lossless `.webp` (VP8L) with up to 16384 pixels on each
+  side and full RGBA. The reader accepts static VP8L and lossy VP8 with optional
+  alpha. Both `imageSize` and `decodeImage` reject animated WebP.
+- `encodeGif(image)` writes one `.gif` frame with at most 256 palette entries.
+  Alpha below 128 becomes transparent, and all other pixels become opaque.
+  The reader draws the first frame on the logical screen with transparent pixels
+  outside the frame. The pixel limit applies to that whole screen.
+- `encodeTiff(image)` writes one uncompressed RGBA page (`.tif` or `.tiff`).
+  The reader returns the first page in its display orientation. It accepts
+  classic TIFF strips with interleaved unsigned samples (grayscale, palette or
+  RGB, including alpha), uncompressed or compressed with PackBits, LZW or Deflate.
+  Tiled TIFF and BigTIFF are unsupported.
+- The BMP reader accepts uncompressed Windows 24-bit BGR and 32-bit BGRX rows in
+  either order. A 32-bit bitmap with explicit BGRA channel masks retains its alpha.
+  `encodeBmp(image)` and `writeImage("picture.bmp", image)` produce 24-bit BMP
+  files with transparent areas composited over white.
+- `encodeDib(image)` produces a packed 32-bit Windows DIBV5 with straight alpha.
+  `decodeDib(bytes, most)` accepts packed DIBs without the BMP file header,
+  including the 24-bit and 32-bit formats used for clipboard exchange.
+- `readImage(path, most)` and `decodeImage(bytes, most)` check the pixel count
+  before allocating a pixel buffer. The default is 100 million. Set it lower
+  for files from outside, for example `decodeImage(bytes, most = 2000000)`.
 - `resize`, `fit`, `crop`, `turn` (by 90, 180 or 270 degrees), `mirror`, `flip` and `gray`
   answer a new image; `put` and `draw`, which puts one image on another, change the image.
 - `image.pixels` has four bytes for each pixel, red, green, blue and how opaque it is, row

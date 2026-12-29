@@ -256,6 +256,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_module_has_a_summary_for_the_book_index() {
+        for line in modules().lines() {
+            let (name, about) = line.split_once(": ").expect(line);
+            assert!(!name.is_empty() && !about.trim().is_empty(), "{line}");
+        }
+    }
+
+    #[test]
     fn builtins_are_described_with_their_parameters() {
         let page = builtins();
         for entry in &page.entries {

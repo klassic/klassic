@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use klassic_native::UserModuleSource;
+use klassic_syntax::module_paths;
 
 use crate::packages::{Package, Project};
 use crate::strip_shebang;
@@ -27,7 +28,8 @@ pub fn find_modules_with(
     text: &str,
     changed: &dyn Fn(&Path) -> Option<String>,
 ) -> Result<Vec<FoundModule>, String> {
-    let base = import_base(path, text);
+    let paths = module_paths(text);
+    let base = import_base(path, paths.header.as_deref());
     let mut search = Search {
         base,
         changed,
@@ -35,7 +37,7 @@ pub fn find_modules_with(
         loading: Vec::new(),
         found: Vec::new(),
     };
-    search.add_imports(text, None)?;
+    search.add_imports(paths, None)?;
     Ok(search.found)
 }
 
@@ -49,22 +51,20 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// Add what `text`, from `package` or from the program, imports.
+    /// Add the imports of a file in `package` or of the program.
     ///
     /// `import util.text` means `util/text.kl` or `util.text.kl`, and as a
     /// selective import (`import mylib.{f}` / `import mylib.f`) also the module
     /// without the last part. Bundled `std.*` modules and paths without a file
     /// are left to the type checker, which reports an unknown module.
-    fn add_imports(&mut self, text: &str, package: Option<&Package>) -> Result<(), String> {
-        for line in text.lines() {
-            let Some(rest) = line.trim_start().strip_prefix("import ") else {
-                continue;
-            };
-            let token = rest.split_whitespace().next().unwrap_or("");
-            let token = token.split(".{").next().unwrap_or(token);
-            let token = token.strip_suffix("._").unwrap_or(token);
-            let token = token.trim_end_matches(';');
-            if token.is_empty() || token.starts_with("std.") || token == "std" {
+    fn add_imports(
+        &mut self,
+        paths: klassic_syntax::ModulePaths,
+        package: Option<&Package>,
+    ) -> Result<(), String> {
+        for (path, _) in paths.imports {
+            let token = path.strip_suffix("._").unwrap_or(&path);
+            if token.starts_with("std.") || token == "std" {
                 continue;
             }
             let parent = token.rsplit_once('.').map(|(parent, _)| parent);
@@ -109,7 +109,7 @@ impl Search<'_> {
             },
         };
         self.loading.push(module_path.to_owned());
-        self.add_imports(&source, package)?;
+        self.add_imports(module_paths(&source), package)?;
         self.loading.pop();
         let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
         self.found.push(FoundModule {
@@ -188,12 +188,11 @@ fn module_file(base: &Path, module_path: &str) -> Option<PathBuf> {
 
 /// Where the imports of the program at `path` start from: its directory, or
 /// for a module `a.b` in `a/b.kl` the directory that holds `a`.
-fn import_base<'a>(path: &'a Path, text: &str) -> &'a Path {
+fn import_base<'a>(path: &'a Path, module: Option<&str>) -> &'a Path {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let Some(module) = text.trim_start().strip_prefix("module ") else {
+    let Some(module) = module else {
         return directory;
     };
-    let module = module.split_whitespace().next().unwrap_or("");
     let file = format!("{}.kl", module.replace('.', "/"));
     if path.ends_with(&file) {
         path.ancestors()

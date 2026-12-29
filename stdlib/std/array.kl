@@ -6,7 +6,7 @@ import std.sorting.{sortArray, sortArrayBy}
 // `a[i] = v`, `push`, `pop`, `size`, `isEmpty` and `toList`.
 
 // A new array of `n` elements, `f(0)`, `f(1)` and so on.
-def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
+export def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
   val made: Array<'a> = Array#empty()
   mutable i = 0
   while(i < n) {
@@ -16,17 +16,17 @@ def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
   made
 }
 
-private def copyArray(a: Array<'a>): Array<'a> = tabulate(Array#size(a), (i) => a[i])
+def copyArray(a: Array<'a>): Array<'a> = tabulate(Array#size(a), (i) => a[i])
 
 // Exchange two elements.
-def swap(a: Array<'a>, i: Int, j: Int): Unit = {
+export def swap(a: Array<'a>, i: Int, j: Int): Unit = {
   val held = a[i]
   a[i] = a[j]
   a[j] = held
 }
 
 // Give every element the same value.
-def fill(a: Array<'a>, value: 'a): Unit = {
+export def fill(a: Array<'a>, value: 'a): Unit = {
   mutable i = 0
   while(i < Array#size(a)) {
     a[i] = value
@@ -34,7 +34,7 @@ def fill(a: Array<'a>, value: 'a): Unit = {
   }
 }
 
-private def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
+def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
   val size = Array#size(a)
   if(place < 0 || place > size) {
     __fail("array: there is no place #{place} to insert at in an array of #{size}")
@@ -48,7 +48,7 @@ private def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
   a[place] = value
 }
 
-private def removeFrom(a: Array<'a>, place: Int): 'a = {
+def removeFrom(a: Array<'a>, place: Int): 'a = {
   val gone = a[place]
   mutable i = place + 1
   while(i < Array#size(a)) {
@@ -59,11 +59,11 @@ private def removeFrom(a: Array<'a>, place: Int): 'a = {
   gone
 }
 
-private def clearArray(a: Array<'a>): Unit = while(Array#size(a) > 0) {
+def clearArray(a: Array<'a>): Unit = while(Array#size(a) > 0) {
   a.pop()
 }
 
-private def reverseArray(a: Array<'a>): Unit = {
+def reverseArray(a: Array<'a>): Unit = {
   mutable i = 0
   mutable j = Array#size(a) - 1
   while(i < j) {
@@ -73,15 +73,15 @@ private def reverseArray(a: Array<'a>): Unit = {
   }
 }
 
-private def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
+def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
 
-private def filterArray(a: Array<'a>, p: ('a) => Boolean): Array<'a> = {
+def filterArray(a: Array<'a>, p: ('a) => Boolean): Array<'a> = {
   val made: Array<'a> = Array#empty()
   foreach(x in a) { if(p(x)) made.push(x) }
   made
 }
 
-private def indexInArray(a: Array<'a>, value: 'a): Int = {
+def indexInArray(a: Array<'a>, value: 'a): Int = {
   mutable i = 0
   while(i < Array#size(a)) {
     if(a[i] == value) return i
@@ -90,9 +90,9 @@ private def indexInArray(a: Array<'a>, value: 'a): Int = {
   -1
 }
 
-private def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
+def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
-private def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
+def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
   mutable i = 0
   while(i < Array#size(a)) {
     if(p(Array#get(a, i))) return i
@@ -101,11 +101,11 @@ private def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
   -1
 }
 
-extension <a>(this: List<a>) {
+export extension <a>(this: List<a>) {
   def toArray(): Array<a> = Array#fromList(this)
 }
 
-extension <a>(this: Array<a>) {
+export extension <a>(this: Array<a>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)
   def swap(i: Int, j: Int) = swap(this, i, j)
@@ -139,17 +139,19 @@ extension <a>(this: Array<a>) {
   def sortBy(key) = sortArrayBy(this, tabulate(Array#size(this), (i) => key(Array#get(this, i))), (x, y) => x < y)
 }
 
-extension (this: Array<Int>) {
-  // Sort in place, ascending.
-  def sort() = sortArray(this, (x, y) => x < y)
-}
+export {
+  extension (this: Array<Int>) {
+    // Sort in place, ascending.
+    def sort() = sortArray(this, (x, y) => x < y)
+  }
 
-extension (this: Array<Double>) {
-  def sort() = sortArray(this, (x, y) => x < y)
-}
+  extension (this: Array<Double>) {
+    def sort() = sortArray(this, (x, y) => x < y)
+  }
 
-extension (this: Array<String>) {
-  def sort() = sortArray(this, (x, y) => x < y)
-  // The strings in one, with `separator` between them.
-  def join(separator: String) = joinArray(this, separator)
+  extension (this: Array<String>) {
+    def sort() = sortArray(this, (x, y) => x < y)
+    // The strings in one, with `separator` between them.
+    def join(separator: String) = joinArray(this, separator)
+  }
 }

@@ -45,6 +45,9 @@ text-tools = { git = "https://example.com/text-tools.git", version = "1.2" }
 shapes = { path = "../shapes" }
 ```
 
+Each table can occur at most once. Put all packages under a single
+`[dependencies]` heading.
+
 Everything in `[package]` can be left out:
 
 - `name` is the name of the executable.
@@ -106,10 +109,28 @@ commits, whatever has been tagged since.
 - `klassic fetch --locked` takes only what is in `klassic.lock`, and fails if that
   is not all that `klassic.toml` needs. It is the one to use in a build server.
 
-Nothing but `klassic fetch`, `add` and `remove` uses the network: a program that
-needs a package that is not here yet does not build and says so. They run `git`,
-so private repositories work the way they do for `git` itself. The packages are kept in
-`.klassic/`, which can be deleted at any time.
+Only `klassic fetch`, `add` and `remove` use the network. They run `git`, so private
+repositories work the way they do for `git` itself. Once the packages are here,
+`klassic fetch --locked` and builds work offline.
+
+### Checking cached packages
+
+When Klassic fetches a Git package, it keeps the files in `.klassic/packages/`
+and a checksum in `.klassic/checksums/`. Before using the package again, it
+checks the files against that local record. This detects changed, missing and
+extra files, including in packages that other packages depend on. Symbolic
+links must be relative and resolve to files or directories inside the package.
+This check relies on the local checksum remaining intact.
+
+Older caches have no checksums. Run `klassic fetch --locked` once with access
+to the repositories. Klassic compares each old checkout with a fresh copy of
+the commit in `klassic.lock` before recording its checksum. Fetching preserves
+any existing rules in `.klassic/.gitignore`.
+
+If the files differ, Klassic stops and leaves them untouched. Move the package
+directory named in the error aside and run `klassic fetch --locked` to get a
+clean copy. To work on a package locally, use a `path` dependency. Its files
+can change freely.
 
 ## On a build server
 

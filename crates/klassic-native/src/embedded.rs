@@ -114,6 +114,22 @@ pub(crate) fn bytes_of(text: &str) -> Vec<u8> {
 }
 
 fn files(directory: &Path, path: &str, is_directory: bool) -> Result<Vec<Found>, String> {
+    paths(directory, path, is_directory)?
+        .into_iter()
+        .map(|(name, path)| {
+            Ok(Found {
+                name,
+                content: read(&path)?,
+            })
+        })
+        .collect()
+}
+
+fn paths(
+    directory: &Path,
+    path: &str,
+    is_directory: bool,
+) -> Result<Vec<(String, PathBuf)>, String> {
     // A package must not take along what is not its own.
     let is_below = !path.is_empty()
         && !path.contains(['\\', ':'])
@@ -127,14 +143,11 @@ fn files(directory: &Path, path: &str, is_directory: bool) -> Result<Vec<Found>,
     }
     let place = directory.join(path);
     if !is_directory {
-        return Ok(vec![Found {
-            name: String::new(),
-            content: read(&place)?,
-        }]);
+        return Ok(vec![(String::new(), place)]);
     }
     let mut found = Vec::new();
     add_directory(&place, "", &mut found)?;
-    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
 }
 
@@ -148,7 +161,11 @@ fn cannot(path: &Path, error: &std::io::Error) -> String {
 
 /// All files in `place` and below. What begins with a dot is hidden, and is
 /// left out.
-fn add_directory(place: &Path, before: &str, found: &mut Vec<Found>) -> Result<(), String> {
+fn add_directory(
+    place: &Path,
+    before: &str,
+    found: &mut Vec<(String, PathBuf)>,
+) -> Result<(), String> {
     for entry in std::fs::read_dir(place).map_err(|error| cannot(place, &error))? {
         let entry = entry.map_err(|error| cannot(place, &error))?;
         let path = entry.path();
@@ -166,10 +183,7 @@ fn add_directory(place: &Path, before: &str, found: &mut Vec<Found>) -> Result<(
         if path.is_dir() {
             add_directory(&path, &format!("{whole}/"), found)?;
         } else {
-            found.push(Found {
-                name: whole,
-                content: read(&path)?,
-            });
+            found.push((whole, path));
         }
     }
     Ok(())
@@ -178,7 +192,43 @@ fn add_directory(place: &Path, before: &str, found: &mut Vec<Found>) -> Result<(
 /// The names and contents of all files that a program embeds, for telling
 /// whether an earlier build of it is still the same.
 pub fn embedded_files(name: &str, text: &str, modules: &[UserModuleSource]) -> Vec<Vec<u8>> {
-    fn visit(expr: &mut Expr, directory: &Path, all: &mut Vec<Vec<u8>>) {
+    let mut all = Vec::new();
+    visit_embedded(name, text, modules, |directory, path, is_directory| {
+        all.push(path.as_bytes().to_vec());
+        // What cannot be read is reported by the build.
+        for file in files(directory, path, is_directory).unwrap_or_default() {
+            all.push(file.name.into_bytes());
+            all.push(file.content);
+        }
+    });
+    all
+}
+
+/// Files that a build output must not replace, including files embedded by imports.
+pub fn embedded_paths(
+    name: &str,
+    text: &str,
+    modules: &[UserModuleSource],
+) -> Result<Vec<PathBuf>, String> {
+    let mut inputs = Ok(Vec::new());
+    visit_embedded(name, text, modules, |directory, path, is_directory| {
+        if let Ok(all) = &mut inputs {
+            match paths(directory, path, is_directory) {
+                Ok(files) => all.extend(files.into_iter().map(|(_, path)| path)),
+                Err(error) => inputs = Err(error),
+            }
+        }
+    });
+    inputs
+}
+
+fn visit_embedded(
+    name: &str,
+    text: &str,
+    modules: &[UserModuleSource],
+    mut found: impl FnMut(&Path, &str, bool),
+) {
+    fn visit(expr: &mut Expr, directory: &Path, found: &mut impl FnMut(&Path, &str, bool)) {
         if let Expr::Call {
             callee, arguments, ..
         } = &*expr
@@ -186,26 +236,19 @@ pub fn embedded_files(name: &str, text: &str, modules: &[UserModuleSource]) -> V
             && (name == FILE || name == DIRECTORY)
             && let [Expr::String { value: path, .. }] = &arguments[..]
         {
-            all.push(path.clone().into_bytes());
-            // What cannot be read is reported by the build.
-            for file in files(directory, path, name == DIRECTORY).unwrap_or_default() {
-                all.push(file.name.into_bytes());
-                all.push(file.content);
-            }
+            found(directory, path, name == DIRECTORY);
         }
-        expr.for_each_child_mut(&mut |child| visit(child, directory, all));
+        expr.for_each_child_mut(&mut |child| visit(child, directory, found));
     }
     let program = (text, directory_of(name));
     let modules = modules
         .iter()
         .map(|module| (module.source.as_str(), module.directory.clone()));
-    let mut all = Vec::new();
     for (text, directory) in std::iter::once(program).chain(modules) {
         if text.contains("embedded")
             && let Ok(mut expr) = parse_source(&SourceFile::new("", text))
         {
-            visit(&mut expr, &directory, &mut all);
+            visit(&mut expr, &directory, &mut found);
         }
     }
-    all
 }

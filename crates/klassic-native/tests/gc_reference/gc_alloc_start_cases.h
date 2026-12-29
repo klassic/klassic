@@ -100,7 +100,8 @@ static void gc_run_alloc_start_cases(AllocateStart step){
     assert(step(NULL,&f->q)==GC_ALLOC_INVALID&&step(&f->into.h.ctx,NULL)==GC_ALLOC_INVALID);
     assert(step((void *)((char *)&f->into.h.ctx+1),&f->q)==GC_ALLOC_INVALID);
     assert(step(&f->into.h.ctx,(void *)((char *)&f->q+1))==GC_ALLOC_INVALID);
-    if(vectors)assert(!fclose(vectors));free(f);
+    if(vectors)assert(!fclose(vectors));
+    free(f);
     printf("allocation start %u C/candidate shape, reservation and failure cleanup cases PASS\n",count);
 }
 #endif

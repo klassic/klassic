@@ -17,6 +17,7 @@ macro_rules! println {
 }
 
 mod allocator;
+mod build_output;
 mod cache;
 mod cli;
 mod coverage;
@@ -36,6 +37,7 @@ mod reference;
 mod repair;
 mod search;
 mod setup;
+mod test_report;
 mod versions;
 mod workspace;
 
@@ -50,8 +52,6 @@ use cli::{
     ExecutionConfig, ParsedCommand, ProgramKind, RunAction, parse_command_line,
     render_command_line_error,
 };
-use klassic_native::application::{linux_application, macos_application, windows_application};
-use klassic_native::icon::Icon;
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
     UserModuleSource, compile_program, compile_source_with_prelude_and_modules_for_target,
@@ -73,55 +73,6 @@ fn write_executable_output(output: &Path, bytes: &[u8]) -> Result<(), u8> {
         return Err(1);
     }
     Ok(())
-}
-
-/// A program with windows, in the form that the system of `target` wants.
-fn write_application(
-    output: &Path,
-    bytes: Vec<u8>,
-    icon: Option<&Path>,
-    target: NativeTarget,
-) -> Result<(), u8> {
-    let icon = match icon {
-        Some(path) => {
-            let read = fs::read(path).map_err(|error| error.to_string());
-            let icon = read.and_then(|bytes| Icon::read(&bytes));
-            Some(icon.map_err(|error| report(format!("the icon {}: {error}", path.display())))?)
-        }
-        None => None,
-    };
-    match target {
-        NativeTarget::WindowsX86_64 => {
-            write_executable_output(output, &windows_application(bytes, icon.as_ref()))
-        }
-        NativeTarget::MacosAarch64 => {
-            let mut bundle = output.to_path_buf();
-            if output.extension().is_none_or(|ending| ending != "app") {
-                bundle.as_mut_os_string().push(".app");
-            }
-            let name = bundle.file_stem().unwrap_or_default().to_string_lossy();
-            let files = macos_application(&name, bytes, icon.as_ref());
-            for (at, (file, bytes)) in files.into_iter().enumerate() {
-                let path = bundle.join(file);
-                let directory = path.parent().unwrap_or(&bundle);
-                fs::create_dir_all(directory)
-                    .map_err(|error| report(format!("{}: {error}", directory.display())))?;
-                if at == 0 {
-                    // The system remembers the signature of a file that ran;
-                    // a new file is judged anew.
-                    let _ = fs::remove_file(&path);
-                    write_executable_output(&path, &bytes)?;
-                } else {
-                    fs::write(&path, bytes)
-                        .map_err(|error| report(format!("{}: {error}", path.display())))?;
-                }
-            }
-            Ok(())
-        }
-        NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64 => {
-            write_executable_output(output, &linux_application(bytes, icon.as_ref()))
-        }
-    }
 }
 
 /// The standard prelude is bundled into the compiler at build time. It is
@@ -238,6 +189,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
+    if command.config.gc_workers.is_some() && !direct_generational_build {
+        eprintln!("error: --gc-workers requires a direct --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_heap_options.is_some() && !direct_generational_build {
         eprintln!("error: GC heap bounds and delayed uncommit require a generational build");
         return Err(1);
@@ -262,6 +217,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         gc_epoch_stress: command.config.gc_epoch_stress,
         gc_hard_max: direct_hard_max,
         gc_soft_max: direct_heap_options.soft_max,
+        gc_workers: command.config.gc_workers,
         gc_live_limit: command.config.gc_live_limit,
         gc_young_rate_limit: command.config.gc_young_rate_limit,
         gc_allocation_rate_limit: command.config.gc_allocation_rate_limit,
@@ -273,9 +229,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         print_final_value: false,
         keep_variables,
     };
+    let mut build_inputs = Vec::new();
     let action = match command.action {
         RunAction::BuildProject { output, kind } => {
             let program = main_program()?;
+            build_inputs = program.project_files;
             let kind = match kind {
                 ProgramKind::Console => program.kind,
                 kind => kind,
@@ -325,21 +283,34 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 );
                 return Err(1);
             };
-            let user_modules = user_modules_for(&input, &text)?;
+            let found = modules::find_modules(&input, &text).map_err(|error| {
+                eprintln!("{error}");
+                1
+            })?;
+            let user_modules: Vec<_> = found
+                .into_iter()
+                .map(|found| {
+                    build_inputs.push(found.file);
+                    found.module
+                })
+                .collect();
+            let name = input.display().to_string();
             let bytes = compile_or_find(
                 Wanted::Executable,
-                &input.display().to_string(),
+                &name,
                 &text,
                 &user_modules,
                 native_config(target),
             )
             .report()?;
-            match kind {
-                ProgramKind::Console => write_executable_output(&output, &bytes),
-                ProgramKind::Windowed { icon } => {
-                    write_application(&output, bytes, icon.as_deref(), target)
-                }
+            if input != Path::new("-") {
+                build_inputs.push(input);
             }
+            build_inputs.extend(packages::source_project_files(&build_inputs).map_err(report)?);
+            build_inputs.extend(
+                klassic_native::embedded_paths(&name, &text, &user_modules).map_err(report)?,
+            );
+            build_output::write(output, kind, target, bytes, build_inputs)
         }
         RunAction::EvaluateExpression(expression) => {
             let target = run_target(&command.config)?;
@@ -415,16 +386,13 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let config = native_config(direct_target.unwrap_or_default());
             repair::rename(&path, line, &old, &new, config).map_err(report)
         }
-        RunAction::TestFiles {
-            paths,
-            name,
-            coverage,
-        } => {
+        RunAction::TestFiles { paths, options } => {
             let config = native_config(run_target(&command.config)?);
             let args = &command.script_args;
-            project::test(&paths, name.as_deref(), coverage, config, args)
+            project::test(&paths, &options, config, args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
+        RunAction::MigrateExports(paths) => project::migrate_exports(&paths),
         RunAction::DescribeModules { paths, form } => doc::doc(&paths, &form),
         RunAction::ListModules => {
             print!("{}", reference::modules());

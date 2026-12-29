@@ -21,7 +21,7 @@ static void heal_clone(HealFixture *d,const HealFixture *s){memcpy(d,s,sizeof(*d
 }
 static void heal_check(const HealFixture *before,const HealFixture *after,uint64_t result){
     HealFixture e;memcpy(&e,before,sizeof(e));
-    if(result==GC_HEAL_OK)atomic_store((_Atomic uint64_t *)(e.field.heap+48+e.q.byte_offset),e.q.desired);
+    if(result==GC_HEAL_OK)atomic_store((_Atomic uint64_t *)e.field.heap+store_word_index(48+e.q.byte_offset),e.q.desired);
     assert(!memcmp(&e,after,sizeof(e)));
 }
 static void heal_compare(HealFixture *a,GuardedHealer step,uint64_t expected){

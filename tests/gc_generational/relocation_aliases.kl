@@ -1,0 +1,31 @@
+enum Sample { case Value(n: Int, text: String) }
+def number(sample: Sample): Int = sample match {
+  case Value(n, text) => { assert(length(text) == 32768); n }
+}
+def grow(s: String, n: Int): String = if(n == 0) s else grow(s + s, n - 1)
+val seed = grow("x", 14)
+val slots = Array#new(2, Value(0, seed + seed))
+val view = slots
+mutable ready = false
+thread(() => {
+  val peer = slots
+  ready = true
+  mutable i = 1
+  while(i <= 128) {
+    while(number(peer[0]) < i) { () }
+    val read = peer[0]
+    assert(number(read) == i)
+    peer[1] = Value(i, seed + seed)
+    assert(number(read) == i)
+    i += 1
+  }
+})
+while(!ready) { () }
+mutable i = 1
+while(i <= 128) {
+  slots[0] = Value(i, seed + seed)
+  while(number(view[1]) < i) { () }
+  assert(number(view[1]) == i && number(slots[0]) == i)
+  i += 1
+}
+println(number(slots[1]))

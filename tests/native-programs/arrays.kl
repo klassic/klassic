@@ -96,7 +96,7 @@ def part3(): Unit = {
   a[1] = 9000000000L
   a[0] += 1
   println(a)
-  val b = Array#new(2, 0BY)
+  val b = Array#new(2, 0B)
   b[0] = 255
   println(b)
   val u: Array<UInt64> = Array#empty()

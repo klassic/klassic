@@ -580,7 +580,7 @@ fn runtime_error_inside_local_module_reports_module_source() {
     let main_path = dir.join("main.kl");
     fs::write(
         &helper_path,
-        "module helper\n\ndef dangerous(xs) = head(xs)\n",
+        "module helper\n\nexport def dangerous(xs: List<Int>): Int = head(xs)\n",
     )
     .expect("helper.kl should write");
     fs::write(
@@ -616,7 +616,7 @@ fn runtime_error_names_the_function_the_user_called() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:2:1"
+        "<stdlib std.list>:59:54: last: head expects a non-empty list\n  at <expression>:2:1"
     );
 }
 
@@ -654,7 +654,7 @@ fn runtime_error_through_wrapper_names_innermost_def() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
         stderr.trim_end(),
-        "<stdlib std.list>:54:52: last: head expects a non-empty list\n  at <expression>:3:1"
+        "<stdlib std.list>:59:54: last: head expects a non-empty list\n  at <expression>:3:1"
     );
 }
 
@@ -21421,17 +21421,17 @@ fn user_module_imports_resolve_from_neighboring_files() {
     fs::create_dir_all(dir.join("util")).expect("temp module dir should create");
     fs::write(
         dir.join("util/base.kl"),
-        "module util.base\n\nimport std.math.{mod}\n\ndef two() = 2\ndef parity(n) = mod(n, 2)\n",
+        "module util.base\n\nimport std.math.{mod}\n\nexport {\n  def two(): Int = 2\n  def parity(n: Int): Int = mod(n, 2)\n}\n",
     )
     .expect("module should write");
     fs::write(
         dir.join("liba.kl"),
-        "module liba\nimport util.base.{two}\n\ndef a() = two() + 10\n",
+        "module liba\nimport util.base.{two}\n\nexport def a(): Int = two() + 10\n",
     )
     .expect("module should write");
     fs::write(
         dir.join("libb.kl"),
-        "module libb\nimport util.base.{two, parity}\n\ndef b() = two() + 100 + parity(3)\n",
+        "module libb\nimport util.base.{two, parity}\n\nexport def b(): Int = two() + 100 + parity(3)\n",
     )
     .expect("module should write");
     let main_path = dir.join("main.kl");
@@ -21477,12 +21477,12 @@ fn user_module_imports_resolve_from_neighboring_files() {
 
     fs::write(
         dir.join("cyca.kl"),
-        "module cyca\nimport cycb.{f}\ndef g() = 1\n",
+        "module cyca\nimport cycb.{f}\nexport def g(): Int = 1\n",
     )
     .expect("module should write");
     fs::write(
         dir.join("cycb.kl"),
-        "module cycb\nimport cyca.{g}\ndef f() = 2\n",
+        "module cycb\nimport cyca.{g}\nexport def f(): Int = 2\n",
     )
     .expect("module should write");
     let cyc_main = dir.join("cyc.kl");
@@ -21514,49 +21514,51 @@ fn unset_switches_of_modules_leave_their_parts_out() {
         dir.join("shapes.kl"),
         r#"module shapes
 
-private mutable hasCircles = false
-private mutable hasSquares = false
-private mutable plain = true
-private mutable asked = 0
+mutable hasCircles = false
+mutable hasSquares = false
+mutable plain = true
+mutable asked = 0
 
-private def circles() = "part-circles"
-private def squares() = "part-squares"
-private def both() = "part-both"
-private def fancy() = "part-fancy"
-private def either() = "part-either"
+def circles() = "part-circles"
+def squares() = "part-squares"
+def both() = "part-both"
+def fancy() = "part-fancy"
+def either() = "part-either"
 
 // One switch by way of a function, and one that is only set where another is.
-private def anyShape(): Boolean = hasCircles || hasSquares
-private def ask(): Boolean = {
+def anyShape(): Boolean = hasCircles || hasSquares
+def ask(): Boolean = {
   asked += 1
   true
 }
 
-def useCircles(): Unit = {
-  hasCircles = true
-}
-def useSquares(): Unit = {
-  hasSquares = true
-  if(hasCircles) {
-    plain = false
+export {
+  def useCircles(): Unit = {
+    hasCircles = true
   }
-}
-def drawAll(): String = {
-  mutable drawn = "drawn"
-  if(hasCircles) {
-    drawn = drawn + " " + circles()
+  def useSquares(): Unit = {
+    hasSquares = true
+    if(hasCircles) {
+      plain = false
+    }
   }
-  drawn = drawn + " " + (if(!hasSquares) "none" else squares())
-  if(ask() && hasCircles && hasSquares) {
-    drawn = drawn + " " + both()
+  def drawAll(): String = {
+    mutable drawn = "drawn"
+    if(hasCircles) {
+      drawn = drawn + " " + circles()
+    }
+    drawn = drawn + " " + (if(!hasSquares) "none" else squares())
+    if(ask() && hasCircles && hasSquares) {
+      drawn = drawn + " " + both()
+    }
+    if(anyShape() && either().length() > 0) {
+      drawn = drawn + " some"
+    }
+    if(!plain) {
+      drawn = drawn + " " + fancy()
+    }
+    drawn + " #{asked}"
   }
-  if(anyShape() && either().length() > 0) {
-    drawn = drawn + " some"
-  }
-  if(!plain) {
-    drawn = drawn + " " + fancy()
-  }
-  drawn + " #{asked}"
 }
 "#,
     )
@@ -21645,12 +21647,25 @@ fn native_isolates_same_named_module_defs() {
     fs::create_dir_all(&dir).expect("temp module dir should create");
     fs::write(
         dir.join("alpha.kl"),
-        "module alpha\ndef filter(xs, keep) = if(isEmpty(xs)) [] else if(keep) cons(head(xs))(filter(tail(xs), keep)) else filter(tail(xs), keep)\ndef count(xs) = size(xs)\ndef useAlpha(xs) = count(filter(xs, true))\n",
+        r#"module alpha
+export {
+  def filter(xs: List<Int>, keep: Boolean): List<Int> =
+    if(isEmpty(xs)) [] else if(keep) cons(head(xs))(filter(tail(xs), keep)) else filter(tail(xs), keep)
+  def count(xs: List<Int>): Int = size(xs)
+  def useAlpha(xs: List<Int>): Int = count(filter(xs, true))
+}
+"#,
     )
     .expect("module should write");
     fs::write(
         dir.join("beta.kl"),
-        "module beta\ndef filter(s) = toUpperCase(s)\ndef count(s, c) = length(s) + c\ndef useBeta(s) = filter(s)\n",
+        r#"module beta
+export {
+  def filter(s: String): String = toUpperCase(s)
+  def count(s: String, c: Int): Int = length(s) + c
+  def useBeta(s: String): String = filter(s)
+}
+"#,
     )
     .expect("module should write");
     let main_path = dir.join("main.kl");
@@ -22310,6 +22325,7 @@ fn windows_gc_stress_and_poison_stay_correct() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-stress",
             "--gc-log",
             "--gc-poison",
@@ -28129,6 +28145,8 @@ fn build_target_windows_x86_64_emits_pe() {
             "PeekNamedPipe",
             "AcquireSRWLockExclusive",
             "ReleaseSRWLockExclusive",
+            "GetCurrentThread",
+            "GetThreadTimes",
             "GetFileType",
             "GetCurrentProcess",
             "GetProcessAffinityMask",
@@ -31658,6 +31676,53 @@ fn std_csv_parses_and_formats_documents() {
     );
 }
 
+#[test]
+fn std_csv_typed_rows_keep_column_order_and_report_bad_records() {
+    let source = r#"import std.csv
+import std.result.{attempt}
+
+record Row { id: String; name: String }
+val rows: List<Row> = decodeCsv(StandardInput#all())
+println(rows == [Row { id = "A"; name = "Anne \"J\", Jr." }, Row { id = "B"; name = "Bob\r\nSmith" }])
+val again: List<Row> = decodeCsv(encodeCsv(rows))
+println(again == rows)
+
+val first = %["id": "A", "name": "Anne"]
+print(encodeCsv([first, %["name": "Bob", "id": "B"]]))
+println(attempt(() => encodeCsv([first, %["id": "B"]])))
+println(attempt(() => encodeCsv([first, first, %["id": "B", "name": "Bob", "age": "23"]])))
+
+def read(text: String): List<Row> = decodeCsv(text)
+val start = "id,name\nA,\"two\nlines\"\n"
+println(attempt(() => read(start + "B,\"hey\"there\n")))
+println(attempt(() => read(start + "B,h\"ey\n")))
+println(attempt(() => read(start + "B,\"incomplete\nBob\n")))
+println(attempt(() => read("id,\"name\n")))
+println(parse("\"hey\"there\n"))
+println(parseLine("\"incomplete"))
+"#;
+    let output = run_expression_with_stdin(
+        source,
+        "\u{feff}id,name\r\nA,\"Anne \"\"J\"\", Jr.\"\r\nB,\"Bob\r\nSmith\"\r\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "true\ntrue\nid,name\nA,Anne\nB,Bob\n\
+         Err(row 2: missing column name)\n\
+         Err(row 3: extra column age)\n\
+         Err(row 2, field 2: unexpected text after closing quote)\n\
+         Err(row 2, field 2: quote in unquoted field)\n\
+         Err(row 2, field 2: unterminated quoted field)\n\
+         Err(header, field 2: unterminated quoted field)\n\
+         [[hey]]\n[incomplete]\n()\n"
+    );
+}
+
 /// `@deprecated` defs build and run, and each use in the user's code is
 /// reported on stderr with its position and message. Bodies of other
 /// deprecated defs and shadowing user bindings are not reported.
@@ -31720,7 +31785,7 @@ fn deprecated_module_export_warns_through_imports() {
     fs::create_dir_all(&dir).expect("temp dir should be created");
     fs::write(
         dir.join("util.kl"),
-        "module util\n\n@deprecated(\"use newer\")\ndef older(x: Int): Int = x + 1\ndef newer(x: Int): Int = x + 2\n",
+        "module util\n\nexport {\n  @deprecated(\"use newer\")\n  def older(x: Int): Int = x + 1\n  def newer(x: Int): Int = x + 2\n}\n",
     )
     .expect("module should write");
     let cases = [

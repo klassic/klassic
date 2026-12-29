@@ -1,4 +1,4 @@
-# Klassic
+# <img src="./assets/pico/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
 
 <table>
   <tr>
@@ -246,6 +246,10 @@ cargo test
 ```
 
 コンパイラを構成するクレートは `crates/`、サンプルプログラムは `test-programs/`、Klassic の本の原稿は `docs/book/` にあります。
+
+## マスコットの Pico
+
+[Pico（ピコ）](assets/pico/) は北海道のシマエナガです。オレンジ色の羽をよく見ると、Klassic の REPL でおなじみの `>` が隠れています。
 
 ## ライセンス
 

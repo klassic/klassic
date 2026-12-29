@@ -95,10 +95,28 @@ mod tests {
         preserved();
     }
     #[test]
+    fn standalone_module_keeps_private_methods_and_definitions_local() {
+        let module = ast("module local_methods\n\
+             extension (this: Int) { def secret(): Int = this + 1 }\n\
+             def helper(n: Int): Int = n.secret()\n\
+             export def run(n: Int): Int = helper(n)");
+        let allowed = ast("import local_methods\nrun(1)");
+        typecheck_programs_isolated(&[&module, &allowed]).unwrap();
+        for bad in ["helper(1)", "1.secret()"] {
+            let entry = ast(&format!("import local_methods\n{bad}"));
+            assert_eq!(
+                typecheck_programs_isolated(&[&module, &entry])
+                    .unwrap_err()
+                    .0,
+                1
+            );
+        }
+    }
+    #[test]
     fn ordered_module_bundle_restores_session_on_success_and_error() {
         let _outer = UserTypesGuard::enter();
         seed();
-        let module = ast("module isolated_bundle\ndef introduced(n: Int): Int = n + 1");
+        let module = ast("module isolated_bundle\nexport def introduced(n: Int): Int = n + 1");
         let entry = ast("import isolated_bundle as M\nM#introduced(41)");
         typecheck_programs_isolated(&[&module, &entry]).unwrap();
         preserved();

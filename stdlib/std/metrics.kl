@@ -14,10 +14,10 @@ import std.concurrent
 
 // The numbers for one choice of labels. Of a histogram: how many values each bucket got,
 // the last one all above the bounds, and then the sum of the values.
-record MetricSeries { labels: List<String>; numbers: Array<Double> }
+export record MetricSeries { labels: List<String>; numbers: Array<Double> }
 
 // `read` has a function if a metric asks for its value when it is written.
-record Metric {
+export record Metric {
   name: String
   help: String
   kind: String
@@ -29,23 +29,25 @@ record Metric {
   lock: Lock
 }
 
-record Metrics { families: Array<Metric>; lock: Lock }
+export {
+  record Metrics { families: Array<Metric>; lock: Lock }
 
-// A number that only grows, such as that of the requests answered.
-record Counter { metric: Metric }
+  // A number that only grows, such as that of the requests answered.
+  record Counter { metric: Metric }
 
-// A number that goes up and down, such as that of the connections open now.
-record Gauge { metric: Metric }
+  // A number that goes up and down, such as that of the connections open now.
+  record Gauge { metric: Metric }
 
-// How values are distributed, such as the times that requests take.
-record Histogram { metric: Metric }
+  // How values are distributed, such as the times that requests take.
+  record Histogram { metric: Metric }
 
-def metrics(): Metrics = Metrics { families = Array#empty(); lock = lock() }
+  def metrics(): Metrics = Metrics { families = Array#empty(); lock = lock() }
 
-// The bounds that suit the seconds a request takes.
-val secondsBounds: List<Double> = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+  // The bounds that suit the seconds a request takes.
+  val secondsBounds: List<Double> = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+}
 
-private def metricIsName(text: String, colons: Boolean): Boolean = {
+def metricIsName(text: String, colons: Boolean): Boolean = {
   val n = String#byteLength(text)
   mutable i = 0
   while(i < n) {
@@ -57,9 +59,9 @@ private def metricIsName(text: String, colons: Boolean): Boolean = {
   n > 0
 }
 
-private def metricFail(metric: Metric, what: String): 'a = __fail("the metric `#{metric.name}` #{what}")
+def metricFail(metric: Metric, what: String): 'a = __fail("the metric `#{metric.name}` #{what}")
 
-private def metricAdd(all: Metrics, name: String, help: String, kind: String, labels: List<String>, bounds: Array<Double>, read: Array<() => Double>): Metric = {
+def metricAdd(all: Metrics, name: String, help: String, kind: String, labels: List<String>, bounds: Array<Double>, read: Array<() => Double>): Metric = {
   if(!metricIsName(name, true)) __fail("`#{name}` is no name for a metric: it has letters, digits, `_` and `:`")
   mutable known: Set<String> = %()
   foreach(label in labels) {
@@ -91,7 +93,7 @@ private def metricAdd(all: Metrics, name: String, help: String, kind: String, la
 }
 
 // The numbers for `labels`; the lock is held.
-private def metricSeries(metric: Metric, labels: List<String>): Array<Double> = {
+def metricSeries(metric: Metric, labels: List<String>): Array<Double> = {
   if(isEmpty(labels) && metric.series.size() == 1 && isEmpty(metric.labels)) return metric.series[0].numbers
   val at = Map#get(metric.places[0], labels)
   if(at != null) return metric.series[at].numbers
@@ -103,18 +105,18 @@ private def metricSeries(metric: Metric, labels: List<String>): Array<Double> = 
 }
 
 // The number at `index`, which is 0 for labels that nothing was counted for.
-private def metricRead(metric: Metric, labels: List<String>, read: (Array<Double>) => Double): Double = metric.lock.hold(() => {
+def metricRead(metric: Metric, labels: List<String>, read: (Array<Double>) => Double): Double = metric.lock.hold(() => {
   if(size(labels) != size(metric.labels)) metricFail(metric, "has #{size(metric.labels)} labels, not #{size(labels)}")
   val at = Map#get(metric.places[0], labels)
   if(at != null) read(metric.series[at].numbers) else if(isEmpty(labels)) read(metric.series[0].numbers) else 0.0
 })
 
-private def metricChange(metric: Metric, labels: List<String>, change: (Array<Double>) => Unit): Unit =
+def metricChange(metric: Metric, labels: List<String>, change: (Array<Double>) => Unit): Unit =
   metric.lock.hold(() => change(metricSeries(metric, labels)))
 
-private def metricValue(metric: Metric, labels: List<String>): Double = metricRead(metric, labels, (numbers) => numbers[0])
+def metricValue(metric: Metric, labels: List<String>): Double = metricRead(metric, labels, (numbers) => numbers[0])
 
-extension (this: Metrics) {
+export extension (this: Metrics) {
   // By custom the name of a counter ends in `_total`. The same name, asked for again,
   // is the same metric.
   def counter(name: String, help: String, labels: List<String> = []): Counter =
@@ -149,7 +151,7 @@ extension (this: Metrics) {
   }
 }
 
-extension (this: Counter) {
+export extension (this: Counter) {
   def add(count: Double = 1.0, labels: List<String> = []): Unit = {
     if(!(count >= 0.0)) metricFail(this.metric, "is a counter, which never gets smaller")
     metricChange(this.metric, labels, (numbers) => { numbers[0] = numbers[0] + count })
@@ -158,14 +160,14 @@ extension (this: Counter) {
   def value(labels: List<String> = []): Double = metricValue(this.metric, labels)
 }
 
-extension (this: Gauge) {
+export extension (this: Gauge) {
   def set(value: Double, labels: List<String> = []): Unit = metricChange(this.metric, labels, (numbers) => { numbers[0] = value })
   def add(count: Double = 1.0, labels: List<String> = []): Unit = metricChange(this.metric, labels, (numbers) => { numbers[0] = numbers[0] + count })
   def subtract(count: Double = 1.0, labels: List<String> = []): Unit = this.add(0.0 - count, labels)
   def value(labels: List<String> = []): Double = metricValue(this.metric, labels)
 }
 
-extension (this: Histogram) {
+export extension (this: Histogram) {
   def observe(value: Double, labels: List<String> = []): Unit = {
     val bounds = this.metric.bounds
     mutable bucket = 0
@@ -198,15 +200,15 @@ extension (this: Histogram) {
 
 // ---------- the text ---------------------------------------------------------------------
 
-private def metricNumber(x: Double): String =
+def metricNumber(x: Double): String =
   if(x != x) "NaN"
   else if(x - x != 0.0) { if(x > 0.0) "+Inf" else "-Inf" }
   else if(x > -1000000000000000.0 && x < 1000000000000000.0 && double(long(x)) == x) toString(long(x))
   else toString(x)
 
-private def metricEscape(text: String): String = replaceAll(replaceAll(text, "\\", "\\\\"), "\n", "\\n")
+def metricEscape(text: String): String = replaceAll(replaceAll(text, "\\", "\\\\"), "\n", "\\n")
 
-private def metricLabels(names: List<String>, values: List<String>, le: String): String = {
+def metricLabels(names: List<String>, values: List<String>, le: String): String = {
   val parts: Array<String> = Array#empty()
   mutable left = values
   foreach(name in names) {
@@ -217,7 +219,7 @@ private def metricLabels(names: List<String>, values: List<String>, le: String):
   if(parts.size() == 0) "" else "{" + join(parts.toList(), ",") + "}"
 }
 
-private def metricWrite(out: Array<String>, metric: Metric): Unit = {
+def metricWrite(out: Array<String>, metric: Metric): Unit = {
   val name = metric.name
   if(metric.help != "") out.push("# HELP #{name} #{metricEscape(metric.help)}\n")
   out.push("# TYPE #{name} #{metric.kind}\n")

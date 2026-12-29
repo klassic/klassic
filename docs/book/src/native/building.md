@@ -11,6 +11,17 @@ klassic build path/to/program.kl -o program
 ./program
 ```
 
+Choose a separate output file. `build` refuses to overwrite the main source,
+an imported module, an embedded file or the input icon, even through a hard
+link. It also protects `klassic.toml` and `klassic.lock` in the projects
+these sources belong to, even when you name the main file explicitly.
+An existing output must be a regular file. Symbolic links are rejected.
+
+Klassic writes the new executable to a temporary file in the destination
+directory and sets its permissions before renaming it into place. If the
+build fails, the previous executable stays in place. For a macOS application,
+Klassic installs the resources before replacing the executable.
+
 A target-less `build` compiles for the **detected host**:
 
 | Host | Backend | Output |
@@ -40,6 +51,23 @@ type-check → proof-check pipeline for every command, then lowers a
 supported subset to machine code and writes the executable.
 `klassic file.kl` and `klassic -e` do the same for the host and run the
 result immediately.
+
+## Limiting garbage collection workers
+
+Use `klassic --gc-workers=2 build main.kl -o main` to limit a generational
+build to two collector threads. The limit is 1 through 4 and defaults to 4.
+It leaves the program's own threads alone. At 1 the primary worker also
+reclaims pages. At 2 a second worker can help with marking and reclamation.
+If this second worker cannot start, the primary worker still returns idle
+pages to the OS when `--gc-uncommit-delay-ms` is set.
+The third and fourth workers require at least four and five visible CPUs
+respectively. They help mark Old objects when the queue stays busy.
+
+Use `--gc-log-format=json` to check `primary_worker_started`, `reclaim_worker_started`,
+`scanner_started` and `mark_extra_started`. The `mark_helper_fields`
+counter records field visits by all helpers combined. The scanner and
+extra marker also report their contributions in `mark_scanner_fields`
+and `mark_extra_fields`.
 
 ## Programs with windows
 
@@ -76,12 +104,17 @@ program always gives the same file, byte by byte.
 
 These files are in `~/.cache/klassic` (or `$XDG_CACHE_HOME/klassic`) on Linux,
 `~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\klassic\cache` on
-Windows. They take up to 512 MiB, then those not used for the longest time go.
-Deleting the directory does no harm.
+Windows. When the entries take more than 512 MiB, Klassic removes the least
+recently used ones first. You can delete these entries at any time.
 
-`KLASSIC_CACHE` names another directory, which only you should be able to write
-to, since Klassic runs the programs in it. `KLASSIC_CACHE=off` builds everything
-again:
+`KLASSIC_CACHE` names another directory. Choose a private directory that only
+you can write to, since Klassic runs the programs in it. Cleanup checks the
+file name and cache contents before counting or removing an entry. It skips
+symbolic links and leaves other files alone, even those ending in `.built` or
+`.new`. A lock protects a temporary file while Klassic writes it. If a build
+stops partway through, a later build can remove the abandoned file.
+
+Set `KLASSIC_CACHE=off` to build everything again.
 
 ```bash
 KLASSIC_CACHE=off klassic build program.kl -o program
@@ -157,8 +190,8 @@ which it would otherwise show as addresses; `klassic debug --script` prints
 where that is:
 
 ```text
-(gdb) source /home/me/.cache/klassic/0.15.0/klassic_debugger.py
-(lldb) command script import /home/me/.cache/klassic/0.15.0/klassic_debugger.py
+(gdb) source /home/me/.cache/klassic/0.16.0/klassic_debugger.py
+(lldb) command script import /home/me/.cache/klassic/0.16.0/klassic_debugger.py
 ```
 
 `break klassic.error` stops at run-time errors. For an editor that shows values

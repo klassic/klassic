@@ -21,17 +21,18 @@ use klassic_span::collections::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::fmt;
 
-pub use embedded::embedded_files;
+pub use embedded::{embedded_files, embedded_paths};
 use type_names::{TypeNames, Unit, unclear_message};
 
 use klassic_rewrite::rewrite_expression;
 use klassic_runtime::{
     STD_DNS_UNIX_SOURCE, STD_DNS_WINDOWS_SOURCE, STD_FILE_LINUX_SOURCE, STD_FILE_MACOS_SOURCE,
-    STD_FILE_WINDOWS_SOURCE, STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE,
-    STD_NET_LINUX_SOURCE, STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_PARALLEL_LINUX_SOURCE,
+    STD_FILE_WINDOWS_SOURCE, STD_FONT_LINUX_SOURCE, STD_FONT_MACOS_SOURCE, STD_FONT_WIN32_SOURCE,
+    STD_GUI_APPKIT_SOURCE, STD_GUI_GTK_SOURCE, STD_GUI_WIN32_SOURCE, STD_NET_LINUX_SOURCE,
+    STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_PARALLEL_LINUX_SOURCE,
     STD_PARALLEL_MACOS_SOURCE, STD_PARALLEL_WINDOWS_SOURCE, STD_TERMINAL_LINUX_SOURCE,
     STD_TERMINAL_MACOS_SOURCE, STD_TERMINAL_WINDOWS_SOURCE, STD_TLS_UNIX_SOURCE,
-    STD_TLS_WINDOWS_SOURCE, STDLIB_MODULES,
+    STD_TLS_WINDOWS_SOURCE, STD_WINDOWS_UNIX_SOURCE, STD_WINDOWS_WIN32_SOURCE, STDLIB_MODULES,
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
@@ -83,6 +84,9 @@ pub struct NativeCompilerConfig {
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark
     /// triggers (`gc_codegen::production::HeapBounds`).
     pub gc_soft_max: u64,
+    /// Maximum GC workers on a direct generational build (1..=4).
+    /// CPU availability and the mark backlog still govern participation.
+    pub gc_workers: Option<u8>,
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
     pub gc_allocation_rate_limit: u64,
@@ -761,8 +765,6 @@ pub fn compile_source_with_prelude_for_target(
 }
 
 /// The program, its modules, and what they import from the standard library.
-/// The imports are read from the lines, since nothing is parsed yet: one found
-/// in a comment only adds functions that nothing reaches.
 fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec<&'a str> {
     let mut texts = vec![program.user];
     texts.extend(program.modules.iter().map(|module| module.source.as_str()));
@@ -774,22 +776,15 @@ fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec
     let mut seen = HashSet::default();
     let mut next = 0;
     while next < texts.len() {
-        for line in texts[next].lines() {
-            let Some(imported) = line.trim_start().strip_prefix("import ") else {
-                continue;
-            };
-            let path = imported
-                .trim_start()
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-                .next()
-                .unwrap_or_default();
+        for (path, _) in klassic_syntax::module_paths(texts[next]).imports {
             // `std.math.sin` names a member of `std.math`.
-            let module = path.trim_end_matches('.');
+            let module = path.as_str();
             let outer = module.rsplit_once('.').map_or("", |(outer, _)| outer);
             for path in [module, outer] {
                 if let Some(source) = stdlib_module_source(path)
-                    && seen.insert(path)
+                    && !seen.contains(path)
                 {
+                    seen.insert(path.to_owned());
                     texts.push(source);
                 }
             }
@@ -1223,11 +1218,7 @@ fn resolve_names(
     }
     // With modules to take, the program has been looked at before.
     if taken.is_empty() {
-        warnings.extend(deprecation::deprecation_warnings(
-            &expr,
-            prelude_offset,
-            &modules,
-        ));
+        warnings.extend(deprecation::deprecation_warnings(&expr, view, &modules));
         warnings.extend(lints::warnings(&expr, source, view, &modules));
     }
     everyday::import_taken(&mut expr, &mut modules, taken, prelude_offset);
@@ -1586,23 +1577,31 @@ fn module_own_names(parsed: &Expr) -> Vec<String> {
     names
 }
 
-/// Reject `private` in a file that is no module.
+/// Visibility modifiers require a module, including in an entry file.
 fn require_module_header(parsed: &Expr) -> Result<(), Diagnostic> {
     let items = match parsed {
         Expr::Block { expressions, .. } => expressions.as_slice(),
         single => std::slice::from_ref(single),
     };
     match items.first() {
-        Some(Expr::ModuleHeader { name, span, .. }) if name.is_empty() => Err(Diagnostic::parse(
-            *span,
-            "`private` hides a definition of a module, and this file has no `module name` on \
-             its first line",
-        )),
+        Some(Expr::ModuleHeader {
+            name,
+            span,
+            private_at,
+            ..
+        }) if name.is_empty() => {
+            let message = if private_at.first() == Some(span) {
+                "`private` hides a definition of a module, and this file has no `module name` on its first line"
+            } else {
+                "`export` needs a module. Put `module name` on the first line of the file"
+            };
+            Err(Diagnostic::parse(*span, message))
+        }
         _ => Ok(()),
     }
 }
 
-/// What a module defines with `private`.
+/// Module-level names outside an export.
 fn private_names(parsed: &Expr) -> Vec<String> {
     let header = match parsed {
         Expr::Block { expressions, .. } => expressions.first(),
@@ -1624,6 +1623,9 @@ fn module_free_def_names(parsed: &Expr) -> Vec<String> {
     };
     let names = items.iter().filter_map(|item| match item {
         Expr::DefDecl { name, .. } => Some(name.clone()),
+        Expr::AxiomDeclaration { name, .. } | Expr::TheoremDeclaration { name, .. } => {
+            Some(name.to_string())
+        }
         _ => None,
     });
     names.collect()
@@ -1636,6 +1638,9 @@ fn module_member_names(path: &str, parsed: &Expr) -> Vec<String> {
     fn collect(expr: &Expr, out: &mut Vec<String>) {
         match expr {
             Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => out.push(name.clone()),
+            Expr::AxiomDeclaration { name, .. } | Expr::TheoremDeclaration { name, .. } => {
+                out.push(name.to_string())
+            }
             Expr::EnumDeclaration { name, variants, .. } => {
                 for variant in variants {
                     out.push(variant.name.clone());
@@ -1877,7 +1882,9 @@ impl RenameScope {
 }
 
 fn private_message(path: &str, name: &str) -> String {
-    format!("`{name}` is private to the module `{path}`")
+    format!(
+        "`{name}` is private to the module `{path}`. Put its declaration in `export {{ ... }}` to make it public"
+    )
 }
 
 /// The names bound around an expression. A scope holds only its own, since each
@@ -1913,6 +1920,26 @@ impl<'a> Locals<'a> {
 /// names so a local never shadows into a mangled rewrite.
 fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Expr {
     match expr {
+        // Proof names and the references in their propositions follow the same
+        // module boundary as functions. A proof parameter can shadow an import.
+        mut proof @ (Expr::TheoremDeclaration { .. } | Expr::AxiomDeclaration { .. }) => {
+            let mut inner = Locals::inside(locals);
+            if let Expr::TheoremDeclaration { name, params, .. }
+            | Expr::AxiomDeclaration { name, params, .. } = &mut proof
+            {
+                if !locals.contains(name)
+                    && let Some(whole) = scope.own.get(name.as_str())
+                {
+                    **name = whole.clone();
+                }
+                inner.names.extend(params.iter().cloned());
+            }
+            proof.for_each_child_mut(&mut |part| {
+                let old = std::mem::replace(part, Expr::Unit { span: part.span() });
+                *part = rename_scope_expr(old, scope, &inner);
+            });
+            proof
+        }
         // Inlined imports vanish (they were spliced as decls already).
         Expr::Import { path, span, .. } if scope.inlined.contains(&path) => Expr::Block {
             expressions: Vec::new(),
@@ -2166,10 +2193,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using,
             body: Box::new(rename_scope_expr(*body, scope, locals)),
             cleanup: Box::new(rename_scope_expr(*cleanup, scope, locals)),
             span,
@@ -2231,12 +2260,14 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         },
         Expr::ExtensionDeclaration {
+            private_to,
             type_params,
             this_name,
             receiver_type,
             methods,
             span,
         } => Expr::ExtensionDeclaration {
+            private_to,
             type_params,
             this_name: this_name.clone(),
             receiver_type,
@@ -2247,15 +2278,15 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         },
         Expr::InstanceDeclaration {
+            private_to,
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods,
             span,
         } => Expr::InstanceDeclaration {
+            private_to,
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods: methods
@@ -2451,6 +2482,18 @@ fn inline_module_imports(
     let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::default();
     for module in modules {
         let parsed = prepare(module.parsed?, module.base, view)?;
+        if !matches!(
+            deprecation::top_level(&parsed).first(),
+            Some(Expr::ModuleHeader { .. })
+        ) {
+            return Err(Diagnostic::compile(
+                parsed.span(),
+                format!(
+                    "an imported file must start with `module {}` before it can export declarations",
+                    module.path
+                ),
+            ));
+        }
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, &user_paths, &mut own);
         module_imports.insert(module.path.clone(), own);
@@ -2500,8 +2543,7 @@ fn inline_module_imports(
         /// The library that `std.sqlite` names. Windows and macOS have the same
         /// one by names of their own.
         const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
-        // `std.dns`, `std.file`, `std.gui`, `std.net`, `std.parallel`, `std.terminal`
-        // and `std.tls` are written per system.
+        // Select the target's implementation, including when cross-compiling.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
@@ -2518,6 +2560,11 @@ fn inline_module_imports(
             }
             ("std.file", NativeTarget::WindowsX86_64) => STD_FILE_WINDOWS_SOURCE,
             ("std.file", NativeTarget::MacosAarch64) => STD_FILE_MACOS_SOURCE,
+            ("std.font", NativeTarget::WindowsX86_64) => STD_FONT_WIN32_SOURCE,
+            ("std.font", NativeTarget::MacosAarch64) => STD_FONT_MACOS_SOURCE,
+            ("std.font", _) => STD_FONT_LINUX_SOURCE,
+            ("std.windows", NativeTarget::WindowsX86_64) => STD_WINDOWS_WIN32_SOURCE,
+            ("std.windows", _) => STD_WINDOWS_UNIX_SOURCE,
             ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_NET_LINUX_SOURCE
             }
@@ -3133,10 +3180,12 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         },
         Expr::Cleanup {
+            using,
             body,
             cleanup,
             span,
         } => Expr::Cleanup {
+            using,
             body: Box::new(desugar_extensions_with(*body, registry)),
             cleanup: Box::new(desugar_extensions_with(*cleanup, registry)),
             span,

@@ -323,6 +323,9 @@ pub trait PortableAsm {
     /// rather than a syscall op plus portable arithmetic. Clobbers scratch
     /// registers (V0/V1/V8 on x86-64) like any subroutine-free helper.
     fn plat_read_monotonic_ns(&mut self);
+    /// Cumulative CPU time of the calling thread in ns, or u64::MAX if
+    /// unavailable. Worker loops only. May overwrite volatile registers.
+    fn plat_read_thread_cpu_ns(&mut self);
     /// Read the architectural cycle counter into `V0` (x86-64 `rdtsc`,
     /// AArch64 `mrs cntvct_el0`): a few cycles, no system call. Only the
     /// pacing deadlines read it (`production/pace.rs`). Clobbers V2 on
@@ -717,6 +720,9 @@ impl PortableAsm for crate::X64Runtime {
     }
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_read_monotonic_ns_to_rax();
+    }
+    fn plat_read_thread_cpu_ns(&mut self) {
+        self.emit_thread_cpu_ns_to_rax();
     }
     fn read_cycle_counter(&mut self) {
         self.asm.bytes(&[0x0f, 0x31]); // rdtsc -> edx:eax

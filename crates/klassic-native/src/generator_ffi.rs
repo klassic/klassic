@@ -3,7 +3,7 @@
 //! `extern "library" def ...` is a function whose body is
 //! `__extern(library, symbol, signature, parameters...)`. Numbers pass as
 //! they are; a `String` argument is copied out of the managed heap, with a
-//! zero byte after it, into one buffer that the next foreign call reuses, so
+//! zero byte after it, into storage owned by the current call, so
 //! a library must copy what it wants to keep. A collection may run while the
 //! foreign function does.
 //!
@@ -27,7 +27,7 @@ use super::generator_closures::ClosureSet;
 use super::{Emitter, ErrorSite, FunctionInfo, ListElem, ValueType, unsupported};
 use crate::foreign_abi::{CStruct, CType, Convention, ForeignArg, Signature, StructResult};
 use crate::machine::{
-    Address, BranchKind, Cond, ForeignFunction, Label, Machine, Reg, THREAD_REGISTER_CELLS,
+    Address, BranchKind, Cond, ForeignFunction, Label, Machine, NetCall, Reg, THREAD_REGISTER_CELLS,
 };
 use crate::portable_asm::{self, PortableAsm};
 use crate::root_lifetimes::Event;
@@ -81,6 +81,15 @@ impl<M: Machine> Default for ForeignState<M> {
             registers: None,
         }
     }
+}
+
+/// Frame offsets for the current call. The cursor is a native address;
+/// a nonzero mapping is owned exclusively by this call.
+struct TextArea {
+    cursor: u32,
+    previous: u32,
+    mapping: u32,
+    length: u32,
 }
 
 /// An argument on its way: what C gets, and the frame slot that holds the
@@ -402,18 +411,10 @@ impl<M: Machine> Emitter<M> {
                 _ => None,
             })
             .collect();
-        let has_text = arguments
+        let text = arguments
             .iter()
-            .any(|(argument, _)| matches!(argument, Argument::Text));
-        let used = self.reserve_locals(8);
-        if has_text {
-            // A function that C calls can make a foreign call itself, while
-            // the strings of the one around it are still in use.
-            let cell = self.text_used();
-            self.load_cell_address(Reg::X1, cell);
-            self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
-            self.store_slot(Reg::X0, used);
-        }
+            .any(|(arg, _)| matches!(arg, Argument::Text))
+            .then(|| self.prepare_foreign_text(&arguments));
         let threads = self.thread_routines();
         self.asm.save_link();
         let mut passed = Vec::with_capacity(arguments.len() + 1);
@@ -436,7 +437,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 Argument::Text => {
                     self.load_slot(Reg::X0, slot);
-                    self.emit_text_argument(used);
+                    self.emit_text_argument(text.as_ref().unwrap().cursor);
                     ForeignArg::Word(8)
                 }
                 Argument::Struct(layout, buffer) => {
@@ -469,22 +470,11 @@ impl<M: Machine> Emitter<M> {
             self.asm.str_imm(Reg::X0, Reg::X1, 0);
             outer.push((current, saved));
         }
-        let mut text_before = None;
         // A lasting function can be called by any foreign one.
         let calls_back = !functions.is_empty() || self.foreign.lasting.is_some();
         if calls_back {
             let registers = self.thread_registers();
             self.asm.keep_thread_registers(registers);
-            if has_text {
-                let saved = self.reserve_locals(8);
-                let cell = self.text_used();
-                self.load_cell_address(Reg::X1, cell);
-                self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
-                self.store_slot(Reg::X0, saved);
-                self.load_slot(Reg::X0, used);
-                self.asm.str_imm(Reg::X0, Reg::X1, 0);
-                text_before = Some((cell, saved));
-            }
         }
         if let Some(threads) = threads {
             self.asm.branch(threads.block, BranchKind::Link);
@@ -522,7 +512,7 @@ impl<M: Machine> Emitter<M> {
             if let Some(threads) = threads {
                 self.asm.branch(threads.unblock, BranchKind::Link);
             }
-            for (cell, saved) in outer.into_iter().chain(text_before) {
+            for (cell, saved) in outer {
                 self.load_slot(Reg::X0, saved);
                 self.load_cell_address(Reg::X1, cell);
                 self.asm.str_imm(Reg::X0, Reg::X1, 0);
@@ -551,6 +541,11 @@ impl<M: Machine> Emitter<M> {
                 value_type(number).ok_or_else(|| unsupported(span, "this foreign result"))?
             }
         };
+        // A returned C string can point into an argument (e.g. strchr).
+        // Its managed copy must be complete before we give up that storage.
+        if let Some(text) = text {
+            self.release_foreign_text(text);
+        }
         self.close_temp_roots(mark);
         Ok(ty)
     }
@@ -888,31 +883,98 @@ impl<M: Machine> Emitter<M> {
         self.asm.return_to_library(count, float);
     }
 
-    /// Replace the string object in x0 (or null) by the address of a copy of
-    /// its bytes with a zero after them. The slot at `used` counts how much
-    /// of the buffer this call's arguments have taken.
-    fn emit_text_argument(&mut self, used: u32) {
+    /// Measure all strings before exposing any pointers. Nested calls may use
+    /// the unused tail of the shared buffer or get their own temporary mapping.
+    fn prepare_foreign_text(&mut self, arguments: &[(Argument, u32)]) -> TextArea {
+        let area = TextArea {
+            cursor: self.reserve_locals(8),
+            previous: self.reserve_locals(8),
+            mapping: self.reserve_locals(8),
+            length: self.reserve_locals(8),
+        };
+        let shared = self.asm.new_label();
+        let ready = self.asm.new_label();
+        self.asm.mov_imm64(Reg::X2, 0);
+        for (arg, slot) in arguments {
+            if !matches!(arg, Argument::Text) {
+                continue;
+            }
+            let skip = self.asm.new_label();
+            self.load_slot(Reg::X0, *slot);
+            self.asm.branch(skip, BranchKind::CompareZero(Reg::X0));
+            self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
+            self.asm.add_reg(Reg::X2, Reg::X2, Reg::X1);
+            self.asm.add_reg_imm(Reg::X2, Reg::X2, 1);
+            self.asm.bind(skip);
+        }
+        let used = self.text_used();
+        self.load_cell_address(Reg::X1, used);
+        self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
+        self.store_slot(Reg::X0, area.previous);
+        self.asm.add_reg(Reg::X3, Reg::X0, Reg::X2);
+        self.asm.mov_imm64(Reg::X4, u64::from(TEXT_BYTES));
+        self.asm.cmp_reg(Reg::X3, Reg::X4);
+        self.asm.branch(shared, BranchKind::Conditional(Cond::Ls));
+
+        self.store_slot(Reg::X2, area.length);
+        self.asm.save_link();
+        self.asm.push(Reg::X2);
+        self.note(Event::Stop);
+        self.emit_net_call(NetCall::Allocate, 1);
+        let mapped = self.asm.new_label();
+        self.asm.cmp_imm(Reg::X0, 0);
+        self.asm.branch(mapped, BranchKind::Conditional(Cond::Gt));
+        self.emit_runtime_error("could not allocate space for foreign string arguments");
+        self.asm.bind(mapped);
+        self.store_slot(Reg::X0, area.mapping);
+        self.asm.branch(ready, BranchKind::Unconditional);
+
+        self.asm.bind(shared);
+        self.asm.str_imm(Reg::X3, Reg::X1, 0);
+        self.asm.mov_imm64(Reg::X2, 0);
+        self.store_slot(Reg::X2, area.mapping);
+        let buffer = self.text_buffer();
+        self.load_cell_address(Reg::X1, buffer);
+        self.asm.add_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.asm.bind(ready);
+        self.store_slot(Reg::X0, area.cursor);
+        area
+    }
+
+    fn release_foreign_text(&mut self, area: TextArea) {
         let done = self.asm.new_label();
-        let fits = self.asm.new_label();
+        let used = self.text_used();
+        self.load_cell_address(Reg::X1, used);
+        self.load_slot(Reg::X2, area.previous);
+        self.asm.str_imm(Reg::X2, Reg::X1, 0);
+        self.load_slot(Reg::X1, area.mapping);
+        self.asm.branch(done, BranchKind::CompareZero(Reg::X1));
+        // No safepoint between saving the managed result and restoring it.
+        self.asm.push(Reg::X0);
+        self.asm.save_link();
+        self.asm.push(Reg::X1);
+        self.load_slot(Reg::X0, area.length);
+        self.asm.push(Reg::X0);
+        self.asm.net_call(NetCall::Release, 2);
+        self.asm.add_sp_imm(32);
+        self.asm.restore_link();
+        self.asm.pop(Reg::X0);
+        self.asm.bind(done);
+    }
+
+    /// Replace the string object in x0 by the address of a zero-terminated
+    /// copy. Null passes through without taking any space.
+    fn emit_text_argument(&mut self, cursor: u32) {
+        let done = self.asm.new_label();
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0);
         self.asm.add_reg_imm(Reg::X6, Reg::X0, 8);
-        let buffer = self.text_buffer();
-        self.load_cell_address(Reg::X1, buffer);
-        self.load_slot(Reg::X3, used);
-        self.asm.add_reg(Reg::X7, Reg::X1, Reg::X3);
-        self.asm.add_reg(Reg::X3, Reg::X3, Reg::X2);
-        self.asm.add_reg_imm(Reg::X3, Reg::X3, 1);
-        self.asm.mov_imm64(Reg::X1, u64::from(TEXT_BYTES));
-        self.asm.cmp_reg(Reg::X3, Reg::X1);
-        self.asm.branch(fits, BranchKind::Conditional(Cond::Ls));
-        self.emit_runtime_error("the strings given to a foreign function are too long");
-        self.asm.bind(fits);
-        self.store_slot(Reg::X3, used);
+        self.load_slot(Reg::X7, cursor);
         self.asm.mov_reg(Reg::X0, Reg::X7);
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
         self.asm.mov_imm64(Reg::X3, 0);
         self.asm.strb_post_increment(Reg::X3, Reg::X7);
+        self.store_slot(Reg::X7, cursor);
         self.asm.bind(done);
     }
 

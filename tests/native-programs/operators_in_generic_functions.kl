@@ -15,7 +15,7 @@ def diff(a, b) = -(b - a)
 def onlyNumbers(a: 'a, b: 'a): 'a where Num<'a> = a - b
 println(twice(Vec { x = 1 }, Vec { x = 2 }))
 println(twice(1, 2)); println(twice("a", "b")); println(twice(1L, 2L)); println(twice([1], [2])); println(twice(0.5, 1.0))
-println(thrice(Vec { x = 1 }, Vec { x = 2 })); println(thrice(1BY, 2BY))
+println(thrice(Vec { x = 1 }, Vec { x = 2 })); println(thrice(1B, 2B))
 println(total([Vec { x = 1 }, Vec { x = 5 }], Vec { x = 0 })); println(total([1, 5], 0))
 println(big(Vec { x = 3 }, Vec { x = 2 })); println(big(3, 4)); println(big("x", "y"))
 println(diff(Vec { x = 3 }, Vec { x = 2 })); println(diff(3, 4)); println(onlyNumbers(3, 4))

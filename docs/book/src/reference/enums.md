@@ -48,8 +48,11 @@ println(describe(None))      // nothing
 A `match` has to take every value there can be, and the compiler names one that is
 missing. For numbers and strings that means an arm like `case _` at the end.
 
-The pattern variable names are local to each arm. Wildcard arms
-`case _ => ...` accept any variant and bind no fields.
+Pattern variables are local to each arm. As in a `val` declaration, a name
+can appear only once as a binding in a pattern, including its nested parts.
+To test whether two values are equal, write `case (x, y) if x == y`.
+The wildcard `_` binds nothing, so it can appear any number of times.
+An arm `case _ => ...` accepts any variant.
 
 An arm can have several patterns, with `|` between them. A name one of them
 binds has to be bound by all of them:
@@ -68,6 +71,12 @@ println(weight(Node(Leaf(1), Leaf(2), 7)))   // 7
 ```
 
 It works inside a pattern as well: `case Some(1 | 2)`, `case (0 | 1, "a" | "b")`.
+
+Arms are tried in order. A guard can fail, so `case Some(x) if x > 0` leaves
+room for a later `case Some(x)`. In the opposite order the guarded arm is
+unreachable and the compiler reports it. The same holds for a final `case _`
+after both `true` and `false` on a `Boolean`. On a `Boolean?` that last arm
+can still take `null`.
 
 `case null` matches a value that is not there, such as what a map gives for a
 key it does not have. In the arms behind it the value is no longer nullable:

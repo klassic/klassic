@@ -5,6 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../src/json.rs"]
+#[allow(dead_code)]
+mod json;
+
 /// A directory with these files, removed when the test is done.
 struct Project(PathBuf);
 
@@ -47,6 +51,21 @@ impl Project {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    // Read the original bytes. Normalizing path separators would also
+    // replace the backslashes in JSON escapes.
+    fn test_json(&self, args: &[&str], code: i32) -> json::Json {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(self.path())
+            .args(["test", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        json::Json::parse(&stdout).expect("one JSON report")
+    }
 }
 
 impl Drop for Project {
@@ -56,9 +75,9 @@ impl Drop for Project {
 }
 
 const TEXT_MODULE: &str = "module util.text\nimport util.mark\n\
-     def shout(s: String): String = marked(s) + \"!\"\n\
+     export def shout(s: String): String = marked(s) + \"!\"\n\
      @test def shouts() = assertResult(\"a?!\")(shout(\"a\"))\n";
-const MARK_MODULE: &str = "module util.mark\ndef marked(s: String): String = s + \"?\"\n";
+const MARK_MODULE: &str = "module util.mark\nexport def marked(s: String): String = s + \"?\"\n";
 
 /// What one file defines is unknown in the next, before its own definition
 /// of the name as well.
@@ -357,6 +376,210 @@ fn test_runs_each_test_on_its_own() {
 }
 
 #[test]
+fn test_discovers_attributes_with_whitespace_and_comments() {
+    let project = Project::new(
+        "test-attributes",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            ("b.kl", "@ test def fails_space() = assert(false)\n"),
+            (
+                "c.kl",
+                "@/*note*/test def fails_comment() = assert(false)\n",
+            ),
+            ("d.kl", "// @test\n/* @ test */\ndef unfinished(\n"),
+            ("e.kl", "val example = \"@test\"\ndef unfinished(\n"),
+            ("f.kl", "def unfinished(\n"),
+            ("g.kl", "val x = \"\\q @test\"\n"),
+        ],
+    );
+    for args in [
+        &["test"][..],
+        &["test", "--name", "fails"],
+        &["test", "--coverage"],
+    ] {
+        let (code, out, errors) = project.run(args);
+        assert_eq!((code, errors.as_str()), (Some(1), ""), "{args:?}: {out}");
+        assert!(out.contains("  FAIL  fails_space\n"), "{out}");
+        assert!(out.contains("  FAIL  fails_comment\n"), "{out}");
+        let passes = usize::from(!args.contains(&"--name"));
+        assert!(
+            out.contains(&format!("{passes} passed, 2 failed\n")),
+            "{out}"
+        );
+        assert_eq!(
+            out.contains("Lines run by the tests:"),
+            args.contains(&"--coverage")
+        );
+    }
+}
+
+#[test]
+fn test_reports_broken_test_files() {
+    let project = Project::new(
+        "test-attribute-errors",
+        &[
+            ("a.kl", "@ test def unfinished(\n"),
+            ("b.kl", "@/*note*/test def broken() = \"unfinished\n"),
+            ("c.kl", "val x = $\n@test def another() = ()\n"),
+            ("d.kl", "val x = \"\\q\"\n@ test def after_escape() = ()\n"),
+        ],
+    );
+    let (code, out, errors) = project.run(&["test"]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("4 files do not compile"), "{out}");
+    for path in ["a.kl:", "b.kl:", "c.kl:", "d.kl:"] {
+        assert!(errors.contains(path), "{errors}");
+    }
+    assert!(errors.contains("unsupported escape sequence"), "{errors}");
+}
+
+#[test]
+fn test_does_not_pass_when_an_unclosed_token_hides_a_test() {
+    let project = Project::new(
+        "test-unclosed",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            (
+                "b.kl",
+                "val label = \"unfinished\n@test def fails() = assert(false)\n",
+            ),
+            (
+                "c.kl",
+                "/* unfinished\n@ /* gap */ test def fails() = assert(false)\n",
+            ),
+            ("d.kl", "/* @test */\nval label = \"unfinished\n"),
+        ],
+    );
+    let result = project.test_json(&[], 1);
+    assert_eq!(result.at(&["ok"]), &json::Json::Bool(false));
+    assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+    let json::Json::Array(errors) = result.at(&["buildErrors"]) else {
+        panic!("{result}");
+    };
+    assert_eq!(errors.len(), 2, "{result}");
+    for path in ["b.kl", "c.kl"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.at(&["file"]).as_str() == Some(path)),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_json_keeps_failures_and_build_errors_distinct() {
+    use json::Json;
+    let project = Project::new(
+        "json-tests",
+        &[
+            (
+                "a.kl",
+                "@test def passes() = ()\n@test def fails() = { println(\"\\\"oops\\\"\\nline\"); assert(false) }\n",
+            ),
+            ("b.kl", "@test def broken() = nope\n"),
+        ],
+    );
+    let run = |args: &[&str], code| project.test_json(args, code);
+    for args in [&[][..], &["--coverage"]] {
+        let result = run(args, 1);
+        assert_eq!(result.at(&["ok"]), &Json::Bool(false));
+        assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+        assert_eq!(result.at(&["failed"]).as_index(), Some(1));
+        let Json::Array(tests) = result.at(&["tests"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].at(&["name"]).as_str(), Some("passes"));
+        assert_eq!(tests[0].at(&["passed"]), &Json::Bool(true));
+        assert_eq!(tests[1].at(&["name"]).as_str(), Some("fails"));
+        assert!(
+            tests[1]
+                .at(&["failure"])
+                .as_str()
+                .unwrap()
+                .starts_with("\"oops\"\nline\n")
+        );
+        let Json::Array(errors) = result.at(&["buildErrors"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].at(&["file"]).as_str(), Some("b.kl"));
+        assert!(
+            errors[0]
+                .at(&["message"])
+                .as_str()
+                .unwrap()
+                .contains("nope")
+        );
+    }
+    let filtered = run(&["--name", "passes"], 0);
+    assert_eq!(filtered.at(&["ok"]), &Json::Bool(true));
+    assert_eq!(filtered.at(&["failed"]).as_index(), Some(0));
+    let empty = run(&["--name", "nothing"], 1);
+    assert!(empty.at(&["error"]).as_str().unwrap().contains("nothing"));
+    assert_eq!(empty.at(&["tests"]), &Json::Array(vec![]));
+    let missing = run(&["missing.kl"], 1);
+    assert_eq!(missing.at(&["ok"]), &Json::Bool(false));
+}
+
+#[test]
+fn minimum_coverage_checks_entire_lines_and_untested_files() {
+    let project = Project::new(
+        "minimum-coverage",
+        &[
+            (
+                "calc.kl",
+                "def choose(n: Int): Int = if(n == 0) 1 else 2\ndef unused(): Int = 3\n\
+             @test def yes() = assert(choose(0) == 1)\n@test def no() = assert(choose(1) == 2)\n",
+            ),
+            ("empty.kl", "@test def empty() = ()\n"),
+            ("script.kl", "println(1)\n"),
+            ("bad.kl", "@test def bad() = assert(false)\n"),
+        ],
+    );
+    let (code, text, _) = project.run(&["test", "--min-coverage", "50", "calc.kl"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        text.contains("1 of 2 (50%)") && text.contains("meets the minimum of 50%"),
+        "{text}"
+    );
+    let (code, _, errors) = project.run(&["test", "--min-coverage", "51", "calc.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("at least 51%"), "{errors}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--name",
+        "yes",
+        "--json",
+        "--min-coverage",
+        "1",
+        "calc.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    let result = json::Json::parse(&text).unwrap();
+    let coverage = result.at(&["coverage"]);
+    assert_eq!(coverage.at(&["minimum"]).as_index(), Some(1));
+    assert_eq!(coverage.at(&["meetsMinimum"]), &json::Json::Bool(false));
+    assert_eq!(coverage.at(&["percent"]).as_index(), Some(0));
+    assert!(text.contains("\"missed\":[2],\"partial\":[1]"), "{text}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--min-coverage",
+        "1",
+        "--json",
+        "calc.kl",
+        "script.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("\"untested\":[\"script.kl\"]"), "{text}");
+    let minimum = |value: &str, file: &str| project.run(&["test", "--min-coverage", value, file]).0;
+    assert_eq!(minimum("1", "empty.kl"), Some(1));
+    assert_eq!(minimum("0", "empty.kl"), Some(0));
+    assert_eq!(minimum("0", "bad.kl"), Some(1));
+}
+
+#[test]
 fn coverage_names_the_lines_no_test_runs() {
     let project = Project::new(
         "coverage",
@@ -364,15 +587,15 @@ fn coverage_names_the_lines_no_test_runs() {
             (
                 "util/calc.kl",
                 "module util.calc\n\n\
-                 def fizz(n: Int): String =\n\
+                 export def fizz(n: Int): String =\n\
                  \x20 if(n % 3 == 0) \"Fizz\"\n\
                  \x20 else if(n % 5 == 0) \"Buzz\"\n\
                  \x20 else toString(n)\n\n\
-                 def never(x: Int): Int = {\n\
+                 export def never(x: Int): Int = {\n\
                  \x20 val y = x + 1\n\n\
                  \x20 y * 2\n\
                  }\n\n\
-                 def total(xs: List<Int>): Int = {\n\
+                 export def total(xs: List<Int>): Int = {\n\
                  \x20 mutable sum = 0\n\
                  \x20 foreach(x in xs) {\n\
                  \x20   if(x < 0) return -1\n\
@@ -421,7 +644,7 @@ fn coverage_names_the_lines_no_test_runs() {
 fn a_reader_may_stop_early() {
     // More than a pipe holds, so that the write meets the closed end for certain.
     let comment = "// A line about the function.\n".repeat(5000);
-    let text = format!("module long\n\n{comment}def twice(x: Int): Int = x + x\n");
+    let text = format!("module long\n\n{comment}export def twice(x: Int): Int = x + x\n");
     let project = Project::new("pipe", &[("long.kl", &text)]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_klassic"))
         .args(["doc", "long.kl"])
@@ -448,15 +671,15 @@ fn doc_describes_modules() {
                  import util.text\n\n\
                  // Not about `Point`.\n\n\
                  // A place.\n\
-                 record Point { x: Int; y: Int }\n\n\
-                 private def hidden(x) = x\n\
-                 // How far, `scale` times.\n\
-                 @deprecated(\"use `far`\")\n\
-                 def distance(a: Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
-                 def add(x, y) = x + y\n\
-                 val origin = Point { x = 0; y = 0 }\n\
+                 export record Point { x: Int; y: Int }\n\n\
+                 def hidden(x) = x\n\
+                 export {\n  // How far, `scale` times.\n\
+                 \x20 @deprecated(\"use `far`\")\n\
+                 \x20 def distance(a: Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
+                 \x20 def add(x: Int, y: Int): Int = x + y\n\
+                 \x20 val origin: Point = Point { x = 0; y = 0 }\n}\n\
                  @test def adds() = assertResult(3)(add(1, 2))\n\
-                 extension <a>(this: List<a>) {\n\
+                 export extension <a>(this: List<a>) {\n\
                  \x20 // The second one.\n\
                  \x20 def second() = head(tail(this))\n\
                  }\n",
@@ -464,7 +687,7 @@ fn doc_describes_modules() {
             ("util/text.kl", TEXT_MODULE),
             ("util/mark.kl", MARK_MODULE),
             ("program.kl", "// No module.\nprintln(1)\n"),
-            ("broken/a.kl", "module a\ndef f( = 1\n"),
+            ("broken/a.kl", "module a\nexport def f( = 1\n"),
         ],
     );
     let (code, out, errors) = project.run(&["doc", "geo.kl", "program.kl"]);
@@ -487,7 +710,7 @@ fn doc_describes_modules() {
          How far, `scale` times.\n\n\
          **Deprecated**: use `far`\n\n\
          ### add\n\n\
-         ```klassic\ndef add(x, y)\n// ('a, 'a) => 'a\n```\n\n\
+         ```klassic\ndef add(x: Int, y: Int): Int\n```\n\n\
          ## Methods of `List<a>`\n\n\
          ### second\n\n\
          ```klassic\ndef second()\n// () => a\n```\n\n\
@@ -626,11 +849,11 @@ fn modules_come_from_packages() {
             ),
             (
                 "shapes/shapes/square.kl",
-                "module shapes.square\nimport shapes.util\ndef area(x: Int): Int = times(x, x)\n",
+                "module shapes.square\nimport shapes.util\nexport def area(x: Int): Int = times(x, x)\n",
             ),
             (
                 "shapes/shapes/util.kl",
-                "module shapes.util\ndef times(a: Int, b: Int): Int = a * b\n",
+                "module shapes.util\nexport def times(a: Int, b: Int): Int = a * b\n",
             ),
             (
                 "text/klassic.toml",
@@ -638,11 +861,11 @@ fn modules_come_from_packages() {
             ),
             (
                 "text/src/shout.kl",
-                "module shout\nimport basics.{mark}\ndef shout(s: String): String = s + mark()\n",
+                "module shout\nimport basics.{mark}\nexport def shout(s: String): String = s + mark()\n",
             ),
             (
                 "basics/basics.kl",
-                "module basics\ndef mark(): String = \"!\"\n",
+                "module basics\nexport def mark(): String = \"!\"\n",
             ),
         ],
     );
@@ -668,7 +891,7 @@ fn modules_come_from_packages() {
     // The lock holds on to a commit, though the tag has moved.
     fs::write(
         basics.join("basics.kl"),
-        "module basics\ndef mark(): String = \"?\"\n",
+        "module basics\nexport def mark(): String = \"?\"\n",
     )
     .expect("source should write");
     commit(&basics, "v1");
@@ -681,7 +904,7 @@ fn modules_come_from_packages() {
     // A file next to the program goes first, two packages are at odds.
     fs::write(
         project.path().join("shapes/shout.kl"),
-        "module shout\ndef shout(s: String): String = s\n",
+        "module shout\nexport def shout(s: String): String = s\n",
     )
     .expect("source should write");
     let (status, _, stderr) = run();
@@ -696,6 +919,242 @@ fn modules_come_from_packages() {
     )
     .expect("source should be copied");
     assert_eq!(run().1, "16\nhi\n");
+}
+
+#[test]
+fn git_packages_are_checked_before_reuse() {
+    let project = Project::new(
+        "package-integrity",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n\
+                 local = { path = \"../local\" }\n",
+            ),
+            (
+                "app/main.kl",
+                "import text\nimport local\nprintln(greeting() + suffix())\n",
+            ),
+            (
+                "text/klassic.toml",
+                "[dependencies]\nbase = { git = \"../base\", version = \"1\" }\n",
+            ),
+            (
+                "text/text.kl",
+                "module text\nimport base\nexport def greeting(): String = hello()\n",
+            ),
+            (
+                "base/base.kl",
+                "module base\nexport def hello(): String = \"hi\"\n",
+            ),
+            (
+                "local/local.kl",
+                "module local\nexport def suffix(): String = \"!\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("base"), "v1.0.0");
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    let locked = ["fetch", "--locked"];
+    let good = |args: &[&str]| {
+        let (code, out, errors) = run(args);
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{args:?}: {out}");
+        out
+    };
+    good(&["fetch"]);
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let cached = |file: &str| {
+        fs::read_dir(root.join("app/.klassic/packages"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join(file))
+            .find(|file| file.is_file())
+            .unwrap()
+    };
+    let text = cached("text.kl");
+    let base = cached("base.kl");
+    let check = ["check", "main.kl"];
+    let rejected = |name: &str| {
+        for args in [&locked, &check] {
+            let (code, _, errors) = run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(errors.contains(&format!("package `{name}`")), "{errors}");
+            assert!(errors.contains("klassic fetch"), "{errors}");
+        }
+        assert_eq!(fs::read(&lock).unwrap(), before);
+    };
+
+    // Intact caches remain usable without either repository. A path
+    // dependency, unlike a checkout, can always be changed.
+    fs::rename(root.join("base"), root.join("base-away")).unwrap();
+    fs::rename(root.join("text"), root.join("text-away")).unwrap();
+    fs::write(
+        root.join("local/local.kl"),
+        "module local\nexport def suffix(): String = \"?\"\n",
+    )
+    .unwrap();
+    good(&locked);
+    assert_eq!(good(&["main.kl"]), "hi?\n");
+
+    let original = fs::read_to_string(&text).unwrap();
+    let changed = original.replace("hello()", "\"bye!\" ");
+    fs::write(&text, &changed).unwrap();
+    rejected("text");
+    assert_eq!(fs::read_to_string(&text).unwrap(), changed);
+    fs::write(&text, original).unwrap();
+
+    let original = fs::read(&base).unwrap();
+    fs::remove_file(&base).unwrap();
+    rejected("base");
+    assert!(!base.exists());
+    fs::write(&base, original).unwrap();
+
+    let extra = base.with_file_name("extra.kl");
+    fs::write(&extra, "module extra\n").unwrap();
+    rejected("base");
+    fs::remove_file(&extra).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("local/local.kl"), &extra).unwrap();
+        rejected("base");
+        fs::remove_file(&extra).unwrap();
+    }
+    good(&locked);
+    good(&check);
+}
+
+#[test]
+fn old_package_caches_are_compared_to_the_pinned_checkout() {
+    let project = Project::new(
+        "old-package-cache",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n",
+            ),
+            ("app/main.kl", "import text\nprintln(message())\n"),
+            (
+                "text/text.kl",
+                "module text\nexport def message(): String = \"old\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    assert_eq!(run(&["fetch"]).0, Some(0));
+    let first = |directory: &str| {
+        fs::read_dir(root.join("app/.klassic").join(directory))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    let package = first("packages");
+    let source = package.join("text.kl");
+    let receipt = first("checksums");
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let locked = ["fetch", "--locked"];
+
+    // The checkout predates checksums. Even if the tag has moved, only
+    // the exact commit in the lock file can supply the initial checksum.
+    fs::remove_file(&receipt).unwrap();
+    let ignore = root.join("app/.klassic/.gitignore");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+    fs::write(&ignore, "*\n!README.md\n").unwrap();
+    fs::write(
+        root.join("text/text.kl"),
+        "module text\nexport def message(): String = \"new\"\n",
+    )
+    .unwrap();
+    commit(&root.join("text"), "v1");
+    let (code, _, errors) = run(&["check", "main.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(0), "{errors}");
+    assert!(receipt.is_file());
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n!README.md\n");
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+
+    // A malformed checksum cannot supply evidence of an intact checkout.
+    fs::write(&receipt, "truncated").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("invalid checksum"), "{errors}");
+
+    // Never accept or replace a local edit when migrating.
+    fs::remove_file(&receipt).unwrap();
+    fs::write(&source, "local changes").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "local changes");
+    assert!(!receipt.exists());
+    fs::rename(&package, root.join("saved")).unwrap();
+    assert_eq!(run(&locked).0, Some(0));
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+    assert_eq!(fs::read(&lock).unwrap(), before);
+}
+
+#[test]
+fn repeated_manifest_tables_are_rejected_before_writing() {
+    let project = Project::new(
+        "repeated-tables",
+        &[
+            ("a/a.kl", "module a\n"),
+            ("b/b.kl", "module b\n"),
+            ("klassic.lock", "# keep this lock\n"),
+        ],
+    );
+    let file = project.path().join("klassic.toml");
+    let lock = project.path().join("klassic.lock");
+    for (table, line, manifest) in [
+        (
+            "dependencies",
+            3,
+            "[dependencies]\r\na = { path = \"a\" }\r\n[ dependencies ] # more\r\nb = { path = \"b\" }\r\n",
+        ),
+        (
+            "package",
+            4,
+            "[package]\nname = \"app\"\n[dependencies]\n[package]\nmain = \"a/a.kl\"\n",
+        ),
+    ] {
+        fs::write(&file, manifest).unwrap();
+        for args in [
+            &["fetch"][..],
+            &["add", "a", "--path", "a"],
+            &["remove", "b"],
+        ] {
+            let (code, _, errors) = project.run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(
+                errors.ends_with(&format!(
+                    "klassic.toml:{line}: table `[{table}]` is here twice\n"
+                )),
+                "{errors}"
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), manifest);
+            assert_eq!(fs::read_to_string(&lock).unwrap(), "# keep this lock\n");
+        }
+    }
+    fs::write(
+        &file,
+        "[dependencies]\r\n# keep this comment\r\nb = { path = \"b\" }\r\n",
+    )
+    .unwrap();
+    fs::remove_file(&lock).unwrap();
+    let (code, _, errors) = project.run(&["remove", "b"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[dependencies]\r\n# keep this comment\r\n"
+    );
 }
 
 #[test]
@@ -728,8 +1187,7 @@ fn mistakes_in_a_manifest_have_a_place() {
 /// its type are left alone.
 #[test]
 fn check_warns_of_code_that_does_nothing() {
-    let quiet = "module util.quiet\nval limit = 3\ndef put(x: Int): Int = { println(x); x }\n\
-         extension (this: Int) { def trim(): Int = { println(this); this } }\n";
+    let quiet = "module util.quiet\nexport {\n  val limit: Int = 3\n  def put(x: Int): Int = { println(x); x }\n  extension (this: Int) { def trim(): Int = { println(this); this } }\n}\n";
     let program = "import std.path\nimport std.option.{some, none}\nimport util.quiet as Q\n\
          import util.quiet\n\
          def f(x: Int): Int = {\n  val lost = x + 1\n  val _meant = x\n  mutable n = 0\n  n += 1\n\
@@ -773,6 +1231,35 @@ program.kl:21:1: warning: nothing uses `top`; name it `_top` if that is meant
     );
 }
 
+#[test]
+fn module_discovery_uses_klassic_tokens() {
+    let project = Project::new(
+        "import-tokens",
+        &[
+            ("util/mark.kl", MARK_MODULE),
+            (
+                "util/text.kl",
+                "// library\nmodule /* header */ util.text\nimport\tutil.mark\nexport def shout(s: String): String = marked(s) + \"!\"\n",
+            ),
+            ("bad.kl", "module bad\ndef broken = "),
+            (
+                "main.kl",
+                "/*\nimport bad\n*/\nval s = \"\"\"\nimport bad\n\"\"\"\nimport /* one */ util . text . {shout}; import\tutil.mark as M\nprintln(M.marked(shout(\"hey\")))\n",
+            ),
+            ("cycle.kl", "module cycle\nimport /* back */ other\n"),
+            ("other.kl", "module other\nimport\tcycle\n"),
+        ],
+    );
+    let (code, _, errors) = project.run(&["check", "util/text.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    let (code, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "hey?!?\n");
+    let (code, _, errors) = project.run(&["check", "cycle.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("import cycle"), "{errors}");
+}
+
 /// A module means its own variables, types and classes, whatever the program
 /// and other modules call theirs.
 #[test]
@@ -782,34 +1269,52 @@ fn modules_keep_their_names_apart() {
         &[
             (
                 "area/one.kl",
-                "module area.one\n\
-                 val scale = 10\nmutable calls = 0\n\
-                 record Spot { x: Int; y: Int }\n\
-                 enum Shape { case Round(r: Int); case Flat }\n\
-                 typeclass Show<a> where { show: (a) => String }\n\
-                 instance Show<Shape> where {\n\
-                 def show(s: Shape): String = s match { case Round(r) => \"one \" + r; case Flat => \"one flat\" }\n}\n\
-                 def size(n: Int): Int = {\n  calls += 1\n  n * scale\n}\n\
-                 def used(): Int = calls\n\
-                 def first(): Int = {\n  val spot = Spot { x = 1; y = 2 }\n  spot.x\n}\n\
-                 def texts(): String = show(Round(3)) + \", \" + show(Flat)\n\
-                 def round(): Shape = Round(4)\n",
+                r#"module area.one
+export {
+  val scale: Int = 10
+  mutable calls: Int = 0
+  record Spot { x: Int; y: Int }
+  enum Shape { case Round(r: Int); case Flat }
+  typeclass Show<a> where { show: (a) => String }
+  instance Show<Shape> where {
+    def show(s: Shape): String = s match { case Round(r) => "one " + r; case Flat => "one flat" }
+  }
+  def size(n: Int): Int = {
+    calls += 1
+    n * scale
+  }
+  def used(): Int = calls
+  def first(): Int = {
+    val spot = Spot { x = 1; y = 2 }
+    spot.x
+  }
+  def texts(): String = show(Round(3)) + ", " + show(Flat)
+  def round(): Shape = Round(4)
+}
+"#,
             ),
             (
                 "area/two.kl",
-                "module area.two\n\
-                 val scale = 100\n\
-                 record Spot { y: Int; x: Int }\n\
-                 enum Shape { case Flat(name: String); case Round(name: String); case Thin }\n\
-                 typeclass Show<a> where { show: (a) => String }\n\
-                 instance Show<Shape> where {\n\
-                 def show(s: Shape): String = s match { case Round(r) => \"two \" + r; case _ => \"two flat\" }\n}\n\
-                 def second(): Int = {\n  val spot = Spot { y = 1; x = 2 }\n  spot.x * scale\n}\n\
-                 def words(): String = show(Round(\"x\")) + \", \" + show(Thin)\n",
+                r#"module area.two
+export {
+  val scale: Int = 100
+  record Spot { y: Int; x: Int }
+  enum Shape { case Flat(name: String); case Round(name: String); case Thin }
+  typeclass Show<a> where { show: (a) => String }
+  instance Show<Shape> where {
+    def show(s: Shape): String = s match { case Round(r) => "two " + r; case _ => "two flat" }
+  }
+  def second(): Int = {
+    val spot = Spot { y = 1; x = 2 }
+    spot.x * scale
+  }
+  def words(): String = show(Round("x")) + ", " + show(Thin)
+}
+"#,
             ),
             // Joined with `_`, the paths and names of these would be the same.
-            ("a.kl", "module a\ndef b_c(): Int = 1\n"),
-            ("a/b.kl", "module a.b\ndef c(): Int = 2\n"),
+            ("a.kl", "module a\nexport def b_c(): Int = 1\n"),
+            ("a/b.kl", "module a.b\nexport def c(): Int = 2\n"),
             (
                 "main.kl",
                 "import area.one\nimport area.two as T\nimport a\nimport a.b\n\
@@ -863,14 +1368,22 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
     let project = Project::new(
         "declared",
         &[
-            ("w.kl", "module w\nval base = 10\n"),
+            ("w.kl", "module w\nexport val base: Int = 10\n"),
             (
                 "v.kl",
-                "module v\nimport w\nval parts = map([1 2])((x) => x + 1)\n\
-                 val base = base + 1\nval map = %[\"a\": 1]\n\
-                 def table(): Int = map.size() + base\n\
-                 def twice(n: Int): Int = n * 2\n\
-                 extension (this: Int) {\n  def twice(): Int = twice(this)\n}\n",
+                r#"module v
+import w
+export {
+  val parts: List<Int> = map([1 2])((x) => x + 1)
+  val base: Int = base + 1
+  val map: Map<String, Int> = %["a": 1]
+  def table(): Int = map.size() + base
+  def twice(n: Int): Int = n * 2
+  extension (this: Int) {
+    def twice(): Int = twice(this)
+  }
+}
+"#,
             ),
             (
                 "main.kl",
@@ -878,7 +1391,7 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
             ),
             (
                 "late.kl",
-                "module late\ndef f(): Int = later\nval later = 1\n",
+                "module late\nexport def f(): Int = later\nexport val later: Int = 1\n",
             ),
             ("early.kl", "import late\nprintln(f())\n"),
         ],
@@ -889,7 +1402,7 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
     assert_eq!(project.run(&["check", "v.kl"]).0, Some(0));
     assert_eq!(
         messages(&project.run(&["early.kl"]).2),
-        "late:2:16: undefined variable `later` -- it is made further down; a function can use it if it is written below it\n"
+        "late:2:23: undefined variable `later` -- it is made further down; a function can use it if it is written below it\n"
     );
 }
 
@@ -901,14 +1414,11 @@ fn fields_of_modules_have_default_values() {
         &[
             (
                 "conf.kl",
-                "module conf\nprivate def port(): Int = 8080\n\
-                 record Options { host: String; port: Int = port() }\n\
-                 record Same { x: Int = 1 }\n",
+                "module conf\ndef port(): Int = 8080\nexport {\n  record Options { host: String; port: Int = port() }\n  record Same { x: Int = 1 }\n}\n",
             ),
             (
                 "other.kl",
-                "module other\nrecord Same { x: Int = 2; y: String = \"o\" }\n\
-                 def make(): Same = Same {}\n",
+                "module other\nexport {\n  record Same { x: Int = 2; y: String = \"o\" }\n  def make(): Same = Same {}\n}\n",
             ),
             (
                 "main.kl",
@@ -932,16 +1442,24 @@ fn a_name_of_two_modules_must_be_said() {
         &[
             (
                 "one.kl",
-                "module one\nrecord Spot { x: Int }\nenum E { case Same }\ndef same(): Int = 1\n",
+                "module one\nexport {\n  record Spot { x: Int }\n  enum E { case Same }\n  def same(): Int = 1\n}\n",
             ),
             (
                 "two.kl",
-                "module two\nrecord Spot { y: Int }\nenum F { case Same }\ndef same(): Int = 2\n",
+                "module two\nexport {\n  record Spot { y: Int }\n  enum F { case Same }\n  def same(): Int = 2\n}\n",
             ),
             (
                 "loud.kl",
-                "module loud\nextension (this: String) {\n  def shout(): String = this + \"!\"\n}\n\
-                 extension (this: List<Int>) {\n  def total(): Int = 1\n}\n",
+                r#"module loud
+export {
+  extension (this: String) {
+    def shout(): String = this + "!"
+  }
+  extension (this: List<Int>) {
+    def total(): Int = 1
+  }
+}
+"#,
             ),
             ("function.kl", "import one\nimport two\nprintln(same())\n"),
             ("constructor.kl", "import one\nimport two\nprintln(Same)\n"),
@@ -997,12 +1515,12 @@ fn private_definitions_stay_in_their_module() {
         &[
             (
                 "box.kl",
-                "module box\nprivate val limit = 10\nprivate mutable calls = 0\n\
-                 private val (low, high) = (1, 9)\n\
-                 private def clamp(n: Int, extra: Int = 1): Int = {\n  calls += 1\n  \
+                "module box\nval limit = 10\nmutable calls = 0\n\
+                 val (low, high) = (1, 9)\n\
+                 def clamp(n: Int, extra: Int = 1): Int = {\n  calls += 1\n  \
                  if(n < low) low else if(n > high) high else n + extra\n}\n\
-                 private def forgotten(): Int = 3\n\
-                 def size(n: Int): Int = clamp(n) * limit\ndef used(): Int = calls\n",
+                 def forgotten(): Int = 3\n\
+                 export {\n  def size(n: Int): Int = clamp(n) * limit\n  def used(): Int = calls\n}\n",
             ),
             (
                 "main.kl",
@@ -1022,7 +1540,7 @@ fn private_definitions_stay_in_their_module() {
             ("program.kl", "private def f(): Int = 1\nprintln(f())\n"),
             (
                 "inner.kl",
-                "module inner\ndef f(): Int = {\n  private val x = 1\n  x\n}\n",
+                "module inner\nexport def f(): Int = {\n  private val x = 1\n  x\n}\n",
             ),
             // Elsewhere it is a name like any other.
             ("name.kl", "val private = 2\nprintln(private + 1)\n"),
@@ -1035,17 +1553,22 @@ fn private_definitions_stay_in_their_module() {
     for (file, expected) in [
         (
             "said.kl",
-            "said.kl:1:1: `clamp` is private to the module `box`\n",
+            "said.kl:1:1: `clamp` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
         (
             "alias.kl",
-            "alias.kl:3:9: `limit` is private to the module `box`\n\
-             alias.kl:4:9: `calls` is private to the module `box`\n",
+            "alias.kl:3:9: `limit` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n\
+             alias.kl:4:9: `calls` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
-        ("bare.kl", "bare.kl:2:9: undefined variable `forgotten`\n"),
+        // A reference to a private name cannot make an import useful.
+        (
+            "bare.kl",
+            "bare.kl:1:1: warning: nothing uses the import of `box`\n\
+             bare.kl:2:9: undefined variable `forgotten`\n",
+        ),
         (
             "path.kl",
-            "path.kl:2:9: `clamp` is private to the module `box`\n",
+            "path.kl:2:9: `clamp` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
         (
             "program.kl",
@@ -1059,7 +1582,7 @@ fn private_definitions_stay_in_their_module() {
         ),
         (
             "box.kl",
-            "box.kl:9:9: warning: nothing uses the private function `forgotten`\n",
+            "box.kl:9:1: warning: nothing uses the private function `forgotten`\n",
         ),
     ] {
         let (_, _, errors) = project.run(&["check", file]);
@@ -1082,7 +1605,7 @@ fn release(root: &Path, name: &str, tag: &str, manifest: &str, answer: &str) {
         .collect();
     fs::write(
         package.join(format!("src/{name}.kl")),
-        format!("module {name}\n{imports}def {name}(): String = {answer}\n"),
+        format!("module {name}\n{imports}export def {name}(): String = {answer}\n"),
     )
     .expect("module should write");
     fs::write(
@@ -1200,6 +1723,159 @@ fn versions_of_packages_fit_together() {
     assert_eq!(good(&["main.kl"]), "2.0 b2.0\n");
     assert!(bad(&["remove", "other"]).contains("names no package `other`"));
     assert!(bad(&["add", "x", "--git", "../nowhere"]).starts_with("error: ../nowhere: "));
+}
+
+#[test]
+fn build_output_refuses_to_replace_any_input() {
+    let project = Project::new(
+        "build-inputs",
+        &[
+            (
+                "klassic.toml",
+                "[package]\nname = \"Demo\"\nmain = \"main.kl\"\n",
+            ),
+            ("klassic.lock", "# keep this lock\n"),
+            (
+                "main.kl",
+                "import lib.hello\nprintln(hello() + Map#keys(Dir#embedded(\"assets\")))\n",
+            ),
+            (
+                "lib/hello.kl",
+                "module lib.hello\nimport lib.message\nexport def hello(): String = message()\n",
+            ),
+            (
+                "lib/message.kl",
+                "module lib.message\nexport def message(): String = FileInput#embedded(\"note.txt\")\n",
+            ),
+            ("lib/note.txt", "hello"),
+            // An adjacent import does not need to parse this manifest.
+            ("lib/klassic.toml", "[unfinished"),
+            ("assets/data.txt", "keep"),
+        ],
+    );
+    let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gui/checks.png");
+    fs::copy(picture, project.path().join("picture.png")).unwrap();
+    fs::hard_link(project.path().join("main.kl"), project.path().join("alias")).unwrap();
+    let refuses = |args: &[&str], output: &str| {
+        let path = project.path().join(output);
+        let saved = fs::read(&path).unwrap();
+        let (code, _, error) = project.run(&[args, &["-o", output]].concat());
+        assert_eq!(fs::read(&path).unwrap(), saved, "{output}");
+        assert_eq!(code, Some(1), "{output}: {error}");
+        assert!(
+            error.contains("refusing to overwrite build input") && error.contains(output),
+            "{error}"
+        );
+    };
+    for output in [
+        "./main.kl",
+        "lib/../main.kl",
+        "lib/hello.kl",
+        "lib/message.kl",
+        "lib/note.txt",
+        "lib/klassic.toml",
+        "assets/data.txt",
+        "alias",
+    ] {
+        refuses(&["build", "main.kl"], output);
+    }
+    refuses(&["build"], "main.kl");
+    refuses(&["build"], "klassic.toml");
+    refuses(&["build"], "klassic.lock");
+    refuses(&["build", "main.kl"], "klassic.toml");
+    refuses(&["build", "main.kl"], "klassic.lock");
+    refuses(
+        &[
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "build",
+            "--icon",
+            "picture.png",
+            "main.kl",
+        ],
+        "picture.png",
+    );
+    #[cfg(unix)]
+    {
+        let link = project.path().join("linked");
+        std::os::unix::fs::symlink("main.kl", &link).unwrap();
+        let saved = fs::read(&link).unwrap();
+        let (code, _, error) = project.run(&["build", "main.kl", "-o", "linked"]);
+        assert_eq!(code, Some(1));
+        assert!(error.contains("linked"), "{error}");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(link).unwrap(), saved);
+    }
+}
+
+#[test]
+fn build_output_replaces_only_a_finished_executable() {
+    let project = Project::new(
+        "build-publish",
+        &[("main.kl", "println(1)\n"), ("program", "previous")],
+    );
+    let output = project.path().join("program");
+    let previous = project.path().join("old");
+    fs::hard_link(&output, &previous).unwrap();
+    for _ in 0..2 {
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(0), "{errors}");
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            output.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let saved = fs::read(&output).unwrap();
+    #[cfg(windows)]
+    {
+        // Force a rename failure after the entire replacement was written.
+        use std::os::windows::fs::OpenOptionsExt;
+        let _in_use = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&output)
+            .unwrap();
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(1), "{errors}");
+        assert!(errors.contains("program"), "{errors}");
+        assert_eq!(fs::read(&output).unwrap(), saved);
+    }
+    fs::write(project.path().join("main.kl"), "println(1 + true)\n").unwrap();
+    let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(fs::read(output).unwrap(), saved);
+    assert_eq!(fs::read_dir(project.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn build_output_keeps_the_previous_app_when_a_resource_fails() {
+    let project = Project::new(
+        "build-app",
+        &[
+            ("main.kl", "println(1)\n"),
+            ("Demo.app/Contents/MacOS/Demo", "old image"),
+            ("Demo.app/Contents/Info.plist/unrelated", "keep"),
+        ],
+    );
+    let (code, _, error) = project.run(&[
+        "--target",
+        "aarch64-apple-darwin",
+        "build",
+        "--windowed",
+        "main.kl",
+        "-o",
+        "Demo",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("Demo.app/Contents/Info.plist"), "{error}");
+    let bin = project.path().join("Demo.app/Contents/MacOS");
+    assert_eq!(fs::read(bin.join("Demo")).unwrap(), b"old image");
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
 }
 
 /// `--windowed` and `--icon`, or `klassic.toml`, make an application.
@@ -1396,7 +2072,7 @@ fn check_can_fix() {
 #[test]
 fn check_writes_records_without_a_hash() {
     let files = [
-        ("shapes.kl", "module shapes\nrecord Far { z: Int }\n"),
+        ("shapes.kl", "module shapes\nexport record Far { z: Int }\n"),
         (
             "a.kl",
             "import shapes\n\

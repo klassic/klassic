@@ -38,16 +38,24 @@ async function main() {
     assert(found.some(([, name]) => name.startsWith(scope)), `${line}: \`${text}\` is ${JSON.stringify(found)}`);
   };
   expect("def twice(x: Int) = x * 2L", "twice", "entity.name.function");
+  expect("export {", "export", "storage.modifier");
+  expect("export def value(): Int = 1", "export", "storage.modifier");
   expect("val n = p?.name ?? 0", "??", "keyword.operator");
   expect("val n = p?.name ?? 0", "?.", "keyword.operator");
   expect("def twice(x: Int) = x * 2L", "Int", "support.type");
   expect("def twice(x: Int) = x * 2L", "2L", "constant.numeric");
+  for (const literal of ["100B", "0B", "100BY", "0b0110_0100B", "0b11BY", "0x1B"]) {
+    expect(`val b = ${literal}`, literal, "constant.numeric");
+  }
   expect("1.5e-3F + x", "1.5e-3F", "constant.numeric");
   expect("record Point { x: Int }", "Point", "entity.name.type");
   expect("#Point(1, 2)", "Point", "entity.name.type");
   expect("Map#get(m, k)", "get", "support.function");
   expect("import std.list.{map}", "std.list", "entity.name.namespace");
   expect("xs match { case Some(v) => v }", "match", "keyword.control");
+  expect("using (val f = openFile(path)) { f.readAll() }", "using", "keyword.control");
+  expect("{ work() } finally { clean() }", "finally", "keyword.control");
+  expect("{ work() } cleanup { clean() }", "cleanup", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "if", "keyword.control");
   expect('"a #{if(b) "c" else {d}} e"', "e", "string.quoted");
   expect('"""a "b" #{if(c) d} e""" + 0b10', "if", "keyword.control");

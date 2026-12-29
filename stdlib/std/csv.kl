@@ -17,33 +17,49 @@ import std.json
 // The byte at `i`, or -1 past the end. Every character with a meaning in CSV
 // is one byte that never occurs inside another character: 34 is a quote, 44 a
 // comma, 10 and 13 are the line breaks.
-private def csvByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
+def csvByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
 
-// Where the record starting at `from` ends: the index of the first line
-// break outside quotes, or the end of the text.
-private def csvRecordEnd(text: String, from: Int): Int = {
+def csvQuoteError(row: Int, fieldNumber: Int, message: String): Unit = {
+  val place = if(row == 0) "header" else "row #{row}"
+  __fail("#{place}, field #{fieldNumber}: #{message}")
+}
+
+// Skip quoted fields, including embedded newlines. A negative row keeps
+// parse's permissive treatment of quotes. For decodeCsv, 0 is the header.
+def csvRecordEnd(text: String, from: Int, row: Int): Int = {
   val n = String#byteLength(text)
   mutable i = from
-  mutable quoted = false
-  mutable found = n
+  mutable fieldNumber = 1
   while(i < n) {
     val c = String#byteAt(text, i)
     if(c == 34) {
-      quoted = if(quoted) false else true
-      i = i + 1
-    } else if((c == 10) && (quoted == false)) {
-      found = i
-      i = n
+      if(row >= 0 && i > from && String#byteAt(text, i - 1) != 44) {
+        csvQuoteError(row, fieldNumber, "quote in unquoted field")
+      }
+      val close = csvClosingQuote(text, i + 1, n)
+      if(close == n) {
+        if(row >= 0) csvQuoteError(row, fieldNumber, "unterminated quoted field")
+        return n
+      }
+      i = close + 1
+      if(row >= 0 && i < n) {
+        val next = String#byteAt(text, i)
+        if(next != 44 && next != 10 && !(next == 13 && csvByte(text, i + 1) == 10)) {
+          csvQuoteError(row, fieldNumber, "unexpected text after closing quote")
+        }
+      }
     } else {
-      i = i + 1
+      if(c == 10) return i
+      if(c == 44) fieldNumber += 1
+      i += 1
     }
   }
-  found
+  n
 }
 
 // The index of the quote that closes a quoted field whose content starts
 // at `from` (a doubled `""` is skipped), or `end` if it is never closed.
-private def csvClosingQuote(text: String, from: Int, end: Int): Int = {
+def csvClosingQuote(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
   while(i < end) {
@@ -62,7 +78,7 @@ private def csvClosingQuote(text: String, from: Int, end: Int): Int = {
 }
 
 // The index of the next comma at or after `from`, or `end`.
-private def csvNextComma(text: String, from: Int, end: Int): Int = {
+def csvNextComma(text: String, from: Int, end: Int): Int = {
   mutable i = from
   mutable found = end
   while(i < end) {
@@ -78,7 +94,7 @@ private def csvNextComma(text: String, from: Int, end: Int): Int = {
 
 // The fields of the record in `text[from, end)`. Built with a loop, so
 // a long record does not cost stack.
-private def csvFields(text: String, from: Int, end: Int): List<String> = {
+def csvFields(text: String, from: Int, end: Int): List<String> = {
   mutable reversed: List<String> = []
   mutable i = from
   mutable more = true
@@ -101,11 +117,11 @@ private def csvFields(text: String, from: Int, end: Int): List<String> = {
   fields
 }
 
-private def csvRecords(text: String): List<List<String>> = {
+def csvRecords(text: String, strict: Boolean): List<List<String>> = {
   val records: Array<List<String>> = Array#empty()
   mutable from = 0
   while(from < String#byteLength(text)) {
-    val stop = csvRecordEnd(text, from)
+    val stop = csvRecordEnd(text, from, if(strict) records.size() else -1)
     val end = if((stop > from) && (csvByte(text, stop - 1) == 13)) stop - 1 else stop
     records.push(csvFields(text, from, end))
     from = stop + 1
@@ -115,7 +131,7 @@ private def csvRecords(text: String): List<List<String>> = {
 
 // The start of field `index` (0-based) in the record `text[from, end)`,
 // or -1 when the record has fewer fields.
-private def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
+def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = {
   mutable i = from
   mutable k = 0
   mutable found = -1
@@ -139,13 +155,13 @@ private def csvFieldStart(text: String, from: Int, end: Int, index: Int): Int = 
 }
 
 // The value of the field that starts at `start` in `text[.., end)`.
-private def csvFieldValue(text: String, start: Int, end: Int): String =
+def csvFieldValue(text: String, start: Int, end: Int): String =
   if(csvByte(text, start) == 34)
     replaceAll(String#byteSlice(text, start + 1, csvClosingQuote(text, start + 1, end)), "\"\"", "\"")
   else String#byteSlice(text, start, csvNextComma(text, start, end))
 
 // How many fields one record (no line break) has.
-def fieldCount(line: String): Int = {
+export def fieldCount(line: String): Int = {
   val end = String#byteLength(line)
   mutable n = 1
   mutable i = 0
@@ -163,59 +179,75 @@ def fieldCount(line: String): Int = {
   n
 }
 
-// Field `index` (0-based) of one record, unquoted; "" when there is no
-// such field. Works on Int and String only, so it is the way to read CSV
-// on every backend: loop over the lines, then over `fieldCount(line)`.
-def field(line: String, index: Int): String = {
-  val end = String#byteLength(line)
-  val start = csvFieldStart(line, 0, end, index)
-  if(start < 0) "" else csvFieldValue(line, start, end)
+export {
+  // Field `index` (0-based) of one record, unquoted; "" when there is no
+  // such field. Works on Int and String only, so it is the way to read CSV
+  // on every backend: loop over the lines, then over `fieldCount(line)`.
+  def field(line: String, index: Int): String = {
+    val end = String#byteLength(line)
+    val start = csvFieldStart(line, 0, end, index)
+    if(start < 0) "" else csvFieldValue(line, start, end)
+  }
+
+  // Parses CSV text into rows of fields. A final line break does not start
+  // an empty row.
+  def parse(text: String): List<List<String>> = csvRecords(text, false)
+
+  // Parses one record (no line break) into its fields.
+  def parseLine(line: String): List<String> = csvFields(line, 0, String#byteLength(line))
+
+  // Quotes a field when it contains a comma, a quote or a line break.
+  def escapeField(field: String): String =
+    if((indexOf(field, ",") >= 0) || (indexOf(field, "\"") >= 0) || (indexOf(field, "\n") >= 0) || (indexOf(field, "\r") >= 0))
+      "\"" + replaceAll(field, "\"", "\"\"") + "\""
+    else field
+
+  // One record, fields escaped and joined with commas (no line break).
+  def formatLine(fields: List<String>): String = join(map(fields)((f) => escapeField(f)), ",")
+
+  // Rows as CSV text; every record ends with `\n`.
+  def format(rows: List<List<String>>): String =
+    if(isEmpty(rows)) "" else join(map(rows)((row) => formatLine(row)), "\n") + "\n"
+
+  // The values of a CSV text whose first row has the names of the columns, of the type
+  // that the place of the call asks for: `val people: List<Person> = decodeCsv(text)`.
+  // A column that the type does not have is passed over. An empty field is null for a
+  // `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
+  def decodeCsv(text: String): List<'a> where JsonForm<'a> = {
+    // Excel puts this mark in front of UTF-8.
+    val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text, true)
+    if(isEmpty(rows)) []
+    else fromRows(map(head(rows))((name) => trim(name)), map(tail(rows))((row) => map(row)((cell) => JStr(cell))), true)
+  }
 }
 
-// Parses CSV text into rows of fields. A final line break does not start
-// an empty row.
-def parse(text: String): List<List<String>> = csvRecords(text)
-
-// Parses one record (no line break) into its fields.
-def parseLine(line: String): List<String> = csvFields(line, 0, String#byteLength(line))
-
-// Quotes a field when it contains a comma, a quote or a line break.
-def escapeField(field: String): String =
-  if((indexOf(field, ",") >= 0) || (indexOf(field, "\"") >= 0) || (indexOf(field, "\n") >= 0) || (indexOf(field, "\r") >= 0))
-    "\"" + replaceAll(field, "\"", "\"\"") + "\""
-  else field
-
-// One record, fields escaped and joined with commas (no line break).
-def formatLine(fields: List<String>): String = join(map(fields)((f) => escapeField(f)), ",")
-
-// Rows as CSV text; every record ends with `\n`.
-def format(rows: List<List<String>>): String =
-  if(isEmpty(rows)) "" else join(map(rows)((row) => formatLine(row)), "\n") + "\n"
-
-// The values of a CSV text whose first row has the names of the columns, of the type
-// that the place of the call asks for: `val people: List<Person> = decodeCsv(text)`.
-// A column that the type does not have is passed over. An empty field is null for a
-// `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
-def decodeCsv(text: String): List<'a> where JsonForm<'a> = {
-  // Excel puts this mark in front of UTF-8.
-  val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text)
-  if(isEmpty(rows)) []
-  else fromRows(map(head(rows))((name) => trim(name)), map(tail(rows))((row) => map(row)((cell) => JStr(cell))), true)
-}
-
-private def csvCell(json: Json): String = json match {
+def csvCell(json: Json): String = json match {
   case JStr(text) => text
   case JNull => ""
   case other => stringify(other)
 }
 
-// The CSV text for records, with their names of the parts in the first row.
-def encodeCsv(values: List<'a>): String where JsonForm<'a> = {
+// A map can present the same keys in a different order for every row.
+def csvRow(names: List<String>, members: Map<String, Json>, row: Int): List<String> = {
+  val cells = map(names)((name) => {
+    if(!Map#containsKey(members, name)) __fail("row #{row}: missing column #{name}")
+    csvCell(members[name])
+  })
+  if(Map#size(members) > size(names)) {
+    foreach(name in Map#keys(members)) {
+      if(!contains(names, name)) __fail("row #{row}: extra column #{name}")
+    }
+  }
+  cells
+}
+
+// The first value sets the column names and their order for the whole file.
+export def encodeCsv(values: List<'a>): String where JsonForm<'a> = {
   val rows: Array<List<String>> = Array#empty()
   foreach(value in values) toJson(value) match {
     case JObj(members) => {
       if(rows.isEmpty()) rows.push(Map#keys(members))
-      rows.push(map(Map#keys(members))((name) => csvCell(members[name])))
+      rows.push(csvRow(rows[0], members, rows.size()))
     }
     case _ => __fail("only records have columns")
   }

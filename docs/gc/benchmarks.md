@@ -54,25 +54,45 @@ acknowledged the request. `stopped` runs from acknowledgment to just before
 release. Single-mutator builds without a rendezvous report zero for
 `safepoint`. The legacy `pauses` counters still include local collector assist.
 
+At exit the direct collector copies the summary counters while holding the
+worker lock, after outstanding payload clearing has finished. Text, JSON and
+assumption events read the saved values. A slow stderr reader therefore
+cannot mix progress from later Old mark batches into the summary.
+
 For exact percentiles, build with `--gc=generational --gc-log-format=json
 --gc-pause-samples`, then capture each program run's stderr. The direct
-collector emits up to 32,768 `pause` records and 262,144 `park` records at
-exit. At a safepoint poll, park timing starts after the mutator flushes its
+collector emits up to 524,288 `pause` records, 262,144 `park` records and
+262,144 `stall` records at exit. These three buffers reserve 16 MiB of
+metadata space only when sampling is enabled.
+
+At a safepoint poll, park timing starts after the mutator flushes its
 buffers, just before it publishes its blocked state, and ends when it
 reenters managed execution.
 It includes the scheduler's wakeup delay. Threads
 already blocked in I/O or waiting for the registry gate emit no park record
-for those waits. Records identify the registry slot, which can be reused
-after a thread exits. The percentile tool rejects truncated runs and
+for those waits.
+
+A `stall` measures the allocating mutator's delay when the collector still
+has work pending before a flip. It includes that mutator's assistance and
+excludes the separately timed relocation finish pause. The value in
+`stall_ns` contributes to `total_stall_ns`. Adding stall and assist times
+would count some work twice. Park and stall records identify the registry
+slot, which can be reused after a thread exits.
+
+The percentile tool rejects truncated runs and
 reports post-warmup sample counts and the nearest-rank p50, p99, p99.9 and
-maximum in nanoseconds. Use `--warmup-parks` to discard initial park events.
+maximum in nanoseconds. Use `--warmup-parks` and `--warmup-stalls` to discard
+initial events of each type. Before warmup it checks the count, sum and
+maximum for stalls against the summary. Logs from older releases have no
+stall samples. The tool reports how many logs include this measurement
+and returns `null` for the distribution when there are no observations.
 
 ```sh
 python3 docs/gc/repro/global-pause-samples.py --warmup-samples 200 run-*.jsonl
 ```
 
 Each native CI test job uploads a `gc-acceptance-<OS>-<arch>` artifact with
-the JSON summary and pause and park records for the same 1-, 2- and
+the JSON summary and pause, park and stall records for the same 1-, 2- and
 8-mutator acceptance workload. These shared-runner traces provide functional
 evidence and timing samples. The acceptance workload is shorter than the
 10,000-stop performance runs in section 11.
@@ -224,6 +244,38 @@ checks the workload output and trace counters, then records global stops,
 mutator parks, and allocation stalls. It targets 10,000 stops after warmup and
 reports if the sample count is short. These shared-runner measurements do not
 evaluate the dedicated-machine thresholds in section 11.
+
+The hosted report discards 200 events of each type per run before pooling
+the distributions. Run-level counters still cover the whole process.
+The throughput numerator is the bytes of string churn checked by the
+workload. Wall time includes startup and writing the log. The report also
+records aggregate assist, barrier wait and allocation stall times.
+
+`heap_reserved_bytes` includes the unused page at heap offset zero.
+`metadata_reserved_bytes` covers the runtime and metadata mapping.
+`committed_bytes` counts heap bytes held by the collector at exit.
+The OS reports peak resident memory (peak working set on Windows), user
+and system CPU time, and page faults for the workload process as a whole,
+including mutators and GC workers. Linux and macOS split page faults into
+minor and major faults. These counters exclude the compiler process.
+
+With `--gc-pause-samples`, each dedicated GC worker samples its own
+cumulative user and system CPU time on the first iteration, every 128
+iterations thereafter and just before parking. The OS calls run outside
+the collector lock. Linux and macOS use `CLOCK_THREAD_CPUTIME_ID`.
+Windows adds kernel and user time from `GetThreadTimes`. Short Windows
+runs may report zero because the OS clock accounts CPU time in ticks.
+
+`gc_worker_cpu_ns` sums the last available observations of the primary,
+reclamation, scanner and extra marking threads. It excludes mutator
+assists and the profiler. This is a lower bound because workers can
+continue after their last poll. `gc_worker_cpu_sampled` counts workers
+whose last clock read succeeded, including valid zero readings.
+`gc_worker_cpu_failed` counts workers whose last read failed. Compare
+their sum with `primary_worker_started`, `reclaim_worker_started`,
+`scanner_started` and `mark_extra_started` to identify workers that
+never reached the first poll. Without sampling these CPU counters are
+zero. A hosted baseline predating the counters reports them as `null`.
 
 The [first hosted run](https://github.com/klassic/klassic/actions/runs/47861801347)
 used four mutators. The long workload completed on Linux and Windows and timed

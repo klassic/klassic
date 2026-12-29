@@ -35,6 +35,39 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+/// The two remembered sets alone reserve a word per word of an Old half
+/// each. Restrict just this child below that requirement. Startup must
+/// report the failed metadata mapping before the heap or user code runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn metadata_reservation_failure_is_distinct_from_a_full_heap() {
+    let input = write_source("metadata_oom", "println(42)\n");
+    let output = temp_path("metadata_oom", "bin");
+    let result = build(
+        &["--gc=generational", "--gc-hard-max=1073741824"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new("sh")
+        .args(["-c", "ulimit -v 524288 && exec \"$0\""])
+        .arg(&output)
+        .output()
+        .expect("run the executable with a bounded address space");
+    let _ = fs::remove_file(output);
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        run.stderr,
+        b"klassic gc: out of memory (--gc=generational could not allocate collector metadata)\n"
+    );
+}
+
 #[test]
 fn direct_build_honors_hard_max_32m_and_256m() {
     for (hard_max, fits) in [
@@ -182,6 +215,9 @@ fn an_array_of_five_million_strings_survives_old_marking() {
 /// Old while a Young collection moves objects.
 #[test]
 fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
+    // Give the first Young trace four million remembered slots in an Old
+    // array to visit. With only the trees, the worker can consistently
+    // finish tracing before the mutator fills the initial semispace.
     let run = || {
         let run = build_and_run_host(
             "allocation_beside_collection",
@@ -194,6 +230,7 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
             "enum Tree { case Leaf; case Node(left: Tree, right: Tree, value: Int) }\n\
              def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1), depth)\n\
              def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, r, v) => v + sum(l) + sum(r) }\n\
+             val roots = Array#new(4000000, make(15))\n\
              val more = range(0, 64).map((n) => make(15))\n\
              val kept = make(20)\n\
              val arrays: Array<Array<Tree>> = Array#empty()\n\
@@ -206,11 +243,11 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
                i += 1\n\
              }\n\
              foreach(a in arrays) { total += sum(a[0]) + sum(a[19999]) }\n\
-             println(\"#{total} #{sum(kept)} #{more.size()}\")\n",
+             println(\"#{total} #{sum(kept)} #{more.size()} #{sum(roots[3999999])}\")\n",
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"6199560 2097130 64\n");
+        assert_eq!(run.stdout, b"6199560 2097130 64 65519\n");
         gc_stats(&stderr)["young_extensions"]
     };
     // How far the trace is by then depends on how the threads ran.

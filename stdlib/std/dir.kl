@@ -6,45 +6,47 @@ import std.result.{attempt}
 
 // Directories, and what is in them.
 
-def current(): String = Dir#current()
+export {
+  def current(): String = Dir#current()
 
-def home(): String = Dir#home()
+  def home(): String = Dir#home()
 
-def temp(): String = Dir#temp()
+  def temp(): String = Dir#temp()
 
-def exists(path: String): Boolean = Dir#exists(path)
+  def exists(path: String): Boolean = Dir#exists(path)
 
-def mkdir(path: String): Unit = Dir#mkdir(path)
+  def mkdir(path: String): Unit = Dir#mkdir(path)
 
-def mkdirs(path: String): Unit = Dir#mkdirs(path)
+  def mkdirs(path: String): Unit = Dir#mkdirs(path)
 
-def isDirectory(path: String): Boolean = Dir#isDirectory(path)
+  def isDirectory(path: String): Boolean = Dir#isDirectory(path)
 
-def isFile(path: String): Boolean = Dir#isFile(path)
+  def isFile(path: String): Boolean = Dir#isFile(path)
 
-def list(path: String): List<String> = Dir#list(path)
+  def list(path: String): List<String> = Dir#list(path)
 
-def listFull(path: String): List<String> = Dir#listFull(path)
+  def listFull(path: String): List<String> = Dir#listFull(path)
 
-def delete(path: String): Unit = Dir#delete(path)
+  def delete(path: String): Unit = Dir#delete(path)
 
-def copy(src: String, dst: String): Unit = Dir#copy(src, dst)
+  def copy(src: String, dst: String): Unit = Dir#copy(src, dst)
 
-def move(src: String, dst: String): Unit = Dir#move(src, dst)
+  def move(src: String, dst: String): Unit = Dir#move(src, dst)
+}
 
 // ---------- whole trees ---------------------------------------------------------
 
-private def dirJoin(directory: String, name: String): String =
+def dirJoin(directory: String, name: String): String =
   if(directory == "") name else if(directory.endsWith("/")) directory + name else directory + "/" + name
 
 // Whether to look into `path`: links are not followed, since they can lead back
 // up.
-private def dirIsReal(path: String): Boolean = {
+def dirIsReal(path: String): Boolean = {
   val found = fileInfo(path, false)
   if(found == null) false else found.isDirectory
 }
 
-private def dirWalkInto(directory: String, enter: (String) => Boolean, found: Array<String>): Unit =
+def dirWalkInto(directory: String, enter: (String) => Boolean, found: Array<String>): Unit =
   foreach(name in sort(Dir#list(directory))) {
     val path = dirJoin(directory, name)
     found.push(path)
@@ -54,21 +56,21 @@ private def dirWalkInto(directory: String, enter: (String) => Boolean, found: Ar
 // The paths of all files and directories below `path`, a directory before what
 // is in it, in the order of their names. `enter` can keep it out of some:
 // `walk(".", (d) => !d.endsWith("/.git"))`. It does not follow symbolic links.
-def walk(path: String, enter: (String) => Boolean = (directory) => true): List<String> = {
+export def walk(path: String, enter: (String) => Boolean = (directory) => true): List<String> = {
   val found: Array<String> = Array#empty()
   dirWalkInto(path, enter, found)
   found.toList()
 }
 
 // A link to a directory: Windows deletes it as one, the others as a file.
-private def dirDeleteLink(path: String): Unit = attempt(() => FileOutput#delete(path)) match {
+def dirDeleteLink(path: String): Unit = attempt(() => FileOutput#delete(path)) match {
   case Ok(_) => ()
   case Err(_) => Dir#delete(path)
 }
 
 // Delete a file, or a directory with all that is in it. Symbolic links are
 // deleted, not what they lead to. Nothing happens if there is none.
-def deleteTree(path: String): Unit = {
+export def deleteTree(path: String): Unit = {
   val found = fileInfo(path, false)
   if(found != null) {
     if(found.isDirectory) {
@@ -83,7 +85,7 @@ def deleteTree(path: String): Unit = {
 // ---------- patterns --------------------------------------------------------------
 
 // Where the `[...]` that begins at `at` ends, or -1.
-private def dirClassEnd(pattern: Array<String>, at: Int): Int = {
+def dirClassEnd(pattern: Array<String>, at: Int): Int = {
   mutable i = at + 1
   if(i < pattern.size() && pattern[i] == "!") i += 1
   // A `]` that comes first stands for itself.
@@ -92,7 +94,7 @@ private def dirClassEnd(pattern: Array<String>, at: Int): Int = {
   if(i < pattern.size()) i else -1
 }
 
-private def dirClassHas(pattern: Array<String>, at: Int, end: Int, letter: String): Boolean = {
+def dirClassHas(pattern: Array<String>, at: Int, end: Int, letter: String): Boolean = {
   val negated = pattern[at + 1] == "!"
   mutable i = if(negated) at + 2 else at + 1
   mutable has = false
@@ -109,11 +111,11 @@ private def dirClassHas(pattern: Array<String>, at: Int, end: Int, letter: Strin
   has != negated
 }
 
-private def dirLetters(text: String): Array<String> = if(text == "") Array#empty() else Array#fromList(split(text, ""))
+def dirLetters(text: String): Array<String> = if(text == "") Array#empty() else Array#fromList(split(text, ""))
 
 // Whether one name fits one part of a pattern. After a mismatch the last `*`
 // takes one more character.
-private def dirNameFits(pattern: Array<String>, name: Array<String>): Boolean = {
+def dirNameFits(pattern: Array<String>, name: Array<String>): Boolean = {
   mutable p = 0
   mutable n = 0
   mutable star = -1
@@ -149,10 +151,10 @@ private def dirNameFits(pattern: Array<String>, name: Array<String>): Boolean = 
   p == pattern.size()
 }
 
-private def dirHasMarks(part: String): Boolean = contains(part, "*") || contains(part, "?") || contains(part, "[")
+def dirHasMarks(part: String): Boolean = contains(part, "*") || contains(part, "?") || contains(part, "[")
 
 // The parts of a pattern; several `**` in a row are one.
-private def dirPatternParts(pattern: String): Array<String> = {
+def dirPatternParts(pattern: String): Array<String> = {
   val parts: Array<String> = Array#empty()
   foreach(part in split(pattern, "/")) {
     val again = part == "**" && parts.size() > 0 && parts[parts.size() - 1] == "**"
@@ -161,7 +163,7 @@ private def dirPatternParts(pattern: String): Array<String> = {
   parts
 }
 
-private def dirPartsFit(parts: Array<String>, names: Array<String>): Boolean = {
+def dirPartsFit(parts: Array<String>, names: Array<String>): Boolean = {
   // Which of `parts` can come next, name by name.
   mutable open: Array<Boolean> = Array#new(parts.size() + 1, false)
   open[0] = true
@@ -186,10 +188,10 @@ private def dirPartsFit(parts: Array<String>, names: Array<String>): Boolean = {
 // Whether a path fits a pattern: `*` stands for any characters of one name, `?`
 // for one, `[a-z]` for one of these and `[!a-z]` for one of the others, and a
 // part `**` for any number of directories, none included.
-def fitsPattern(path: String, pattern: String): Boolean =
+export def fitsPattern(path: String, pattern: String): Boolean =
   startsWith(path, "/") == startsWith(pattern, "/") && dirPartsFit(dirPatternParts(pattern), dirPatternParts(path))
 
-private def dirFind(directory: String, parts: Array<String>, at: Int, found: Array<String>): Unit = {
+def dirFind(directory: String, parts: Array<String>, at: Int, found: Array<String>): Unit = {
   val part = parts[at]
   val isLast = at + 1 == parts.size()
   if(part == "**") {
@@ -222,7 +224,7 @@ private def dirFind(directory: String, parts: Array<String>, at: Int, found: Arr
 
 // The files and directories whose paths fit a pattern, as `fitsPattern` reads
 // it, in order: `glob("src/**/*.kl")`.
-def glob(pattern: String): List<String> = {
+export def glob(pattern: String): List<String> = {
   val parts = dirPatternParts(pattern)
   val found: Array<String> = Array#empty()
   if(parts.size() > 0) dirFind(if(startsWith(pattern, "/")) "/" else "", parts, 0, found)
@@ -238,14 +240,14 @@ def glob(pattern: String): List<String> = {
 
 // ---------- changes ------------------------------------------------------------------
 
-enum DirChange {
+export enum DirChange {
   case Created(path: String)
   case Changed(path: String)
   case Deleted(path: String)
 }
 
 // What is at `path` and below: each path with its time and size, or a sign for a directory.
-private def dirState(path: String, enter: (String) => Boolean): Map<String, (Long, Long)> = {
+def dirState(path: String, enter: (String) => Boolean): Map<String, (Long, Long)> = {
   mutable state: Map<String, (Long, Long)> = %[]
   val open: Array<String> = Array#fromList([path])
   while(open.size() > 0) {
@@ -266,7 +268,7 @@ private def dirState(path: String, enter: (String) => Boolean): Map<String, (Lon
 // Look at `path`, a file or a directory with all that is below it, every `every` milliseconds, and give
 // `f` what has changed since the last time, in the order of the paths, until it answers false. `enter`
 // is as for `walk`. It does not follow symbolic links.
-def watch(path: String, f: (List<DirChange>) => Boolean, every: Int = 500, enter: (String) => Boolean = (directory) => true): Unit = {
+export def watch(path: String, f: (List<DirChange>) => Boolean, every: Int = 500, enter: (String) => Boolean = (directory) => true): Unit = {
   if(fileInfo(path, false) == null) __fail("cannot watch #{path}: there is no such file or directory")
   mutable before = dirState(path, enter)
   mutable goesOn = true

@@ -77,15 +77,35 @@ fn widgets_answer_the_same_on_every_system() {
     let programs = [
         "widgets",
         "forms",
+        "window_options",
+        #[cfg(windows)]
+        "resizable_windows",
         "fields",
         "printing",
         "moving",
         "tray",
         "rich",
         "rows",
+        #[cfg(windows)]
+        "clipboard_windows",
         "limits",
         "paragraphs",
         "pictures",
+        "surfaces",
+        #[cfg(target_os = "linux")]
+        "surface_pixels_linux",
+        #[cfg(windows)]
+        "window_icons_windows",
+        #[cfg(windows)]
+        "gdi_windows",
+        "disposal",
+        "pointer",
+        #[cfg(target_os = "linux")]
+        "pointer_linux",
+        #[cfg(target_os = "macos")]
+        "pointer_macos",
+        #[cfg(windows)]
+        "native_host_windows",
         "charts",
         "parts",
         "columns",
@@ -115,6 +135,23 @@ fn widgets_answer_the_same_on_every_system() {
             })
         })
         .collect();
+    // Retaining even half of the discarded display lists exhausts this heap.
+    runs.push((
+        "drawing_lifetime".into(),
+        &["--gc-hard-max=33554432", "--gc-verify"],
+        settings.join("drawing_lifetime.exe"),
+    ));
+    // Image tests replace the clipboard. Run them in CI or on an explicitly
+    // isolated display, never as a side effect on a developer's own desktop.
+    if std::env::var_os("GITHUB_ACTIONS").is_some()
+        || std::env::var_os("KLASSIC_TEST_IMAGE_CLIPBOARD").is_some()
+    {
+        runs.push((
+            "clipboard_images".to_string(),
+            &[],
+            settings.join("clipboard_images.exe"),
+        ));
+    }
     // Programs with one kind of widget each: `std.gui` leaves out what a program
     // does not make, and must not leave out more than that.
     let mut alone: Vec<String> = fs::read_dir(repository("tests/gui/alone"))
@@ -160,7 +197,16 @@ fn widgets_answer_the_same_on_every_system() {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
-        let output = Command::new(executable)
+        let mut command = Command::new(executable);
+        if program == "surface_pixels_linux" {
+            // The pixel-count assertions use one device pixel per logical unit.
+            command.env("GDK_SCALE", "1");
+        }
+        if program == "clipboard_windows" || program == "clipboard_images" {
+            // It runs a second copy to use the same clipboard.
+            command.arg(executable);
+        }
+        let output = command
             .env("XDG_CONFIG_HOME", &settings)
             .env("APPDATA", &settings)
             .output()

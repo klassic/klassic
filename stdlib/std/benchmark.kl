@@ -10,9 +10,9 @@ module std.benchmark
 
 // In nanoseconds for one call: the one in the middle of the samples, the quickest and
 // the slowest.
-record Timing { name: String; middle: Double; least: Double; most: Double; calls: Long }
+export record Timing { name: String; middle: Double; least: Double; most: Double; calls: Long }
 
-private def benchmarkRun(f: () => 'a, calls: Long): Long = {
+def benchmarkRun(f: () => 'a, calls: Long): Long = {
   val start = Time#nanos()
   mutable i = 0L
   while(i < calls) {
@@ -24,7 +24,7 @@ private def benchmarkRun(f: () => 'a, calls: Long): Long = {
 
 // Measure without writing anything. Each of the `samples` takes about `millis`
 // milliseconds.
-def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): Timing = {
+export def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): Timing = {
   if(samples < 1 || millis < 1) __fail("a benchmark needs at least one sample of a millisecond")
   // Find out how many calls take that long. This also warms the caches of the processor.
   val goal = long(millis) * 1000000L
@@ -54,14 +54,14 @@ def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): Ti
   Timing { name; middle = times[samples / 2]; least = times[0]; most = times[samples - 1]; calls = calls * long(samples) }
 }
 
-def benchmark(name: String, f: () => 'a): Timing = {
+export def benchmark(name: String, f: () => 'a): Timing = {
   val timing = measure(name, f)
   println(timing.line())
   timing
 }
 
 // `x` with three digits that count.
-private def benchmarkDigits(x: Double): String = {
+def benchmarkDigits(x: Double): String = {
   val places = if(x >= 100.0) 0 else if(x >= 10.0) 1 else 2
   val scale = if(places == 0) 1L else if(places == 1) 10L else 100L
   val n = long(x * double(scale) + 0.5)
@@ -71,18 +71,18 @@ private def benchmarkDigits(x: Double): String = {
   }
 }
 
-private def benchmarkTime(nanos: Double): String =
+def benchmarkTime(nanos: Double): String =
   if(nanos < 1000.0) benchmarkDigits(nanos) + " ns"
   else if(nanos < 1000000.0) benchmarkDigits(nanos / 1000.0) + " us"
   else if(nanos < 1000000000.0) benchmarkDigits(nanos / 1000000.0) + " ms"
   else benchmarkDigits(nanos / 1000000000.0) + " s"
 
-private def benchmarkPad(text: String, width: Int, left: Boolean): String = {
+def benchmarkPad(text: String, width: Int, left: Boolean): String = {
   val room = if(length(text) < width) repeat(" ", width - length(text)) else ""
   if(left) room + text else text + room
 }
 
-extension (this: Timing) {
+export extension (this: Timing) {
   // How many calls there are in a second.
   def rate(): Double = if(this.middle > 0.0) 1000000000.0 / this.middle else 0.0
 

@@ -18,6 +18,8 @@ use super::InlineImport;
 /// What a unit declares: the program, the prelude, or a module.
 #[derive(Default)]
 struct Declared {
+    /// Names visible only in the unit that declared them.
+    private: HashSet<String>,
     /// Records, enums and type classes.
     types: HashSet<String>,
     /// Constructors and the methods of type classes, which expressions name.
@@ -30,6 +32,7 @@ struct Declared {
 impl Declared {
     fn add(&mut self, item: &Expr) {
         match item {
+            Expr::ModuleHeader { private, .. } => self.private.extend(private.iter().cloned()),
             Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
                 self.types.insert(name.clone());
             }
@@ -87,6 +90,7 @@ enum Meaning {
     /// The one that has its name as written, or no declaration at all.
     Plain,
     Module(String),
+    Hidden(String),
     Unclear(String, String),
 }
 
@@ -132,7 +136,9 @@ impl<'a> TypeNames<'a> {
             let types = unit.types.iter().map(|name| (Kind::Type, name.clone()));
             let values = unit.values.iter().map(|name| (Kind::Value, name.clone()));
             for name in types.chain(values) {
-                if !seen.insert(name.clone()) {
+                // Non-exported declarations need a module-local name even
+                // when there isn't a second declaration to collide with.
+                if !seen.insert(name.clone()) || unit.private.contains(&name.1) {
                     shared.insert(name);
                 }
             }
@@ -190,7 +196,7 @@ impl<'a> TypeNames<'a> {
         let declares = |path: &str| {
             self.modules
                 .get(path)
-                .is_some_and(|module| module.has(kind, name))
+                .is_some_and(|module| module.has(kind, name) && !module.private.contains(name))
         };
         let imports = self.imports_of(unit);
         // An import that says the name counts most, then those that bring in
@@ -233,9 +239,25 @@ impl<'a> TypeNames<'a> {
                 open.extend(further);
             }
         }
-        let mut reached: Vec<&str> = reached.into_iter().filter(|path| declares(path)).collect();
+        let mut reached: Vec<&str> = reached.into_iter().collect();
         reached.sort_unstable();
-        one_of(reached.into_iter()).unwrap_or(Meaning::Plain)
+        if let Some(meaning) = one_of(reached.iter().copied().filter(|path| declares(path))) {
+            return meaning;
+        }
+        if kind == Kind::Type
+            && (klassic_types::is_basic_type(name)
+                || matches!(name, "Array" | "Prop" | "Num" | "Plus"))
+        {
+            return Meaning::Plain;
+        }
+        if let Some(path) = reached.into_iter().find(|path| {
+            self.modules
+                .get(path)
+                .is_some_and(|module| module.has(kind, name) && module.private.contains(name))
+        }) {
+            return Meaning::Hidden(path.to_owned());
+        }
+        Meaning::Plain
     }
 
     /// `path#name` of each constructor and method of a module, and its name in
@@ -244,14 +266,18 @@ impl<'a> TypeNames<'a> {
         let Some(module) = self.modules.get(path) else {
             return Vec::new();
         };
-        let values = module.values.iter().map(|name| {
-            let whole = if self.shared.contains(&(Kind::Value, name.clone())) {
-                separate_name(path, name)
-            } else {
-                name.clone()
-            };
-            (format!("{path}#{name}"), whole)
-        });
+        let values = module
+            .values
+            .iter()
+            .filter(|name| !module.private.contains(*name))
+            .map(|name| {
+                let whole = if self.shared.contains(&(Kind::Value, name.clone())) {
+                    separate_name(path, name)
+                } else {
+                    name.clone()
+                };
+                (format!("{path}#{name}"), whole)
+            });
         values.collect()
     }
 
@@ -272,6 +298,9 @@ impl<'a> TypeNames<'a> {
                 Meaning::Unclear(one, other) => {
                     unclear.insert(name.clone(), unclear_message(name, &one, &other));
                 }
+                Meaning::Hidden(path) => {
+                    unclear.insert(name.clone(), super::private_message(&path, name));
+                }
             }
         }
         (names, unclear)
@@ -291,6 +320,28 @@ impl<'a> TypeNames<'a> {
     /// and methods that expressions name are left to the pass that knows the
     /// local variables.
     pub(crate) fn rename(&self, unit: Unit, expr: &mut Expr) -> Result<(), Diagnostic> {
+        if let Unit::Module(path) = unit {
+            // The type checker resolves uses after it knows the receiver.
+            // Separate the definitions now, before checking for clashes.
+            let decls = match &mut *expr {
+                Expr::Block { expressions, .. } => expressions.as_mut_slice(),
+                single => std::slice::from_mut(single),
+            };
+            for decl in decls {
+                if let Expr::ExtensionDeclaration {
+                    private_to: Some(_),
+                    methods,
+                    ..
+                } = decl
+                {
+                    for method in methods {
+                        if let Expr::DefDecl { name, .. } = method {
+                            *name = separate_name(path, name);
+                        }
+                    }
+                }
+            }
+        }
         if self.shared.is_empty() || matches!(unit, Unit::Prelude) {
             return Ok(());
         }
@@ -364,6 +415,11 @@ impl Renamer<'_, '_> {
         match self.names.meaning(self.unit, kind, name) {
             Meaning::Plain => {}
             Meaning::Module(path) => *name = separate_name(&path, name),
+            Meaning::Hidden(path) => {
+                self.error.get_or_insert_with(|| {
+                    Diagnostic::compile(span, super::private_message(&path, name))
+                });
+            }
             Meaning::Unclear(one, other) => {
                 self.error.get_or_insert_with(|| {
                     Diagnostic::compile(span, unclear_message(name, &one, &other))
@@ -445,7 +501,7 @@ impl Renamer<'_, '_> {
             }
             Expr::InstanceDeclaration {
                 class_name,
-                for_type,
+                for_type_annotation,
                 constraints,
                 methods,
                 span,
@@ -453,7 +509,7 @@ impl Renamer<'_, '_> {
             } => {
                 let written = class_name.clone();
                 self.name(Kind::Type, class_name, *span);
-                self.name(Kind::Type, for_type, *span);
+                self.name(Kind::Type, &mut for_type_annotation.name, *span);
                 self.constraints(constraints);
                 // The methods are those of the class, wherever it is declared.
                 for method in methods {

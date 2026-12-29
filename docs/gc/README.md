@@ -1,6 +1,6 @@
 # Klassic garbage collection docs
 
-## Current state (v0.15.0)
+## Current state (v0.16.0)
 
 Direct native builds (ELF on Linux x86-64 and arm64, PE on Windows x86-64, Mach-O on
 macOS ARM64) use the generational collector by default. `--gc=legacy`
@@ -11,8 +11,9 @@ The generational collector has Young and Old generations, runs managed
 code on several OS threads, marks concurrently, can reclaim Young objects
 while an Old mark is running, and can evacuate sparse Old pages while
 mutators allocate. Full collections can still occur under allocation
-pressure. None of the fifteen G01-G15 capabilities is certified complete
-yet.
+pressure. See the [capability table](g01-g15-status.md) for tests and
+limits, and the [0.16.0 measurements](release-0.16.0.md) for stop times,
+allocation stalls, memory and throughput.
 
 The original G01-G15 specification, `klassic-generational-zgc-instructions.md`,
 was removed from the tree on 2026-12-21. When a document here cites "the
@@ -29,6 +30,7 @@ The full list is in the usage text (`usage()` in `src/cli.rs`).
 | Document | What it covers |
 | --- | --- |
 | [g01-g15-status.md](g01-g15-status.md) | Per-capability status of the production path, with evidence and gaps. The scoreboard. |
+| [issue-audit-2026-12.md](issue-audit-2026-12.md) | Historical branches, the two-owner failure reproduction and current direct GC tests for #676-683. |
 | [completion-plan.md](completion-plan.md) | The step plan for finishing G01-G15. |
 | [latency-report.md](latency-report.md) | Hosted cross-platform latency results. |
 | [pause-bound-argument.md](pause-bound-argument.md) | Source audit of what stopped intervals may do. |

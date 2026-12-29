@@ -174,31 +174,48 @@ fn young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping() {
     assert_eq!(output.get("unmarked_copied"), 0);
 }
 
+fn corrupt_entry(g: &mut X64Runtime, _: u64) {
+    use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
+
+    let mut h = H::begin(g);
+    h.alloc(2, 16, X);
+    h.root(X);
+    h.gc_until(2);
+    h.settle();
+    young(&mut h, Y, MAGIC_Y);
+    h.store(Src::Root(X), 0, Src::Raw(Y), true);
+    h.g.call_label(h.l.flush_remembered);
+    emit_corrupt_current_entry_epoch(h.g);
+    emit_collection(h.g, &h.l);
+    h.settle();
+}
+
 /// A mutator batch held past its epoch is re-recorded (`remset_lease.rs`,
 /// harness `a_stale_batch_is_rerecorded_at_the_current_epoch`), so every
 /// published entry carries the epoch of the set it is in. An entry that
 /// does not is corruption, and the scan fails before using its slot.
 #[test]
 fn a_corrupted_published_entry_fails_before_use() {
-    use crate::gc_codegen::production::test_support::emit_corrupt_current_entry_epoch;
-
-    fn probe(g: &mut X64Runtime, _: u64) {
-        let mut h = H::begin(g);
-        h.alloc(2, 16, X);
-        h.root(X);
-        h.gc_until(2);
-        h.settle();
-        young(&mut h, Y, MAGIC_Y);
-        h.store(Src::Root(X), 0, Src::Raw(Y), true);
-        h.g.call_label(h.l.flush_remembered);
-        emit_corrupt_current_entry_epoch(h.g);
-        emit_collection(h.g, &h.l);
-        h.settle();
-    }
-    let output = super::run_output(probe, 0, false, false);
+    let output = super::run_output(corrupt_entry, 0, false, false);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("runtime invariant violated"), "{stderr}");
+    let image = output.image.clone();
+    drop(output);
+    assert!(!image.exists(), "an expected failure should leave no ELF");
+}
+
+#[test]
+fn an_unexpected_rejection_keeps_the_failing_elf_for_replay() {
+    let run = super::run_output(corrupt_entry, 0, false, false);
+    let image = run.image.clone();
+    let original = run.output.clone();
+    assert!(std::panic::catch_unwind(|| super::observe(run)).is_err());
+    let replay = std::process::Command::new(&image)
+        .output()
+        .expect("replay retained ELF");
+    assert_eq!(replay, original);
+    std::fs::remove_file(image).unwrap();
 }
 
 #[test]

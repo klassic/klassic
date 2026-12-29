@@ -39,8 +39,8 @@ def mixed(count: Int, letters: Int, shift: Int): Array<Byte> = {
   out
 }
 round("nothing", Array#empty())
-round("one byte", Array#new(1, 65BY))
-round("one letter", Array#new(3000, 65BY))
+round("one byte", Array#new(1, 65B))
+round("one letter", Array#new(3000, 65B))
 round("text", plain)
 round("few letters", mixed(3000, 5, 65))
 round("high bytes", mixed(3000, 50, 200))

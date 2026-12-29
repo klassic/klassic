@@ -1,0 +1,30 @@
+import std.result.{attempt}
+
+// Per-user folders, available disk space and Shell shortcuts on Windows.
+// These operations return Err on other operating systems.
+
+export record ShellShortcut { target: String; workingDirectory: String }
+
+// Shell paths belong to the current user, including any folder redirection.
+export {
+  def localAppData(): Result<String, String> =
+    attempt(() => knownFolder("{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"))
+
+  def desktopFolder(): Result<String, String> =
+    attempt(() => knownFolder("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"))
+
+  def programsFolder(): Result<String, String> =
+    attempt(() => knownFolder("{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}"))
+
+  // Bytes the calling user can write, subject to the volume's quota.
+  def availableSpace(directory: String): Result<Long, String> =
+    attempt(() => freeSpace(directory))
+
+  // The caller owns the bytes. Neither operation creates, opens or replaces
+  // a shortcut on disk, nor does inspection launch or resolve the target.
+  def shortcutBytes(target: String, workingDirectory: String): Result<Array<Byte>, String> =
+    attempt(() => saveShortcut(target, workingDirectory))
+
+  def inspectShortcut(bytes: Array<Byte>): Result<ShellShortcut, String> =
+    attempt(() => loadShortcut(bytes))
+}

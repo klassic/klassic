@@ -25,7 +25,7 @@
 - [Records](./tour/records.md)
 - [Modules and Imports](./tour/modules.md)
 - [Type Classes](./tour/type-classes.md)
-- [Cleanup Blocks](./tour/cleanup.md)
+- [Resource Cleanup with `using` and `finally`](./tour/cleanup.md)
 - [Trust Surface](./tour/trust.md)
 
 # Cookbook

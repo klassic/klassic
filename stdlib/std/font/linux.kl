@@ -1,0 +1,120 @@
+// PangoCairo on a memory surface. No GTK initialization or display.
+extern "libcairo.so.2" def fontSurface(format: Int, width: Int, height: Int): Long = "cairo_image_surface_create"
+extern "libcairo.so.2" def fontSurfaceFree(surface: Long): Unit = "cairo_surface_destroy"
+extern "libcairo.so.2" def fontContext(surface: Long): Long = "cairo_create"
+extern "libcairo.so.2" def fontContextFree(context: Long): Unit = "cairo_destroy"
+extern "libcairo.so.2" def fontCopyPath(context: Long): Long = "cairo_copy_path"
+extern "libcairo.so.2" def fontFreePath(path: Long): Unit = "cairo_path_destroy"
+extern "libpangocairo-1.0.so.0" def fontCreateLayout(context: Long): Long = "pango_cairo_create_layout"
+extern "libpangocairo-1.0.so.0" def fontMakePath(context: Long, layout: Long): Unit = "pango_cairo_layout_path"
+extern "libgobject-2.0.so.0" def fontRelease(object: Long): Unit = "g_object_unref"
+extern "libpango-1.0.so.0" def fontDescription(): Long = "pango_font_description_new"
+extern "libpango-1.0.so.0" def fontSetFace(description: Long, name: String): Unit = "pango_font_description_set_family"
+extern "libpango-1.0.so.0" def fontSetSize(description: Long, size: Double): Unit = "pango_font_description_set_absolute_size"
+extern "libpango-1.0.so.0" def fontSetWeight(description: Long, weight: Int): Unit = "pango_font_description_set_weight"
+extern "libpango-1.0.so.0" def fontSetStyle(description: Long, style: Int): Unit = "pango_font_description_set_style"
+extern "libpango-1.0.so.0" def fontFreeDescription(description: Long): Unit = "pango_font_description_free"
+extern "libpango-1.0.so.0" def fontSetDescription(layout: Long, description: Long): Unit = "pango_layout_set_font_description"
+extern "libpango-1.0.so.0" def fontSetText(layout: Long, text: String, count: Int): Unit = "pango_layout_set_text"
+extern "libpango-1.0.so.0" def fontLayoutContext(layout: Long): Long = "pango_layout_get_context"
+extern "libpango-1.0.so.0" def fontLoad(context: Long, description: Long): Long = "pango_context_load_font"
+extern "libpango-1.0.so.0" def fontDescribe(font: Long): Long = "pango_font_describe"
+extern "libpango-1.0.so.0" def fontFamily(description: Long): Long = "pango_font_description_get_family"
+extern "libpango-1.0.so.0" def fontBaseline(layout: Long): Int = "pango_layout_get_baseline"
+extern "libpango-1.0.so.0" def fontLayoutSize(layout: Long, width: Long, height: Long): Unit = "pango_layout_get_size"
+
+def fontResolved(layout: Long, description: Long): String = {
+  val face = fontCheck(fontLoad(fontLayoutContext(layout), description))
+  {
+    val actual = fontCheck(fontDescribe(face))
+    __stringAt(fontCheck(fontFamily(actual))) finally {
+      fontFreeDescription(actual)
+    }
+  } finally {
+    fontRelease(face)
+  }
+}
+
+def fontCoord(at: Long, scale: Double, offset: Double): Double = offset + scale * __doubleFromBits(__peekWord(at))
+
+// A cairo_path_data_t is a 16-byte union. Each header tells how many
+// entries to advance, including the header. Ignore the final synthetic move.
+def fontCommands(path: Long, scale: Double, x: Double, y: Double): Array<OutlineCommand> = {
+  val out: Array<OutlineCommand> = Array#empty()
+  if(fontInt(path) != 0) __fail("textOutline: cannot obtain Cairo path")
+  val data = __peekWord(path + 8L)
+  val count = fontInt(path + 16L)
+  if(count < 0 || count > 4000000) __fail("textOutline: invalid or oversized path")
+  mutable i = 0
+  while(i < count) {
+    val at = data + 16L * long(i)
+    val kind = fontInt(at)
+    val n = fontInt(at + 4L)
+    if(n < 1 || n > count - i) __fail("textOutline: invalid Cairo path")
+    if(kind == 3) {
+      out.push(OutlineClose)
+    } else if(n >= 2) {
+      val px = fontCoord(at + 16L, scale, x)
+      val py = fontCoord(at + 24L, scale, y)
+      if(kind == 0) {
+        if(i + n < count) out.push(OutlineMove(px, py))
+      } else if(kind == 1) {
+        out.push(OutlineLine(px, py))
+      } else if(kind == 2 && n >= 4) {
+        out.push(OutlineCubic(px, py, fontCoord(at + 32L, scale, x), fontCoord(at + 40L, scale, y), fontCoord(at + 48L, scale, x), fontCoord(at + 56L, scale, y)))
+      } else __fail("textOutline: unexpected Cairo command")
+    } else __fail("textOutline: incomplete Cairo command")
+    i += n
+  }
+  out
+}
+
+def fontRun(context: Long, layout: Long, text: String, size: Double, family: String, weight: Int, style: String, x: Double, baseline: Double): TextOutline = {
+  // Leave space for eight-em tab stops in Pango's signed 32-bit units.
+  // One pixel is 1024 units. A long line can otherwise saturate the width.
+  val em = if(String#byteLength(text) > 2047) 31.0 else 128.0
+  val scale = size / em
+  val description = fontCheck(fontDescription())
+  {
+    fontSetFace(description, if(family == "") "sans" else family)
+    fontSetWeight(description, weight)
+    fontSetStyle(description, if(style == "italic") 2 else 0)
+    fontSetSize(description, em * 1024.0)
+    fontSetDescription(layout, description)
+    fontSetText(layout, text, -1)
+    val resolved = fontResolved(layout, description)
+    fontMemory(16L, (extent) => {
+      fontLayoutSize(layout, extent, extent + 4L)
+      val advance = double(fontInt(extent)) / 1024.0 * scale
+      val ascent = double(fontBaseline(layout)) / 1024.0 * scale
+      val descent = double(fontInt(extent + 4L)) / 1024.0 * scale - ascent
+      fontMakePath(context, layout)
+      val path = fontCheck(fontCopyPath(context))
+      {
+        val commands = fontCommands(path, scale, x, baseline - ascent)
+        TextOutline { commands; family = resolved; advance; ascent; descent; leading = 0.0 }
+      } finally {
+        fontFreePath(path)
+      }
+    })
+  } finally {
+    fontFreeDescription(description)
+  }
+}
+
+def fontOutline(text: String, size: Double, family: String, weight: Int, style: String, x: Double, baseline: Double): TextOutline = {
+  val surface = fontCheck(fontSurface(0, 1, 1))
+  {
+    val context = fontCheck(fontContext(surface))
+    {
+      val layout = fontCheck(fontCreateLayout(context))
+      fontRun(context, layout, text, size, family, weight, style, x, baseline) finally {
+        fontRelease(layout)
+      }
+    } finally {
+      fontContextFree(context)
+    }
+  } finally {
+    fontSurfaceFree(surface)
+  }
+}

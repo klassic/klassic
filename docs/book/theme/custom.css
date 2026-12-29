@@ -488,7 +488,36 @@ ul#searchresults span.teaser {
 /* === First page ===================================================== */
 
 .kl-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 25%;
   margin: 3.2rem 0 3.6rem;
+}
+
+.kl-hero .kl-pico {
+  grid-column: 2;
+  grid-row: 1 / 4;
+  align-self: center;
+  width: 100%;
+  height: auto;
+}
+
+.kl-hero .kl-actions {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 700px) {
+  .kl-hero {
+    grid-template-columns: 1fr auto;
+  }
+
+  .kl-hero .kl-pico {
+    grid-row: 1;
+    width: 8rem;
+  }
+
+  .kl-hero :is(.kl-wordmark, .kl-tagline) {
+    grid-column: 1 / -1;
+  }
 }
 
 .kl-eyebrow {

@@ -20,10 +20,10 @@ crop: 10x11 405611410
 true
 true
 [Pixel { red = 0; green = 0; blue = 255; alpha = 255 }, Pixel { red = 128; green = 0; blue = 127; alpha = 255 }, Pixel { red = 0; green = 0; blue = 255; alpha = 255 }]
-Err(the image is neither a PNG nor a JPEG file)
+Err(the image is not a PNG, JPEG, BMP, GIF, TIFF or WebP file)
 Err(the image has 23 by 17 pixels, more than the 100 allowed)
 Err(the image is damaged: it ends too early)
 Err(the image is damaged: a checksum is wrong)
-Err(an image file ends in .png, .jpg or .jpeg, not like "a.gif")
+Err(an image file ends in .png, .bmp, .jpg, .jpeg, .gif, .tif, .tiff or .webp, not like "a.xyz")
 Err(there is no pixel at 23, 0 in an image of 23 by 17)
 Err(10 by 1 pixels at 20, 0 are not all in an image of 23 by 17)

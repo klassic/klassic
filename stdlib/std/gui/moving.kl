@@ -1,20 +1,20 @@
 // ---- moving: rows and nodes that the user drags to another place
 
 // Which widget's rows can be dropped on which, and what to do then.
-private val guiMoves: Array<(Int, Int)> = Array#empty()
-private val guiMoveActs: Array<(Int, Int) => Unit> = Array#empty()
+val guiMoves: Array<(Int, Int)> = Array#empty()
+val guiMoveActs: Array<(Int, Int) => Unit> = Array#empty()
 // What has been dropped and whose handlers have not run: the place in the lists
 // above, the row or node and the place it gets.
-private val guiFallen: Array<(Int, Int, Int)> = Array#empty()
+val guiFallen: Array<(Int, Int, Int)> = Array#empty()
 // The widget and the row or node that the user is dragging, or -1; and where it
 // would go now: the widget, and the line it would stand before or the node it
 // would be put on.
-private mutable guiDragFrom = -1
-private mutable guiDragRow = -1
-private mutable guiDropInto = -1
-private mutable guiDropLine = -1
+mutable guiDragFrom = -1
+mutable guiDragRow = -1
+mutable guiDropInto = -1
+mutable guiDropLine = -1
 
-private def guiHasRows(widget: Widget): Int = {
+def guiHasRows(widget: Widget): Int = {
   val id = guiCheck(widget)
   if(!guiIsList(guiKind(id)) && !guiIsTable(guiKind(id)) && !guiIsTree(guiKind(id))) {
     __fail("gui: this widget is not a list box, a table or a tree")
@@ -28,7 +28,7 @@ private def guiHasRows(widget: Widget): Int = {
 // all rows behind the last one. On a tree that is the node it was dropped on, or
 // -1 beside all nodes. Nothing has moved yet: that is what the handler does, as
 // with `moveRow`.
-def dragRows(source: Widget, target: Widget, handler: (Int, Int) => Unit): Unit = {
+export def dragRows(source: Widget, target: Widget, handler: (Int, Int) => Unit): Unit = {
   val from = guiHasRows(source)
   val into = guiHasRows(target)
   if(guiOwner(from) != guiOwner(into)) {
@@ -45,7 +45,7 @@ def dragRows(source: Widget, target: Widget, handler: (Int, Int) => Unit): Unit 
   }
 }
 
-private def guiMoveOf(from: Int, into: Int): Int = {
+def guiMoveOf(from: Int, into: Int): Int = {
   mutable at = 0
   while(at < guiMoves.size() && guiMoves[at] != (from, into)) {
     at += 1
@@ -54,7 +54,10 @@ private def guiMoveOf(from: Int, into: Int): Int = {
 }
 
 // A widget is gone.
-private def guiForgetMoves(id: Int): Unit = {
+def guiForgetMoves(id: Int): Unit = {
+  if(guiFallen.size() > 0) {
+    guiDiscard(guiFallen, (drop) => guiMoves[drop._1]._1 == id || guiMoves[drop._1]._2 == id)
+  }
   mutable at = guiMoves.size() - 1
   while(at >= 0) {
     if(guiMoves[at]._1 == id || guiMoves[at]._2 == id) {
@@ -70,7 +73,7 @@ private def guiForgetMoves(id: Int): Unit = {
   }
 }
 
-private def guiCanDrag(from: Int): Boolean = {
+def guiCanDrag(from: Int): Boolean = {
   mutable found = false
   foreach(move in guiMoves) {
     if(move._1 == from) {
@@ -82,7 +85,7 @@ private def guiCanDrag(from: Int): Boolean = {
 
 // What the user would do: drag a row, or a node, and drop it at `place`. The
 // handler runs at the next `step` or in `run`.
-def dragRow(source: Widget, row: Int, target: Widget, place: Int): Unit = {
+export def dragRow(source: Widget, row: Int, target: Widget, place: Int): Unit = {
   val from = guiHasRows(source)
   val into = guiHasRows(target)
   if(guiMoveOf(from, into) < 0) {
@@ -102,7 +105,7 @@ def dragRow(source: Widget, row: Int, target: Widget, place: Int): Unit = {
 }
 
 // Whether something would change if `row` were dropped at `place`.
-private def guiWouldMove(from: Int, row: Int, into: Int, place: Int): Boolean = if(from != into) true
+def guiWouldMove(from: Int, row: Int, into: Int, place: Int): Boolean = if(from != into) true
   else if(!guiHasNodes(into)) guiInts[into][pSortColumn] >= 0 || (place != row && place != row + 1)
   else {
     // Not on itself, on what is under it, or on what it is under already.
@@ -113,7 +116,7 @@ private def guiWouldMove(from: Int, row: Int, into: Int, place: Int): Boolean = 
     above != row && guiUnder[into][row] != place
   }
 
-private def guiFell(from: Int, row: Int, into: Int, place: Int): Unit = {
+def guiFell(from: Int, row: Int, into: Int, place: Int): Unit = {
   val move = guiMoveOf(from, into)
   if(move >= 0 && guiWouldMove(from, row, into, place)) {
     guiFallen.push((move, row, place))
@@ -121,7 +124,7 @@ private def guiFell(from: Int, row: Int, into: Int, place: Int): Unit = {
   }
 }
 
-private def guiNextDrop(into: Int): Unit = {
+def guiNextDrop(into: Int): Unit = {
   mutable at = 0
   while(at < guiFallen.size() && guiMoves[guiFallen[at]._1]._2 != into) {
     at += 1
@@ -142,7 +145,7 @@ private def guiNextDrop(into: Int): Unit = {
 
 // The user begins to drag line `line` of a list or a table, or a node. Answers
 // whether that is possible.
-private def guiDragBegins(id: Int, line: Int): Boolean = {
+def guiDragBegins(id: Int, line: Int): Boolean = {
   val able = line >= 0 && guiCanDrag(id) && guiInts[id][pEnabled] == 1 && (guiIsTree(guiKind(id)) || line < guiShownRows(id) && !guiIsHead(id, line))
   if(able) {
     guiDragFrom = id
@@ -152,14 +155,14 @@ private def guiDragBegins(id: Int, line: Int): Boolean = {
 }
 
 // The row a line stands for, as a place to drop something.
-private def guiRowPlace(into: Int, line: Int): Int = if(guiIsTree(guiKind(into))) line
+def guiRowPlace(into: Int, line: Int): Int = if(guiIsTree(guiKind(into))) line
   else if(guiIsOutline(into)) (if(line < 0 || line >= guiShownRows(into)) -1 else guiOrder[into][line])
   else guiRowFrom(into, line)
 
 // The pointer is over widget `into`, or over none that matters with -1; `line`
 // is the line in front of which the row would come, or the node under the
 // pointer. Answers whether it can be dropped there.
-private def guiDragOver(into: Int, line: Int): Boolean = {
+def guiDragOver(into: Int, line: Int): Boolean = {
   val able = guiDragFrom >= 0 && into >= 0 && guiInts[into][pEnabled] == 1 && guiMoveOf(guiDragFrom, into) >= 0 && guiWouldMove(guiDragFrom, guiDragRow, into, guiRowPlace(into, line))
   guiDropInto = if(able) into else -1
   guiDropLine = if(able) line else -1
@@ -167,7 +170,7 @@ private def guiDragOver(into: Int, line: Int): Boolean = {
 }
 
 // In front of which line a tile comes that is dropped at (x, y)
-private def guiTileGap(id: Int, x: Int, y: Int): Int = if(!guiMakesTiles) 0 else {
+def guiTileGap(id: Int, x: Int, y: Int): Int = if(!guiMakesTiles) 0 else {
   mutable from = 0
   mutable to = guiShownRows(id)
   // The first tile that is further on, as one reads
@@ -183,7 +186,7 @@ private def guiTileGap(id: Int, x: Int, y: Int): Int = if(!guiMakesTiles) 0 else
   from
 }
 
-private def guiDragEnds(good: Boolean): Unit = {
+def guiDragEnds(good: Boolean): Unit = {
   if(good && guiDropInto >= 0) {
     guiFell(guiDragFrom, guiDragRow, guiDropInto, guiRowPlace(guiDropInto, guiDropLine))
   }
@@ -197,7 +200,7 @@ private def guiDragEnds(good: Boolean): Unit = {
 
 // Take row `row` of a list box or a table to the place in front of row `place`,
 // or to the end if that is the number of all rows. What is chosen stays so.
-def moveRow(list: Widget, row: Int, place: Int): Unit = {
+export def moveRow(list: Widget, row: Int, place: Int): Unit = {
   val id = guiPlainOf(list)
   guiRowOf(id, row)
   if(place < 0 || place > guiRows[id].size()) {
@@ -234,7 +237,7 @@ def moveRow(list: Widget, row: Int, place: Int): Unit = {
   guiRowsChanged(id)
 }
 
-private def guiMoveOne<a>(all: Array<a>, from: Int, into: Int): Unit = {
+def guiMoveOne<a>(all: Array<a>, from: Int, into: Int): Unit = {
   val moved = all[from]
   mutable at = from
   while(at < into) {

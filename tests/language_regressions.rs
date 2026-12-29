@@ -301,10 +301,14 @@ fn dir_specs_are_covered_more_directly() {
 fn user_module_files_are_imported() {
     let dir = unique_temp_path("modules");
     std::fs::create_dir_all(dir.join("user")).unwrap();
-    std::fs::write(dir.join("m.kl"), "module m\ndef twice(x) = x + x\n").unwrap();
+    std::fs::write(
+        dir.join("m.kl"),
+        "module m\nexport def twice(x: Int): Int = x + x\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("user").join("util.kl"),
-        "module user.util\ndef inc(x) = x + 1\n",
+        "module user.util\nexport def inc(x: Int): Int = x + 1\n",
     )
     .unwrap();
     for (program, expected) in [
@@ -337,7 +341,7 @@ fn user_module_members_are_callable_qualified() {
     std::fs::create_dir_all(dir.join("user")).unwrap();
     std::fs::write(
         dir.join("user").join("util.kl"),
-        "module user.util\ndef inc(x) = x + 1\n",
+        "module user.util\nexport def inc(x: Int): Int = x + 1\n",
     )
     .unwrap();
     let main = dir.join("main.kl");
@@ -1410,6 +1414,37 @@ fn record_specs_are_covered_more_directly() {
 }
 
 #[test]
+fn each_match_pattern_binds_a_name_once() {
+    check(&[
+        Case {
+            source: "(1, 2) match { case (x, x) => x }",
+            expect: Expect::Error(":1:25: `x` is bound twice"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "val (x, x) = (1, 2)",
+            expect: Expect::Error(":1:9: `x` is bound twice"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "[1, 2, 3] match { case [_, _, ..._] => 7; case _ => 0 }",
+            expect: Expect::Value("7"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "(3, 0) match { case (0, x) | (x, 0) => x; case (x, _) => x + 1 }",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+        Case {
+            source: "Some((2, 3)) match { case Some((1 | 2, x)) => x; case _ => 0 }",
+            expect: Expect::Value("3"),
+            ..Case::DEFAULT
+        },
+    ]);
+}
+
+#[test]
 fn choices_inside_patterns_and_open_operators_are_checked() {
     check(&[
         Case {
@@ -1437,6 +1472,72 @@ fn choices_inside_patterns_and_open_operators_are_checked() {
             ..Case::DEFAULT
         },
     ]);
+}
+
+#[test]
+fn match_guards_do_not_reopen_values_and_complete_matches_cannot_continue() {
+    for (source, location, reason) in [
+        (
+            "true match {\ncase true => 1\ncase true if false => 2\ncase false => 3\n}",
+            "3:6",
+            "`true` is already matched by a preceding arm",
+        ),
+        (
+            "Some(2) match {\ncase Some(x) => x\ncase Some(2) if true => 3\ncase None => 0\n}",
+            "3:6",
+            "`Some` is already matched by a preceding arm",
+        ),
+        (
+            "Some((1, 2)) match {\ncase Some((1, _)) => 1\ncase Some((1, 2)) if true => 2\ncase _ => 0\n}",
+            "3:6",
+            "a preceding pattern already matches these values",
+        ),
+        (
+            "1 match {\ncase 1 => 1\ncase 1 if true => 2\ncase _ => 0\n}",
+            "3:6",
+            "`1` is already matched by a preceding arm",
+        ),
+        (
+            "true match {\ncase true => 1\ncase false => 2\ncase _ => 3\n}",
+            "4:6",
+            "preceding patterns already match every value",
+        ),
+        (
+            "enum Color { case Red; case Blue }\nRed match {\ncase Red | Blue => 1\ncase other => 2\n}",
+            "4:6",
+            "preceding patterns already match every value",
+        ),
+        (
+            "Some(true) match {\ncase Some(true) => 1\ncase None => 2\ncase Some(false) => 3\n\
+             case _ if true => 4\ncase _ => 5\n}",
+            "5:6",
+            "preceding patterns already match every value",
+        ),
+        (
+            "def f(b: Boolean?) = b match {\ncase true => 1\ncase false => 2\ncase null => 3\ncase _ => 4\n}",
+            "5:6",
+            "preceding patterns already match every value",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{source}");
+        assert_eq!(
+            stderr.lines().next().unwrap_or_default(),
+            format!("<expression>:{location}: unreachable match arm: {reason}"),
+            "{source}"
+        );
+    }
+    for source in [
+        "true match { case true if false => 1; case false => 2; case _ => 3 }",
+        "def f(b: Boolean?) = b match { case true | false => 1; case _ => 3 }; f(null)",
+        "Some(3) match { case Some(1 | 2) => 1; case Some(x) if x > 2 => x; case _ => 0 }",
+        "Some(false) match { case Some(true) => 1; case None => 2; case _ => 3 }",
+        "Some(3) match { case Some(x) if x < 2 => x; case Some(x) => x; case None => 0 }",
+        "Some((3, 1)) match { case Some((1, _)) => 1; case Some((x, 1)) if x > 2 => x; case _ => 0 }",
+    ] {
+        assert_eq!(value_of(source), "3", "{source}");
+    }
 }
 
 #[test]
@@ -3046,6 +3147,65 @@ fn deep_programs_are_refused() {
         value_of(&format!("{}1{}", "(".repeat(900), ")".repeat(900))),
         "1"
     );
+}
+
+#[test]
+fn match_guards_can_reassign_the_place_but_not_the_matched_value() {
+    let may_be_null = "this may be null, its type is Int?; test it with `if(x != null)` or a \
+        `match` with `case null` first";
+    for (source, location) in [
+        (
+            "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+             case _ if { x = null; false } => 0\n  case v => x + 1\n}",
+            "5:13",
+        ),
+        (
+            "record R { n: Int? }\nmutable r = R { n = 1 }\nr.n match {\n  case null => 0\n  \
+             case _ if { r = R { n = null }; false } => 0\n  case v => r.n + 1\n}",
+            "6:13",
+        ),
+        (
+            "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+             case _ if { x = null; false } => 0\n  case _ if x > 0 => 1\n  case v => v + 1\n}",
+            "5:13",
+        ),
+        (
+            "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+             case _ if { x = null; true } => x + 1\n  case v => v + 1\n}",
+            "4:35",
+        ),
+        (
+            "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+             case _ if { 1 match { case _ if { x = null; false } => true; case _ => false } } => 0\n  \
+             case v => x + 1\n}",
+            "5:13",
+        ),
+    ] {
+        let output = run_expression(source, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{source}");
+        assert_eq!(
+            stderr.lines().next().unwrap_or_default(),
+            format!("<expression>:{location}: {may_be_null}"),
+            "{source}"
+        );
+    }
+    for source in [
+        "mutable x: Int? = 1; x match { case null => 0; \
+         case _ if { x = null; false } => 0; case v => v + 1 }",
+        "mutable x: Int? = 1; x match { case null => 0; \
+         case v if { x = null; true } => v + 1; case _ => 0 }",
+        "record R { n: Int? }; mutable r = R { n = 1 }; r.n match { case null => 0; \
+         case _ if { r = R { n = null }; false } => 0; case v => v + 1 }",
+        "mutable x: Int? = 1; mutable y = 0; x match { case null => 0; \
+         case _ if { y = 1; false } => 0; case _ => x + y }",
+        "mutable x: Int? = 1; x match { case null => 0; \
+         case _ if { mutable x: Int? = 1; x = null; false } => 0; case _ => x + 1 }",
+        "mutable x: Int? = 1; x match { case null => 0; \
+         case _ if { x = null; false } => 0; case v => if(x != null) x else v + 1 }",
+    ] {
+        assert_eq!(value_of(source), "2", "{source}");
+    }
 }
 
 #[test]

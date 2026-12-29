@@ -1,5 +1,8 @@
 # Generational GC latency report
 
+The [0.16.0 report](release-0.16.0.md) covers the reference machine and
+three hosted systems. It includes wait distributions and throughput.
+
 ## Hosted cross-platform overlap workload, 2026-12-13 JST
 
 The [GitHub Actions run](https://github.com/klassic/klassic/actions/runs/49041889846)

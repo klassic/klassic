@@ -81,6 +81,7 @@ mod touch_ahead;
 mod uncommit;
 mod weak;
 mod worker;
+mod worker_cpu;
 mod young_lane;
 mod young_size;
 
@@ -149,9 +150,10 @@ const fn round_up(value: u64, align: u64) -> u64 {
 }
 
 // Long hosted traces can record more than 200,000 stops in one run.
-// This buffer is mapped only when pause sampling is enabled.
+// Allocate the trace buffers only in images compiled with --gc-pause-samples.
 const PAUSE_SAMPLE_CAPACITY: u64 = 524_288;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
+const STALL_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
 pub(crate) fn pause_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
@@ -168,12 +170,21 @@ pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     )
 }
 
+fn stall_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
+    (
+        d(g.layout.stall_samples as usize),
+        d(offset_of!(Runtime, stall_sample_len)),
+    )
+}
+
 pub(crate) const PAUSE_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
 pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
 pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
+const STALL_SAMPLE_START: &[u8] = br#"{"collector":"generational","event":"stall","mutator_slot":"#;
+const STALL_SAMPLE_DURATION: &[u8] = br#", "stall_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 const _: () = assert!(size_of::<header::ObjectHeader>() + 16 >= 32);
 
@@ -295,12 +306,12 @@ pub(crate) struct Labels<T> {
     invalid_field: T,
     missing_heap_target: T,
     oom: T,
+    metadata_oom: T,
     too_large: T,
     old_full: T,
     /// Entered from anywhere in a frame that is given up, with the program's
     /// thread registers intact; does not return.
     stack_overflow: Option<T>,
-    /// A remembered set is full (`remset::remember`).
     /// One bounded step of the open reclamation job: V0 = 1 when none is
     /// left. The caller holds the collector lock.
     reclaim_step: T,
@@ -462,6 +473,7 @@ impl<T: Copy> Labels<T> {
             invalid_field: create(),
             missing_heap_target: create(),
             oom: create(),
+            metadata_oom: create(),
             too_large: create(),
             old_full: create(),
             stack_overflow: None,
@@ -518,6 +530,8 @@ pub(crate) const MISSING_HEAP_TARGET_TEXT: &[u8] =
     b"klassic gc: exit heap verification found a missing reference target\n";
 pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a Young semispace, or the system has no memory left)\n";
+pub(crate) const METADATA_OOM_TEXT: &[u8] =
+    b"klassic gc: out of memory (--gc=generational could not allocate collector metadata)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n\
       klassic gc: `klassic --gc-hard-max=<bytes> build` makes a program with a larger heap\n";
@@ -527,8 +541,7 @@ pub(crate) const RECOMMIT_TEXT: &[u8] =
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
     b"klassic gc: object too large for --gc=generational (raw bytes, pointer records and pointer lists must fit in one Old half, less its relocation reserve)\n";
 
-/// Data the routines read: the cell holding the runtime pointer and the
-/// three diagnostics above.
+/// Data the routines read: the runtime pointer cell and diagnostics.
 #[derive(Clone)]
 pub(crate) struct Data<D> {
     pub runtime: D,
@@ -536,6 +549,7 @@ pub(crate) struct Data<D> {
     pub invalid_field_text: D,
     pub missing_heap_target_text: D,
     pub oom_text: D,
+    pub metadata_oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
     /// Present with `UncommitLabels::recommit`.
@@ -669,6 +683,11 @@ pub(crate) fn emit<E: PortableAsm>(
             MISSING_HEAP_TARGET_TEXT.len(),
         ),
         (l.oom, data.oom_text, OOM_TEXT.len()),
+        (
+            l.metadata_oom,
+            data.metadata_oom_text,
+            METADATA_OOM_TEXT.len(),
+        ),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),
     ] {

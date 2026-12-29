@@ -8,49 +8,51 @@
 
 // ---------- as a whole ----------------------------------------------------------
 
-def readAll(path: String): String = FileInput#readAll(path)
+export {
+  def readAll(path: String): String = FileInput#readAll(path)
 
-def readLines(path: String): List<String> = FileInput#readLines(path)
+  def readLines(path: String): List<String> = FileInput#readLines(path)
 
-def write(path: String, text: String): Unit = FileOutput#write(path, text)
+  def write(path: String, text: String): Unit = FileOutput#write(path, text)
 
-def append(path: String, text: String): Unit = FileOutput#append(path, text)
+  def append(path: String, text: String): Unit = FileOutput#append(path, text)
 
-def writeLines(path: String, lines: List<String>): Unit = FileOutput#writeLines(path, lines)
+  def writeLines(path: String, lines: List<String>): Unit = FileOutput#writeLines(path, lines)
 
-def exists(path: String): Boolean = FileOutput#exists(path)
+  def exists(path: String): Boolean = FileOutput#exists(path)
 
-def delete(path: String): Unit = FileOutput#delete(path)
+  def delete(path: String): Unit = FileOutput#delete(path)
+}
 
 // ---------- memory and errors ----------------------------------------------------
 
 // How much a file keeps in memory, and the space behind it for what the system
 // says about a call.
-private val fileBufferBytes: Int = 65536
-private val fileMemoryBytes: Int = 65600
+val fileBufferBytes: Int = 65536
+val fileMemoryBytes: Int = 65600
 
-private def fileFail(what: String, answer: Long): 'a = {
+def fileFail(what: String, answer: Long): 'a = {
   val error = int(0L - answer)
   val reason = fileSystemReason(error)
   __fail(what + ": " + (if(reason == "") "error #{error}" else reason))
 }
 
-private def fileMemory(bytes: Int): Long = {
+def fileMemory(bytes: Int): Long = {
   val memory = __net("allocate", long(bytes))
   if(memory < 0L) fileFail("cannot get memory for a file", memory)
   memory
 }
 
 // The whole seconds of `millis`, also before 1970.
-private def fileSeconds(millis: Long): Long = if(millis >= 0L) millis / 1000L else 0L - (999L - millis) / 1000L
+def fileSeconds(millis: Long): Long = if(millis >= 0L) millis / 1000L else 0L - (999L - millis) / 1000L
 
-private def fileRelease(memory: Long, bytes: Int): Unit = {
+def fileRelease(memory: Long, bytes: Int): Unit = {
   __net("release", memory, long(bytes))
   ()
 }
 
 // What `use` answers for `path` as a C string, with zeros behind it.
-private def fileWithPath(path: String, use: (Long) => Long): Long = {
+def fileWithPath(path: String, use: (Long) => Long): Long = {
   val length = String#byteLength(path)
   if(contains(path, __stringOfBytes(0L, 1))) __fail("a path cannot hold the character 0")
   val memory = fileMemory(length + 8)
@@ -65,7 +67,7 @@ private def fileWithPath(path: String, use: (Long) => Long): Long = {
 // What a system knows about a file. The times are milliseconds since 1970, as
 // `Time#nowMillis()` counts them. `permissions` says who may read, write and run
 // it, "rw-r--r--"; on Windows the owner's `w` is all that can be missing.
-record FileInfo {
+export record FileInfo {
   path: String
   size: Long
   modified: Long
@@ -75,7 +77,7 @@ record FileInfo {
   permissions: String
 }
 
-private def filePermissionText(mode: Int): String = {
+def filePermissionText(mode: Int): String = {
   mutable text = ""
   mutable bit = 256
   mutable i = 0
@@ -87,7 +89,7 @@ private def filePermissionText(mode: Int): String = {
   text
 }
 
-private def filePermissionMode(text: String): Int = {
+def filePermissionMode(text: String): Int = {
   if(length(text) != 9) __fail("`#{text}` does not say who may do what, as \"rw-r--r--\" does")
   mutable mode = 0
   mutable i = 0
@@ -103,7 +105,7 @@ private def filePermissionMode(text: String): Int = {
 // About the file or directory at `path`, or null if there is none. For a
 // symbolic link this is about what it leads to, or with `followLinks = false`
 // about the link itself.
-def fileInfo(path: String, followLinks: Boolean = true): FileInfo? = {
+export def fileInfo(path: String, followLinks: Boolean = true): FileInfo? = {
   val memory = fileMemory(512)
   val answer = fileWithPath(path, (name) => fileSystemStatus(name, memory, followLinks))
   val found = if(answer < 0L) null else fileSystemInfo(path, memory)
@@ -113,7 +115,7 @@ def fileInfo(path: String, followLinks: Boolean = true): FileInfo? = {
 }
 
 // Say who may read, write and run a file: `setPermissions("run.sh", "rwxr-xr-x")`.
-def setPermissions(path: String, permissions: String): Unit = {
+export def setPermissions(path: String, permissions: String): Unit = {
   val mode = long(filePermissionMode(permissions))
   val memory = fileMemory(64)
   val answer = fileWithPath(path, (name) => fileSystemSetMode(name, mode, memory))
@@ -121,19 +123,21 @@ def setPermissions(path: String, permissions: String): Unit = {
   if(answer < 0L) fileFail("cannot change the permissions of `#{path}`", answer)
 }
 
-// Set when a file was last changed, in milliseconds since 1970.
-def setModified(path: String, millis: Long): Unit = {
-  val memory = fileMemory(64)
-  val answer = fileWithPath(path, (name) => fileSystemSetTimes(name, millis, memory))
-  fileRelease(memory, 64)
-  if(answer < 0L) fileFail("cannot change the time of `#{path}`", answer)
-}
+export {
+  // Set when a file was last changed, in milliseconds since 1970.
+  def setModified(path: String, millis: Long): Unit = {
+    val memory = fileMemory(64)
+    val answer = fileWithPath(path, (name) => fileSystemSetTimes(name, millis, memory))
+    fileRelease(memory, 64)
+    if(answer < 0L) fileFail("cannot change the time of `#{path}`", answer)
+  }
 
-// Give a file another name or place on the same disk. A file that is there
-// already is replaced in one step: nobody finds neither or half of it.
-def rename(from: String, to: String): Unit = {
-  val answer = fileWithPath(from, (source) => fileWithPath(to, (target) => fileSystemMove(source, target)))
-  if(answer < 0L) fileFail("cannot rename `#{from}` to `#{to}`", answer)
+  // Give a file another name or place on the same disk. A file that is there
+  // already is replaced in one step: nobody finds neither or half of it.
+  def rename(from: String, to: String): Unit = {
+    val answer = fileWithPath(from, (source) => fileWithPath(to, (target) => fileSystemMove(source, target)))
+    if(answer < 0L) fileFail("cannot rename `#{from}` to `#{to}`", answer)
+  }
 }
 
 // ---------- piece by piece ---------------------------------------------------------
@@ -142,7 +146,7 @@ def rename(from: String, to: String): Unit = {
 // `memory` to be written, and 1 once the file is closed. `lines` and `rest` hold
 // what has been read and not been asked for yet, `rest` what stands behind the
 // last end of a line.
-record File {
+export record File {
   path: String
   handle: Long
   memory: Long
@@ -151,30 +155,32 @@ record File {
   rest: Array<String>
 }
 
-private def fileOpened(path: String, kind: Int, what: String): File = {
+def fileOpened(path: String, kind: Int, what: String): File = {
   val handle = fileWithPath(path, (name) => fileSystemOpen(name, kind))
   if(handle < 0L) fileFail("cannot #{what} `#{path}`", handle)
   File { path; handle; memory = fileMemory(fileMemoryBytes); state = Array#new(3, 0L); lines = Array#empty(); rest = Array#empty() }
 }
 
-// Open a file to read it.
-def openFile(path: String): File = fileOpened(path, 0, "open")
+export {
+  // Open a file to read it.
+  def openFile(path: String): File = fileOpened(path, 0, "open")
 
-// Open a file to write it: a new one, or one that is there and loses what it
-// holds.
-def createFile(path: String): File = fileOpened(path, 1, "create")
+  // Open a file to write it: a new one, or one that is there and loses what it
+  // holds.
+  def createFile(path: String): File = fileOpened(path, 1, "create")
 
-// Open a file to write behind what it holds, a new one if there is none.
-def appendFile(path: String): File = fileOpened(path, 2, "open")
+  // Open a file to write behind what it holds, a new one if there is none.
+  def appendFile(path: String): File = fileOpened(path, 2, "open")
 
-// Open a file to read and write at any place, a new one if there is none.
-def updateFile(path: String): File = fileOpened(path, 3, "open")
+  // Open a file to read and write at any place, a new one if there is none.
+  def updateFile(path: String): File = fileOpened(path, 3, "open")
+}
 
-private def fileScratch(file: File): Long = file.memory + long(fileBufferBytes)
+def fileScratch(file: File): Long = file.memory + long(fileBufferBytes)
 
-private def fileCheckOpen(file: File): Unit = if(file.state[2] != 0L) __fail("the file `#{file.path}` is closed")
+def fileCheckOpen(file: File): Unit = if(file.state[2] != 0L) __fail("the file `#{file.path}` is closed")
 
-private def fileSend(file: File, from: Long, count: Long): Unit = {
+def fileSend(file: File, from: Long, count: Long): Unit = {
   mutable done = 0L
   while(done < count) {
     val answer = fileSystemWrite(file.handle, from + done, count - done, fileScratch(file))
@@ -183,7 +189,7 @@ private def fileSend(file: File, from: Long, count: Long): Unit = {
   }
 }
 
-private def fileFlush(file: File): Unit = {
+def fileFlush(file: File): Unit = {
   val count = file.state[1]
   if(count > 0L) {
     file.state[1] = 0L
@@ -191,13 +197,13 @@ private def fileFlush(file: File): Unit = {
   }
 }
 
-private def fileTakeRest(file: File): String = {
+def fileTakeRest(file: File): String = {
   val text = join(file.rest.toList(), "")
   while(file.rest.size() > 0) file.rest.pop()
   text
 }
 
-private def fileMore(file: File): Boolean = {
+def fileMore(file: File): Boolean = {
   fileCheckOpen(file)
   fileFlush(file)
   val count = fileSystemRead(file.handle, file.memory, long(fileBufferBytes), fileScratch(file))
@@ -207,7 +213,7 @@ private def fileMore(file: File): Boolean = {
 }
 
 // Make lines of `rest`, except of what stands behind the last end of a line.
-private def fileCutLines(file: File): Unit =
+def fileCutLines(file: File): Unit =
   if(contains(file.rest[file.rest.size() - 1], "\n")) {
     val pieces = Array#fromList(split(fileTakeRest(file), "\n"))
     while(file.lines.size() > 0) file.lines.pop()
@@ -221,10 +227,10 @@ private def fileCutLines(file: File): Unit =
     if(pieces[last] != "") file.rest.push(pieces[last])
   }
 
-private def fileWithoutReturn(text: String): String = if(endsWith(text, "\r")) substring(text, 0, length(text) - 1) else text
+def fileWithoutReturn(text: String): String = if(endsWith(text, "\r")) substring(text, 0, length(text) - 1) else text
 
 // What has been read and not been handed out yet.
-private def filePending(file: File): String = {
+def filePending(file: File): String = {
   if(file.state[0] >= long(file.lines.size())) fileTakeRest(file)
   else {
     val parts: Array<String> = Array#empty()
@@ -238,7 +244,7 @@ private def filePending(file: File): String = {
   }
 }
 
-private def fileReadLine(file: File): String? = {
+def fileReadLine(file: File): String? = {
   while(file.state[0] >= long(file.lines.size()) && fileMore(file)) fileCutLines(file)
   if(file.state[0] < long(file.lines.size())) {
     val line = file.lines[int(file.state[0])]
@@ -249,7 +255,7 @@ private def fileReadLine(file: File): String? = {
   else null
 }
 
-private def fileMove(file: File, offset: Long, from: Long): Long = {
+def fileMove(file: File, offset: Long, from: Long): Long = {
   val answer = fileSystemSeek(file.handle, offset, from, fileScratch(file))
   if(answer < 0L) fileFail("cannot go to another place in `#{file.path}`", answer)
   answer
@@ -257,13 +263,13 @@ private def fileMove(file: File, offset: Long, from: Long): Long = {
 
 // Bring the place of the system to where the program is, which may have been
 // given less than what was read.
-private def fileSettle(file: File): Unit = {
+def fileSettle(file: File): Unit = {
   fileFlush(file)
   val ahead = String#byteLength(filePending(file))
   if(ahead > 0) fileMove(file, long(0 - ahead), 1L)
 }
 
-private def fileWrite(file: File, text: String): Unit = {
+def fileWrite(file: File, text: String): Unit = {
   fileCheckOpen(file)
   if(file.rest.size() > 0 || file.state[0] < long(file.lines.size())) fileSettle(file)
   val count = String#byteLength(text)
@@ -280,14 +286,14 @@ private def fileWrite(file: File, text: String): Unit = {
   }
 }
 
-private def fileLocked(file: File, wait: Boolean): Boolean = {
+def fileLocked(file: File, wait: Boolean): Boolean = {
   fileCheckOpen(file)
   val answer = fileSystemLock(file.handle, wait, fileScratch(file))
   if(answer < 0L && !(!wait && fileSystemIsLocked(int(0L - answer)))) fileFail("cannot lock `#{file.path}`", answer)
   answer >= 0L
 }
 
-extension (this: File) {
+export extension (this: File) {
   // The next line, without its end; null once there are no more.
   def readLine(): String? = fileReadLine(this)
 
@@ -390,14 +396,14 @@ extension (this: File) {
 
 // Call `use` with the open file and close it afterwards, also when that fails:
 // `withFile(createFile("a.txt"), (f) => f.writeLine("one"))`.
-def withFile(file: File, use: (File) => 'a): 'a = {
+export def withFile(file: File, use: (File) => 'a): 'a = {
   use(file)
 } cleanup {
   file.close()
 }
 
 // Call `f` with each line of a file, however large it is.
-def eachLine(path: String, f: (String) => 'a): Unit = withFile(openFile(path), (file) => {
+export def eachLine(path: String, f: (String) => 'a): Unit = withFile(openFile(path), (file) => {
   mutable line = file.readLine()
   while(line != null) {
     f(line)
@@ -407,7 +413,7 @@ def eachLine(path: String, f: (String) => 'a): Unit = withFile(openFile(path), (
 
 // ---------- new names ---------------------------------------------------------------
 
-private def fileUnusedName(): String = {
+def fileUnusedName(): String = {
   val memory = fileMemory(16)
   val answer = __net("random", memory, 8L)
   if(answer < 0L) fileFail("cannot get random numbers", answer)
@@ -422,7 +428,7 @@ private def fileUnusedName(): String = {
   name
 }
 
-private def fileMadeNew(directory: String, prefix: String, suffix: String, make: (Long) => Long): String = {
+def fileMadeNew(directory: String, prefix: String, suffix: String, make: (Long) => Long): String = {
   // On macOS, the directory for temporary files ends with a slash.
   val before = if(endsWith(directory, "/")) directory else directory + "/"
   mutable tries = 0
@@ -436,22 +442,24 @@ private def fileMadeNew(directory: String, prefix: String, suffix: String, make:
   ""
 }
 
-// Create an empty file, or a directory, that nobody else has, and answer its
-// path. Only the present user can read it. It stays until it is deleted.
-def temporaryFile(prefix: String = "tmp-", suffix: String = "", directory: String = Dir#temp()): String =
-  fileMadeNew(directory, prefix, suffix, (name) => {
-    val handle = fileSystemOpen(name, 4)
-    if(handle >= 0L) fileSystemClose(handle)
-    if(handle >= 0L) 0L else handle
-  })
+export {
+  // Create an empty file, or a directory, that nobody else has, and answer its
+  // path. Only the present user can read it. It stays until it is deleted.
+  def temporaryFile(prefix: String = "tmp-", suffix: String = "", directory: String = Dir#temp()): String =
+    fileMadeNew(directory, prefix, suffix, (name) => {
+      val handle = fileSystemOpen(name, 4)
+      if(handle >= 0L) fileSystemClose(handle)
+      if(handle >= 0L) 0L else handle
+    })
 
-def temporaryDirectory(prefix: String = "tmp-", directory: String = Dir#temp()): String =
-  fileMadeNew(directory, prefix, "", (name) => fileSystemMakeDirectory(name))
+  def temporaryDirectory(prefix: String = "tmp-", directory: String = Dir#temp()): String =
+    fileMadeNew(directory, prefix, "", (name) => fileSystemMakeDirectory(name))
+}
 
 // Write a file so that it always holds either the old text or the new one, also
 // when the program or the machine stops in between. A symbolic link at `path` is
 // replaced, not followed.
-def replaceFile(path: String, text: String): Unit = {
+export def replaceFile(path: String, text: String): Unit = {
   val slash = lastIndexOf(path, "/")
   val directory = if(slash < 0) "." else if(slash == 0) "" else substring(path, 0, slash)
   val before = fileInfo(path)

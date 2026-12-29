@@ -21,15 +21,15 @@ import std.string.{fromCodePoint}
 // come from `given`, the others from the generator whose state is `random[0]`, or are 0
 // if that is. `shown` holds what was made of them, for the report; `state` holds how
 // many values are being made that are parts of another one.
-record Values { taken: Array<Long>; given: Array<Long>; random: Array<UInt64>; shown: Array<String>; state: Array<Int> }
+export record Values { taken: Array<Long>; given: Array<Long>; random: Array<UInt64>; shown: Array<String>; state: Array<Int> }
 
-private val propertyUnfit: String = "the values do not fit"
-private val propertyMostChoices: Int = 100000
+val propertyUnfit: String = "the values do not fit"
+val propertyMostChoices: Int = 100000
 
-private def propertyValues(given: Array<Long>, random: UInt64): Values =
+def propertyValues(given: Array<Long>, random: UInt64): Values =
   Values { taken = Array#empty(); given; random = Array#new(1, random); shown = Array#empty(); state = Array#new(1, 0) }
 
-private def propertyNext(v: Values): UInt64 = {
+def propertyNext(v: Values): UInt64 = {
   mutable x = v.random[0]
   x = x ^ (x << 13)
   x = x ^ (x >> 7)
@@ -40,7 +40,7 @@ private def propertyNext(v: Values): UInt64 = {
 
 // One of the numbers from 0 up to `most` from the generator. Small ones are as likely as
 // large ones, and the largest one comes up as well.
-private def propertyAny(v: Values, most: Long): Long = {
+def propertyAny(v: Values, most: Long): Long = {
   mutable bits = 0
   while(bits < 63 && (most >> bits) > 0L) bits += 1
   val turn = int(propertyNext(v) % 32UL)
@@ -52,7 +52,7 @@ private def propertyAny(v: Values, most: Long): Long = {
 }
 
 // The next number, from 0 up to `most`; `fresh` makes it if none is given.
-private def propertyTake(v: Values, most: Long, fresh: () => Long): Long = {
+def propertyTake(v: Values, most: Long, fresh: () => Long): Long = {
   val at = v.taken.size()
   if(at >= propertyMostChoices) __fail("a test takes more than #{propertyMostChoices} values")
   val n =
@@ -63,11 +63,11 @@ private def propertyTake(v: Values, most: Long, fresh: () => Long): Long = {
   n
 }
 
-private def propertyPick(v: Values, most: Long): Long = propertyTake(v, most, () => propertyAny(v, most))
+def propertyPick(v: Values, most: Long): Long = propertyTake(v, most, () => propertyAny(v, most))
 
 // The number that `n` stands for: the one between `lo` and `hi` next to 0, and then
 // those around it, further and further away.
-private def propertyAround(n: Long, lo: Long, hi: Long): Long = {
+def propertyAround(n: Long, lo: Long, hi: Long): Long = {
   val center = if(lo > 0L) lo else if(hi < 0L) hi else 0L
   val below = center - lo
   val above = hi - center
@@ -78,17 +78,17 @@ private def propertyAround(n: Long, lo: Long, hi: Long): Long = {
 }
 
 // `value` is one of those that the report shows, unless it is a part of another one.
-private def propertyShow(v: Values, value: 'a): 'a = {
+def propertyShow(v: Values, value: 'a): 'a = {
   if(v.state[0] == 0) v.shown.push("#{value}")
   value
 }
 
-private def propertyShowText(v: Values, text: String): String = {
+def propertyShowText(v: Values, text: String): String = {
   if(v.state[0] == 0) v.shown.push("\"" + text + "\"")
   text
 }
 
-private def propertyWhole(v: Values, make: () => 'a): 'a = {
+def propertyWhole(v: Values, make: () => 'a): 'a = {
   v.state[0] = v.state[0] + 1
   val value = make()
   v.state[0] = v.state[0] - 1
@@ -97,12 +97,12 @@ private def propertyWhole(v: Values, make: () => 'a): 'a = {
 
 // The characters of texts, the simplest first; behind them those that programs often
 // get wrong.
-private val propertyPlain: String =
+val propertyPlain: String =
   "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ -_.,:;!?'\"()[]{}<>/\\|@#$%&*+=~^`\n\t\r"
-private val propertyOdd: List<Int> =
+val propertyOdd: List<Int> =
   [233, 223, 304, 305, 931, 962, 1488, 1575, 769, 8203, 8205, 8239, 8364, 12354, 26085, 44032, 65279, 65533, 65536, 128512, 128104, 127471, 1114111, 0, 1, 27, 127, 133, 160]
 
-private def propertyCharacter(v: Values): String = {
+def propertyCharacter(v: Values): String = {
   val plain = long(String#byteLength(propertyPlain))
   val odd = long(size(propertyOdd))
   // Three in four are plain.
@@ -123,7 +123,7 @@ private def propertyCharacter(v: Values): String = {
 
 // Call `add` for each part of something that has `least` to `most` of them. Whether there
 // is another one is a number of its own, so that any part can be left out.
-private def propertyParts(v: Values, least: Int, most: Int, add: () => Unit): Unit = {
+def propertyParts(v: Values, least: Int, most: Int, add: () => Unit): Unit = {
   if(least < 0 || most < least) __fail("nothing has between #{least} and #{most} parts")
   // How many there are to be on average.
   val some = if(v.random[0] == 0UL) 0 else int(propertyNext(v) % 4UL)
@@ -136,7 +136,7 @@ private def propertyParts(v: Values, least: Int, most: Int, add: () => Unit): Un
   }
 }
 
-extension (this: Values) {
+export extension (this: Values) {
   // Any whole number from `lo` to `hi`. The one next to 0 is the simplest.
   def int(lo: Int = -2147483648, hi: Int = 2147483647): Int = {
     if(lo > hi) __fail("no number is between #{lo} and #{hi}")
@@ -212,12 +212,12 @@ extension (this: Values) {
 }
 
 // What `test` says when it gets `given`, or null if all is well.
-private def propertyFailure(v: Values, test: (Values) => Unit): String? = attempt(() => test(v)) match {
+def propertyFailure(v: Values, test: (Values) => Unit): String? = attempt(() => test(v)) match {
   case Ok(_) => null
   case Err(message) => message
 }
 
-private def propertyIsSimpler(a: Array<Long>, b: Array<Long>): Boolean = {
+def propertyIsSimpler(a: Array<Long>, b: Array<Long>): Boolean = {
   if(a.size() != b.size()) return a.size() < b.size()
   mutable i = 0
   while(i < a.size()) {
@@ -229,10 +229,10 @@ private def propertyIsSimpler(a: Array<Long>, b: Array<Long>): Boolean = {
 
 // The simplest case that was found so far, and how many calls are left to find a
 // simpler one.
-record PropertyCase { best: Array<Values>; message: Array<String>; left: Array<Int> }
+export record PropertyCase { best: Array<Values>; message: Array<String>; left: Array<Int> }
 
 // Whether the case of `given` fails as well and is simpler, which makes it the best.
-private def propertyTry(c: PropertyCase, given: Array<Long>, test: (Values) => Unit): Boolean = {
+def propertyTry(c: PropertyCase, given: Array<Long>, test: (Values) => Unit): Boolean = {
   if(c.left[0] == 0) return false
   c.left[0] = c.left[0] - 1
   val v = propertyValues(given, 0UL)
@@ -244,7 +244,7 @@ private def propertyTry(c: PropertyCase, given: Array<Long>, test: (Values) => U
 }
 
 // The numbers of the best case without the `count` from `at` on.
-private def propertyWithout(c: PropertyCase, at: Int, count: Int): Array<Long> = {
+def propertyWithout(c: PropertyCase, at: Int, count: Int): Array<Long> = {
   val rest: Array<Long> = Array#empty()
   mutable i = 0
   foreach(n in c.best[0].taken) {
@@ -254,20 +254,20 @@ private def propertyWithout(c: PropertyCase, at: Int, count: Int): Array<Long> =
   rest
 }
 
-private def propertyWith(c: PropertyCase, at: Int, n: Long): Array<Long> = {
+def propertyWith(c: PropertyCase, at: Int, n: Long): Array<Long> = {
   val numbers = Array#fromList(c.best[0].taken.toList())
   numbers[at] = n
   numbers
 }
 
 // The largest power of two that is not above `n`.
-private def propertyFirstStep(n: Long): Long = {
+def propertyFirstStep(n: Long): Long = {
   mutable step = 1L
   while(step <= n / 2L) step = step * 2L
   if(n == 0L) 0L else step
 }
 
-private def propertySimplify(c: PropertyCase, test: (Values) => Unit): Unit = {
+def propertySimplify(c: PropertyCase, test: (Values) => Unit): Unit = {
   mutable again = true
   while(again && c.left[0] > 0) {
     val before = c.best[0]
@@ -328,7 +328,7 @@ private def propertySimplify(c: PropertyCase, test: (Values) => Unit): Unit = {
   }
 }
 
-private def propertyReport(v: Values, message: String, done: Int, seed: Long, test: (Values) => Unit): Unit = {
+def propertyReport(v: Values, message: String, done: Int, seed: Long, test: (Values) => Unit): Unit = {
   val c = PropertyCase { best = Array#new(1, v); message = Array#new(1, message); left = Array#new(1, 5000) }
   propertySimplify(c, test)
   val values = c.best[0].shown.toList()
@@ -344,7 +344,7 @@ private def propertyReport(v: Values, message: String, done: Int, seed: Long, te
 // the simplest values for which it was found to fail are written to the standard error
 // output, and the `seed` with which the same values are made again. Without one, or
 // with 0, they are other ones each time.
-def forAll(test: (Values) => Unit, runs: Int = 100, seed: Long = 0L): Unit = {
+export def forAll(test: (Values) => Unit, runs: Int = 100, seed: Long = 0L): Unit = {
   val first = if(seed != 0L) seed else (Time#nowMillis() * 1000003L + long(Random#nextInt(1000000))) % 1000000007L + 1L
   mutable done = 0
   mutable unfit = 0
@@ -367,5 +367,5 @@ def forAll(test: (Values) => Unit, runs: Int = 100, seed: Long = 0L): Unit = {
 }
 
 // `text` on one line, as far as that is possible.
-private def propertyQuoted(text: String): String =
+def propertyQuoted(text: String): String =
   replaceAll(replaceAll(replaceAll(text, "\n", "\\n"), "\r", "\\r"), "\t", "\\t")

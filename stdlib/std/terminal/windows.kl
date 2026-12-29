@@ -1,9 +1,9 @@
 // ---------- Windows --------------------------------------------------------------------------------
 
 // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE and STD_ERROR_HANDLE are -10, -11 and -12.
-private def terminalHandle(fd: Int): Long = __net("GetStdHandle", 4294967286L - long(fd))
+def terminalHandle(fd: Int): Long = __net("GetStdHandle", 4294967286L - long(fd))
 
-private def terminalModeOf(fd: Int): Long = {
+def terminalModeOf(fd: Int): Long = {
   val memory = terminalMemory()
   val answer = __net("GetConsoleMode", terminalHandle(fd), memory)
   val mode = __peekWord(memory) & 4294967295L
@@ -11,9 +11,9 @@ private def terminalModeOf(fd: Int): Long = {
   if(answer < 0L) -1L else mode
 }
 
-private def terminalIs(fd: Int): Boolean = terminalModeOf(fd) >= 0L
+def terminalIs(fd: Int): Boolean = terminalModeOf(fd) >= 0L
 
-private def terminalRaw(memory: Long): Array<Long> = {
+def terminalRaw(memory: Long): Array<Long> = {
   val input = terminalModeOf(0)
   val output = terminalModeOf(1)
   // Clear processed, line and echo input. Ask for VT output even with NO_COLOR.
@@ -22,14 +22,14 @@ private def terminalRaw(memory: Long): Array<Long> = {
   Array#fromList([input, output])
 }
 
-private def terminalRestoreRaw(memory: Long, before: Array<Long>): Unit = {
+def terminalRestoreRaw(memory: Long, before: Array<Long>): Unit = {
   if(before[1] >= 0L) { __net("SetConsoleMode", terminalHandle(1), before[1]) }
   if(before[0] >= 0L) { __net("SetConsoleMode", terminalHandle(0), before[0]) }
 }
 
 // ENABLE_VIRTUAL_TERMINAL_PROCESSING, which Windows has since version 10 and wants to be
 // asked for.
-private def terminalUnderstandsColors(): Boolean = {
+def terminalUnderstandsColors(): Boolean = {
   mutable good = true
   foreach(fd in [1, 2]) {
     val mode = terminalModeOf(fd)
@@ -38,7 +38,7 @@ private def terminalUnderstandsColors(): Boolean = {
   good
 }
 
-private def terminalSize(fd: Int): Array<Int> = {
+def terminalSize(fd: Int): Array<Int> = {
   // CONSOLE_SCREEN_BUFFER_INFO: the window is four numbers of 16 bits at 10.
   val memory = terminalMemory()
   val answer = __net("GetConsoleScreenBufferInfo", terminalHandle(fd), memory)
@@ -49,10 +49,10 @@ private def terminalSize(fd: Int): Array<Int> = {
 }
 
 // Bytes that were read and not yet asked for: a console answers characters.
-private val terminalPending: Array<Int> = Array#empty()
+val terminalPending: Array<Int> = Array#empty()
 
 // The next byte of the input, or -1.
-private def terminalRead(memory: Long): Int = {
+def terminalRead(memory: Long): Int = {
   if(terminalPending.size() > 0) return terminalPending.pop()
   if(!terminalIs(0)) {
     val answer = __net("ReadFile", terminalHandle(0), memory + 1024L, 1L, memory + 1032L, 0L)
@@ -73,13 +73,13 @@ private def terminalRead(memory: Long): Int = {
 }
 
 // The next 16 bits of what is typed.
-private def terminalUnit(memory: Long): Int = {
+def terminalUnit(memory: Long): Int = {
   val answer = __net("ReadConsoleW", terminalHandle(0), memory + 1024L, 1L, memory + 1032L, 0L)
   if(answer < 0L || (__peekWord(memory + 1032L) & 4294967295L) == 0L) -1
   else __peekByte(memory + 1024L) | (__peekByte(memory + 1025L) << 8)
 }
 
-private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
+def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
   val mode = terminalModeOf(0)
   if(mode < 0L) return Array#empty()
   // Without ENABLE_ECHO_INPUT. Keys are read before any of this matters to them.
@@ -87,14 +87,14 @@ private def terminalSetMode(memory: Long, lines: Boolean): Array<Long> = {
   Array#fromList([mode])
 }
 
-private def terminalReset(memory: Long, before: Array<Long>): Unit =
+def terminalReset(memory: Long, before: Array<Long>): Unit =
   foreach(mode in before) { __net("SetConsoleMode", terminalHandle(0), mode) }
 
-private def terminalAwaitKey(memory: Long): Unit = ()
-private def terminalHasMore(memory: Long): Boolean = false
+def terminalAwaitKey(memory: Long): Unit = ()
+def terminalHasMore(memory: Long): Boolean = false
 
 // The keys that type nothing, by their numbers.
-private def terminalKeyNumbered(code: Int, shift: Boolean): String = {
+def terminalKeyNumbered(code: Int, shift: Boolean): String = {
   if(112 <= code && code < 124) return "f#{code - 111}"
   if(code == 9 && shift) return "shift-tab"
   val names: Map<Int, String> = %[
@@ -104,7 +104,7 @@ private def terminalKeyNumbered(code: Int, shift: Boolean): String = {
   names.getOrElse(code, "")
 }
 
-private def terminalPressedKey(memory: Long): String? = {
+def terminalPressedKey(memory: Long): String? = {
   val at = memory + 1024L
   def half(place: Long): Int = __peekByte(at + place) | (__peekByte(at + place + 1L) << 8)
   // The first half of a character beyond U+FFFF.

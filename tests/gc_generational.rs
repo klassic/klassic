@@ -154,8 +154,25 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut stopped = 0;
     let mut safepoint = 0;
     let mut parks = 0;
+    let mut stalls = 0;
+    let mut stall_total = 0;
+    let mut stall_max = 0;
     for event in events {
         if event.starts_with(r#"{"collector":"generational","event":"cycle","#) {
+            continue;
+        }
+        if let Some(stall) =
+            event.strip_prefix(r#"{"collector":"generational","event":"stall","mutator_slot":"#)
+        {
+            let (slot, duration) = stall
+                .strip_suffix('}')
+                .and_then(|fields| fields.split_once(r#", "stall_ns":"#))
+                .expect("allocation stall sample");
+            assert!(slot.parse::<u64>().expect("mutator slot") < 64);
+            let duration = duration.parse::<u64>().expect("stall duration");
+            stalls += 1;
+            stall_total += duration;
+            stall_max = stall_max.max(duration);
             continue;
         }
         if let Some(park) =
@@ -189,6 +206,11 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     assert_eq!(summary["stopped_total_ns"], stopped);
     assert_eq!(summary["park_samples_dropped"], 0);
     assert_eq!(summary["park_samples"], parks);
+    assert_eq!(summary["stall_samples_dropped"], 0);
+    assert_eq!(summary["stall_samples"], stalls);
+    assert_eq!(summary["stalls"], stalls);
+    assert_eq!(summary["total_stall_ns"], stall_total);
+    assert_eq!(summary["max_stall_ns"], stall_max);
     assert!(count > 0);
     parks
 }
@@ -197,6 +219,7 @@ fn assert_pause_samples(stderr: &str) -> u64 {
 fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
     let log = concat!(
         r#"{"collector":"generational","event":"summary","collections":1,"pauses":1,"min_pause_ns":4000,"max_pause_ns":4000,"#,
+        r#""stall_samples_dropped":0,"stall_samples":1,"stalls":1,"total_stall_ns":15,"max_stall_ns":15,"#,
         r#""pause_samples":1,"pause_samples_dropped":0,"global_stops":1,"safepoint_total_ns":2000,"stopped_total_ns":4000,"park_samples":2,"park_samples_dropped":0}"#,
         "\n",
         r#"{"collector":"generational","event":"pause","safepoint_ns":2000, "stopped_ns":4000}"#,
@@ -204,6 +227,8 @@ fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
         r#"{"collector":"generational","event":"park","mutator_slot":1, "park_ns":0}"#,
         "\n",
         r#"{"collector":"generational","event":"park","mutator_slot":2, "park_ns":5000}"#,
+        "\n",
+        r#"{"collector":"generational","event":"stall","mutator_slot":1, "stall_ns":15}"#,
         "\n",
     );
     assert_eq!(assert_pause_samples(log), 2);
@@ -306,6 +331,58 @@ fn windows_generational_emits_a_json_summary() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "37");
     assert_pause_samples(&stderr);
     assert_cycle_events(&stderr);
+}
+
+/// Hold every worker slot until all checks have run. The limit is
+/// independent of the number of processors and the order threads start.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn parallel_work_recovers_when_all_thread_slots_are_in_use() {
+    let source = r#"
+        import std.parallel
+        import std.result.{attempt}
+        mutable release = false
+        mutable i = 0
+        while(i < 63) {
+          thread(() => { while(!release) sleep(10) })
+          i += 1
+        }
+        if(!isEmpty(CommandLine#args())) thread(() => println("unexpected"))
+        println(attempt(() => thread(() => println("unexpected"))))
+        val seen = Array#new(4, 0)
+        val result = [0, 2].parallelMap((start) => {
+          [start, start + 1].parallelMap((n) => {
+            seen[n] = seen[n] + 1
+            n * 3
+          }, 2)
+        }, 2)
+        println(result)
+        println(Array#toList(seen))
+        println(attempt(() => [1, 2].parallelMap((n) => if(n == 2) __fail("bad item") else n, 2)))
+        release = true
+    "#;
+    let input = write_source("parallel_capacity", source);
+    let output = temp_path("parallel_capacity", "exe");
+    let result = build(&["--gc=generational"], &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let timeout = Some(std::time::Duration::from_secs(60));
+    let handled = run_built(&output, &[], timeout);
+    let unhandled = run_built(&output, &["unhandled"], timeout);
+    let _ = fs::remove_file(output);
+    assert!(handled.status.success(), "{handled:?}");
+    assert!(handled.stderr.is_empty(), "{handled:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&handled.stdout),
+        "Err(too many threads)\n[[0, 3], [6, 9]]\n[1, 1, 1, 1]\nErr(bad item)\n"
+    );
+    assert_eq!(unhandled.status.code(), Some(1));
+    assert!(unhandled.stdout.is_empty());
+    assert_eq!(unhandled.stderr, b"klassic: too many threads\n");
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -1443,6 +1520,9 @@ fn native_mutator_acceptance_runs_one_two_and_eight() {
         );
         if let Some(dir) = &log_dir {
             assert_pause_samples(&stderr);
+            assert_eq!(stats["gc_worker_cpu_failed"], 0);
+            // Both helpers did real work in this acceptance workload.
+            assert!(stats["gc_worker_cpu_sampled"] >= 2, "{stats:?}");
             fs::create_dir_all(dir).expect("create GC acceptance artifact directory");
             fs::write(dir.join(format!("mutators-{mutators}.jsonl")), run.stderr)
                 .expect("write GC acceptance samples");
@@ -2684,7 +2764,7 @@ mod remset_log;
 #[path = "gc_generational/pauses.rs"]
 mod pauses;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/races.rs"]
 mod races;
 
@@ -2692,7 +2772,7 @@ mod races;
 #[path = "gc_generational/threads.rs"]
 mod threads;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/old_lane.rs"]
 mod old_lane;
 

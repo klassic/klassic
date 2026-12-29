@@ -87,6 +87,10 @@ pub(crate) enum Counter {
     YoungSoftTargetBytes,
     OldPinWaits,
     YoungPinWaits,
+    OldPins,
+    YoungPins,
+    OldPinScopes,
+    YoungPinScopes,
     YoungStackLen,
     OldStackLen,
     RootsAnyPending,
@@ -184,6 +188,10 @@ pub(crate) fn counter_offset(counter: Counter) -> i32 {
         Counter::YoungSoftTargetBytes => super::director::YOUNG_SOFT_TARGET,
         Counter::OldPinWaits => super::pins::WAITS,
         Counter::YoungPinWaits => super::pins::YOUNG_WAITS,
+        Counter::OldPins => super::pins::ACQUIRED,
+        Counter::YoungPins => super::pins::YOUNG_ACQUIRED,
+        Counter::OldPinScopes => super::pins::SCOPES,
+        Counter::YoungPinScopes => super::pins::YOUNG_SCOPES,
         Counter::YoungStackLen => super::lane::YOUNG.young_stack_len,
         Counter::OldStackLen => super::lane::OLD.old_stack_len,
         Counter::RootsAnyPending => super::lane::ROOTS_ANY_PENDING,
@@ -579,6 +587,22 @@ pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
     );
 }
 
+/// Feed the production size selector a survivor cohort of whole pages.
+/// Leave the measured allocation rate at zero to isolate survivor demand.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_young_size_sample<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    survivors: u64,
+) {
+    let bytes = survivors * super::HEAP_PAGE_BYTES;
+    super::store_rt_imm(a, super::lane::YOUNG.valid, 1);
+    super::store_rt_imm(a, super::young_lane::CUT_AGE_BYTES, bytes);
+    super::store_rt_imm(a, super::young_lane::PROMOTION_BOUND, bytes);
+    super::young_size::choose(a, l);
+    a.load_ptr(R::V0, R::V3, d(super::young_size::PAGES));
+}
+
 /// Simulate a pin count on the Old page holding the payload in V0.
 pub(crate) fn emit_old_pin_count<E: PortableAsm>(a: &mut E, count: u64) {
     let g = &HeapGeometry::default();
@@ -782,6 +806,19 @@ pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
     // The barrier harness builds at the default geometry.
     let g = &HeapGeometry::default();
     mark::drain(a, g, &super::lane::OLD, true);
+}
+
+/// V0 = 1 if the flip's validation returns the Young lane to the allocator.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_young_mark_retry<E: PortableAsm>(a: &mut E) {
+    let retry = a.create_text_label();
+    let done = a.create_text_label();
+    super::young_lane::at_flip(a, &HeapGeometry::default(), retry);
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(done);
+    a.bind_text_label(retry);
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(done);
 }
 
 /// V0 = raw payload address, returns 1 if selected from the Old page.

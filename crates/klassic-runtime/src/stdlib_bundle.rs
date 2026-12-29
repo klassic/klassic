@@ -83,6 +83,7 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/views.kl"),
             include_str!("../../../stdlib/std/gui/moving.kl"),
             include_str!("../../../stdlib/std/gui/drawing.kl"),
+            include_str!("../../../stdlib/std/gui/native_canvas.kl"),
             include_str!("../../../stdlib/std/gui/charts.kl"),
             include_str!("../../../stdlib/std/gui/figures.kl"),
             include_str!("../../../stdlib/std/gui/dialogs.kl"),
@@ -153,6 +154,46 @@ const STD_FILE_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_FILE_LINUX_SOURCE
 };
+/// Text shaping needs the native font system but no GUI or event loop.
+macro_rules! font_source {
+    ($part:literal) => {
+        concat!(
+            "module std.font\n",
+            include_str!("../../../stdlib/std/font/common.kl"),
+            include_str!(concat!("../../../stdlib/std/font/", $part))
+        )
+    };
+}
+pub const STD_FONT_WIN32_SOURCE: &str = font_source!("win32.kl");
+pub const STD_FONT_MACOS_SOURCE: &str = font_source!("macos.kl");
+pub const STD_FONT_LINUX_SOURCE: &str = font_source!("linux.kl");
+const STD_FONT_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_FONT_WIN32_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_FONT_MACOS_SOURCE
+} else {
+    STD_FONT_LINUX_SOURCE
+};
+
+/// Keep the Windows shell API available for cross-compilation. On other
+/// targets it returns Err without importing any Windows libraries.
+macro_rules! windows_source {
+    ($part:literal) => {
+        concat!(
+            "module std.windows\n",
+            include_str!("../../../stdlib/std/windows/common.kl"),
+            include_str!(concat!("../../../stdlib/std/windows/", $part))
+        )
+    };
+}
+pub const STD_WINDOWS_WIN32_SOURCE: &str = windows_source!("win32.kl");
+pub const STD_WINDOWS_UNIX_SOURCE: &str = windows_source!("unix.kl");
+const STD_WINDOWS_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_WINDOWS_WIN32_SOURCE
+} else {
+    STD_WINDOWS_UNIX_SOURCE
+};
+
 /// `std.tls` ends in how one system says whom it trusts.
 macro_rules! tls_source {
     ($system:literal) => {
@@ -211,7 +252,15 @@ const STD_DNS_SOURCE: &str = if cfg!(target_os = "windows") {
     STD_DNS_UNIX_SOURCE
 };
 const STD_HTTP2_SOURCE: &str = include_str!("../../../stdlib/std/http2.kl");
-const STD_IMAGE_SOURCE: &str = include_str!("../../../stdlib/std/image.kl");
+const STD_IMAGE_SOURCE: &str = concat!(
+    include_str!("../../../stdlib/std/image.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/gif_tiff.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/webp.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/vp8.kl"),
+);
 /// `std.parallel`, whose systems count their processors in different ways.
 macro_rules! parallel_source {
     ($part:literal) => {
@@ -468,6 +517,16 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.file",
         diagnostic_name: "<stdlib std.file>",
         source: STD_FILE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.font",
+        diagnostic_name: "<stdlib std.font>",
+        source: STD_FONT_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.windows",
+        diagnostic_name: "<stdlib std.windows>",
+        source: STD_WINDOWS_SOURCE,
     },
     EmbeddedModule {
         path: "std.sorted",

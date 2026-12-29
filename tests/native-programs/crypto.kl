@@ -17,7 +17,7 @@ check("SHA-512", sha512("abc".toBytes()), "ddaf35a193617abacc417349ae20413112e6f
 // RFC 4231, case 2
 check("HMAC", hmacSha256("Jefe".toBytes(), "what do ya want for nothing?".toBytes()), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
 // RFC 5869, case 1
-val secret = hkdfExtract(fromHex("000102030405060708090a0b0c"), Array#new(22, 11BY))
+val secret = hkdfExtract(fromHex("000102030405060708090a0b0c"), Array#new(22, 11B))
 check("HKDF extract", secret, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")
 check("HKDF expand", hkdfExpand(secret, fromHex("f0f1f2f3f4f5f6f7f8f9"), 42), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
 // RFC 7748, section 5.2; the second result comes from OpenSSL
@@ -32,11 +32,11 @@ val text = "Ladies and Gentlemen of the class of '99: If I could offer you only 
 val sealed = chachaSeal(key, nonce, extra, text.toBytes())
 check("ChaCha20-Poly1305", sealed, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
 println(chachaOpen(key, nonce, extra, sealed).map((bytes) => bytes.toText() == text))
-sealed[5] = 0BY
+sealed[5] = 0B
 println(chachaOpen(key, nonce, extra, sealed).isNone())
 
 // The test cases 2 and 4 of the paper on GCM
-check("AES-128-GCM", aesSeal(Array#new(16, 0BY), Array#new(12, 0BY), Array#new(0, 0BY), Array#new(16, 0BY)), "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+check("AES-128-GCM", aesSeal(Array#new(16, 0B), Array#new(12, 0B), Array#new(0, 0B), Array#new(16, 0B)), "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
 val aesKey = fromHex("feffe9928665731c6d6a8f9467308308")
 val aesNonce = fromHex("cafebabefacedbaddecaf888")
 val aesExtra = fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
@@ -44,7 +44,7 @@ val plain = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3
 val aes = aesSeal(aesKey, aesNonce, aesExtra, fromHex(plain))
 check("AES-128-GCM, more", aes, "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47")
 println(aesOpen(aesKey, aesNonce, aesExtra, aes).map((bytes) => toHex(bytes) == plain))
-aesExtra[0] = 0BY
+aesExtra[0] = 0B
 println(aesOpen(aesKey, aesNonce, aesExtra, aes).isNone())
 // The instructions of the processor, if it has them, and the calculation without them.
 def aesDiffers(size: Int): Boolean = {
@@ -73,14 +73,14 @@ check("ECDSA r", signature[0], "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991
 check("ECDSA s", signature[1], "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")
 println(ecdsaVerify(p256, ecPublic(p256, signer), sha256("sample".toBytes()), signature[0], signature[1]))
 val other = fromHex("0417adbc1de77fa5af22a3414cfc950e493e11597d5b4e2161d2bbbc91bd9e566259115fb966343e7f07e0c3621b430b3c9f4c2df928be60c28920efccd2fa1281")
-val mine = Array#new(32, 90BY)
-mine[0] = 26BY
+val mine = Array#new(32, 90B)
+mine[0] = 26B
 check("P-256", ecShared(p256, mine, other), "012031b7849ff62f64527ad0d9b3a08cb539983bb3f0a15e0b32100f518cf4e6")
-other[64] = 0BY
+other[64] = 0B
 println(ecShared(p256, mine, other).size())
 val p384 = curveP384()
-val longer = Array#new(48, 90BY)
-longer[0] = 26BY
+val longer = Array#new(48, 90B)
+longer[0] = 26B
 check("P-384", ecShared(p384, longer, fromHex("04581d8d35758033edeea1112fc20b5b8a921a8a87e9703c529c94f188e0c42cc6de0f0c955937dc2fd4c9d6acade945e8ac4cabe281d360708f140c4ac62ef09b47b59339e624c092328f778bd3822ca5b78d572268613f46490f970845eac3eb")), "4f6f5ef051cedda8e14e80fe42966ad73558eeef3f418655aec4151b81163c7c7f19376a30cd2713eb0ecf6ba2faae09")
 // The order of the curve, one less, and nothing
 foreach(scalar in ["ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550", "0000000000000000000000000000000000000000000000000000000000000000"]) {

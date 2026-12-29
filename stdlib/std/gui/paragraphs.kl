@@ -2,19 +2,19 @@
 
 // How a paragraph looks. `align` is "left", "center" or "right"; `list` is "" for
 // none, "bullet" or "number"; `level` says how far it is moved in, from 0 to 8.
-record ParagraphStyle { align: String; list: String; level: Int }
+export record ParagraphStyle { align: String; list: String; level: Int }
 
-private val guiPlainShape = ParagraphStyle { align = "left"; list = ""; level = 0 }
-private val guiMostLevels = 8
+val guiPlainShape = ParagraphStyle { align = "left"; list = ""; level = 0 }
+val guiMostLevels = 8
 // How many dots a level moves a paragraph in, and what a list takes for its marks.
-private val guiLevelWide = 24
+val guiLevelWide = 24
 
 // The looks in use, as in `guiLooks`. The runs of an area give one to each
 // character, the end of the line included, and to a place behind the last one: an
 // empty line at the end has a look as well.
-private val guiParagraphs: Array<ParagraphStyle> = Array#fromList([guiPlainShape])
+val guiParagraphs: Array<ParagraphStyle> = Array#fromList([guiPlainShape])
 
-private def guiShapeOf(shape: ParagraphStyle): Int = {
+def guiShapeOf(shape: ParagraphStyle): Int = {
   mutable at = 0
   while(at < guiParagraphs.size() && guiParagraphs[at] != shape) {
     at += 1
@@ -25,7 +25,7 @@ private def guiShapeOf(shape: ParagraphStyle): Int = {
   at
 }
 
-private def guiOtherShape(shape: Int, align: String?, list: String?, level: Int?): Int = {
+def guiOtherShape(shape: Int, align: String?, list: String?, level: Int?): Int = {
   val old = guiParagraphs[shape]
   if(align != null && align != "left" && align != "center" && align != "right") {
     __fail("gui: a paragraph is aligned \"left\", \"center\" or \"right\", not \"#{align}\"")
@@ -40,16 +40,16 @@ private def guiOtherShape(shape: Int, align: String?, list: String?, level: Int?
 
 // Where the lines of the text of area `guiLinesFor` begin, or nothing known if
 // that is -1.
-private val guiLineStarts: Array<Int> = Array#empty()
-private mutable guiLinesFor = -1
-private mutable guiLinesEnd = 0
+val guiLineStarts: Array<Int> = Array#empty()
+mutable guiLinesFor = -1
+mutable guiLinesEnd = 0
 
-private def guiShapesDirty(): Unit = {
+def guiShapesDirty(): Unit = {
   guiLinesFor = -1
   guiMarksFor = -1
 }
 
-private def guiFindLines(id: Int): Unit = if(guiLinesFor != id) {
+def guiFindLines(id: Int): Unit = if(guiLinesFor != id) {
   while(guiLineStarts.size() > 0) {
     guiLineStarts.pop()
   }
@@ -63,7 +63,7 @@ private def guiFindLines(id: Int): Unit = if(guiLinesFor != id) {
 }
 
 // The number of the line that has the character at `place`.
-private def guiTextLineAt(place: Int): Int = {
+def guiTextLineAt(place: Int): Int = {
   mutable low = 0
   mutable high = guiLineStarts.size()
   while(low + 1 < high) {
@@ -78,11 +78,11 @@ private def guiTextLineAt(place: Int): Int = {
 }
 
 // Where line `line` ends, which is the place of its "\n".
-private def guiLineEnd(line: Int): Int = if(line + 1 < guiLineStarts.size()) guiLineStarts[line + 1] - 1 else guiLinesEnd
+def guiLineEnd(line: Int): Int = if(line + 1 < guiLineStarts.size()) guiLineStarts[line + 1] - 1 else guiLinesEnd
 
 // ---- what happens to a text
 
-private def guiShapesReset(rich: GuiRich, size: Int): Unit = {
+def guiShapesReset(rich: GuiRich, size: Int): Unit = {
   val before = guiRunsSize(rich.shapes)
   // The system keeps the look of a paragraph when another text comes.
   val plain = !backendHearsFirst() && (before == 0 || rich.shaped.list.size() == 1 && rich.shaped.list[0].style == 0)
@@ -95,7 +95,7 @@ private def guiShapesReset(rich: GuiRich, size: Int): Unit = {
 
 // `came` characters take the place of `gone` ones: they belong to the paragraph
 // where that happens.
-private def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: Int): Unit = if(guiMakesRich) {
+def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: Int): Unit = if(guiMakesRich) {
   guiMend(id, rich)
   guiShapesDirty()
   val here = guiRunsFrom(rich.shapes, at, gone + 1)
@@ -115,7 +115,7 @@ private def guiShapesChanged(id: Int, rich: GuiRich, at: Int, gone: Int, came: I
 
 // Two paragraphs have become one, which has the look of the first one unless
 // nothing of that is left.
-private def guiMend(id: Int, rich: GuiRich): Unit = if(rich.typing[3] >= 0) {
+def guiMend(id: Int, rich: GuiRich): Unit = if(rich.typing[3] >= 0) {
   val place = rich.typing[3]
   rich.typing[3] = -1
   guiShapesDirty()
@@ -129,7 +129,7 @@ private def guiMend(id: Int, rich: GuiRich): Unit = if(rich.typing[3] >= 0) {
 }
 
 // Change the paragraphs that have the characters from `from` up to `to`.
-private def guiShape(id: Int, from: Int, to: Int, align: String?, list: String?, level: Int?): Unit = {
+def guiShape(id: Int, from: Int, to: Int, align: String?, list: String?, level: Int?): Unit = {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   guiFindLines(id)
@@ -151,7 +151,7 @@ private def guiShape(id: Int, from: Int, to: Int, align: String?, list: String?,
 }
 
 // The same as something the user did, who can take it back.
-private def guiShapeChosen(id: Int, align: String?, list: String?, level: Int?): Unit = {
+def guiShapeChosen(id: Int, align: String?, list: String?, level: Int?): Unit = {
   val (first, last) = backendSelection(id)
   val before = Array#fromList(Array#toList(guiRichOf(id).shapes.list))
   guiShape(id, first, last, align, list, level)
@@ -164,11 +164,11 @@ private def guiShapeChosen(id: Int, align: String?, list: String?, level: Int?):
 
 // What stands before the paragraphs of the lists of an area: where each begins,
 // its look and its mark. Known for area `guiMarksFor`.
-record GuiMark { at: Int; shape: ParagraphStyle; text: String }
-private val guiListMarks: Array<GuiMark> = Array#empty()
-private mutable guiMarksFor = -1
+export record GuiMark { at: Int; shape: ParagraphStyle; text: String }
+val guiListMarks: Array<GuiMark> = Array#empty()
+mutable guiMarksFor = -1
 
-private def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) {
+def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   while(guiListMarks.size() > 0) {
@@ -218,7 +218,7 @@ private def guiFindMarks(id: Int): Unit = if(guiMakesRich && guiMarksFor != id) 
 }
 
 // The first mark at place `place` or behind it.
-private def guiMarkFrom(place: Int): Int = {
+def guiMarkFrom(place: Int): Int = {
   mutable low = 0
   mutable high = guiListMarks.size()
   while(low < high) {
@@ -233,10 +233,10 @@ private def guiMarkFrom(place: Int): Int = {
 }
 
 // How many dots a paragraph is moved in.
-private def guiShapeIndent(shape: ParagraphStyle): Int = guiLevelWide * (shape.level + guiOne(shape.list != ""))
+def guiShapeIndent(shape: ParagraphStyle): Int = guiLevelWide * (shape.level + guiOne(shape.list != ""))
 
 // A key that means something else in a list: whether it is dealt with.
-private def guiListKey(id: Int, key: String, shift: Boolean): Boolean = if(guiInts[id][pMany] == 1 || guiInts[id][pEnabled] == 0 || key != "Enter" && key != "Backspace" && key != "Tab") false else {
+def guiListKey(id: Int, key: String, shift: Boolean): Boolean = if(guiInts[id][pMany] == 1 || guiInts[id][pEnabled] == 0 || key != "Enter" && key != "Backspace" && key != "Tab") false else {
   val rich = guiRichOf(id)
   guiMend(id, rich)
   val (first, last) = backendSelection(id)
@@ -261,18 +261,20 @@ private def guiListKey(id: Int, key: String, shift: Boolean): Boolean = if(guiIn
 
 // ---- what a program calls
 
-// Change how the paragraphs look that have the characters from place `from` up to
-// `to`: where they stand ("left", "center", "right"), whether they are a list
-// ("bullet", "number" or ""), and how far they are moved in, from 0 to 8. What is
-// not named stays as it is. The user cannot take it back, and no handler runs.
-def setParagraphs(area: Widget, from: Int, to: Int, align: String? = null, list: String? = null, level: Int? = null): Unit = guiShape(guiCheckRich(area), from, to, align, list, level)
+export {
+  // Change how the paragraphs look that have the characters from place `from` up to
+  // `to`: where they stand ("left", "center", "right"), whether they are a list
+  // ("bullet", "number" or ""), and how far they are moved in, from 0 to 8. What is
+  // not named stays as it is. The user cannot take it back, and no handler runs.
+  def setParagraphs(area: Widget, from: Int, to: Int, align: String? = null, list: String? = null, level: Int? = null): Unit = guiShape(guiCheckRich(area), from, to, align, list, level)
 
-// What a button "List" does: change the paragraphs that are selected, or the one
-// that has the cursor. The user can take that back.
-def styleParagraphs(area: Widget, align: String? = null, list: String? = null, level: Int? = null): Unit = guiShapeChosen(guiCheckRich(area), align, list, level)
+  // What a button "List" does: change the paragraphs that are selected, or the one
+  // that has the cursor. The user can take that back.
+  def styleParagraphs(area: Widget, align: String? = null, list: String? = null, level: Int? = null): Unit = guiShapeChosen(guiCheckRich(area), align, list, level)
+}
 
 // How the first selected paragraph looks, or the one that has the cursor.
-def selectedParagraph(area: Widget): ParagraphStyle = {
+export def selectedParagraph(area: Widget): ParagraphStyle = {
   val id = guiCheckRich(area)
   val rich = guiRichOf(id)
   guiMend(id, rich)
@@ -282,7 +284,7 @@ def selectedParagraph(area: Widget): ParagraphStyle = {
 
 // The looks of all paragraphs of a rich text area, one for each line, to keep
 // them somewhere.
-def paragraphStyles(area: Widget): List<ParagraphStyle> = {
+export def paragraphStyles(area: Widget): List<ParagraphStyle> = {
   val id = guiCheckRich(area)
   val rich = guiRichOf(id)
   guiMend(id, rich)
@@ -296,7 +298,7 @@ def paragraphStyles(area: Widget): List<ParagraphStyle> = {
 
 // Give the lines of a rich text area looks, as from `paragraphStyles`. Lines that
 // have none in the list are plain.
-def setParagraphStyles(area: Widget, styles: List<ParagraphStyle>): Unit = {
+export def setParagraphStyles(area: Widget, styles: List<ParagraphStyle>): Unit = {
   val id = guiCheckRich(area)
   val rich = guiRichOf(id)
   guiMend(id, rich)

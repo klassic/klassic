@@ -55,9 +55,9 @@ pub(super) const MAX_FINISH_NS: usize = offset_of!(super::Runtime, pause_max_mar
 /// since the report itself is written by an assembler that does not know where
 /// a thread's words are.
 ///
-/// Snapshot the latest mark's start-page charges and freeze delayed uncommit so the commit counters stay consistent while
-/// they are printed. Mutators have already joined and the worker lock
-/// excludes tracing.
+/// Snapshot the latest mark's start-page charges and the exit counters
+/// together. Mutators have already joined. The worker lock excludes mark
+/// publication, so no tracing progress can split the summary.
 pub(super) fn emit_summary<E: PortableAsm>(
     a: &mut E,
     l: &Labels<E::TextLabel>,
@@ -148,9 +148,27 @@ pub(super) fn emit_summary<E: PortableAsm>(
         R::V10,
     );
     super::reclaim::snapshot_old_candidate(a);
-    // The report reads the commit counters one field at a time, between
-    // writes; stop the reclamation worker from releasing pages meanwhile.
+    if let Some(w) = &l.worker {
+        // One reclamation worker may still be clearing a page outside the
+        // lock. Its release publishes both discarded bytes and pages done
+        // without reacquiring the lock. The lock excludes new leases.
+        let check = a.create_text_label();
+        let ready = a.create_text_label();
+        a.bind_text_label(check);
+        super::lea_rt(a, R::V1, super::reclaim::PAYLOAD_INFLIGHT);
+        a.atomic_load_acquire(R::V0, R::V1);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, ready);
+        a.call_label(w.hooks.relax);
+        a.jmp_label(check);
+        a.bind_text_label(ready);
+    }
+    // Stop delayed uncommit before capturing the final heap counters.
     super::uncommit::freeze(a, l);
+    if l.pause_samples {
+        super::worker_cpu::summarize(a);
+    }
+    super::stats::emit_snapshot(a);
     super::worker::unlock(a, l);
     a.pop_reg(R::V3);
     a.ret();

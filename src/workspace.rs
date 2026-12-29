@@ -251,10 +251,10 @@ impl<'a> Workspace<'a> {
         let own = real_path(path);
         let changed = |file: &Path| self.texts.get(&real_path(file)).cloned();
         let text = text_of(self.texts, &own).unwrap_or_default();
-        let header = text
-            .lines()
-            .next()
-            .filter(|line| line.starts_with("module "));
+        let header = klassic_syntax::module_paths(&text)
+            .header
+            .map(|name| format!("module {name}\n"))
+            .unwrap_or_default();
         let mut found = Vec::new();
         for other in self.paths().iter().filter(|other| **other != own) {
             let Some(unit) = self.unit(other) else {
@@ -264,9 +264,11 @@ impl<'a> Workspace<'a> {
                 continue;
             };
             let written = &unit.source.text()[span.start..span.end];
-            let name = written.trim_start_matches("module").trim().to_string();
+            let Some(name) = klassic_syntax::module_paths(written).header else {
+                continue;
+            };
             // The file has to be where an import looks for it.
-            let program = format!("{}\nimport {name}\n", header.unwrap_or_default());
+            let program = format!("{header}import {name}\n");
             let leads_here = find_modules_with(&own, &program, &changed).is_ok_and(|modules| {
                 modules
                     .iter()
@@ -467,6 +469,7 @@ impl<'a> Workspace<'a> {
                     };
                     found.name == name
                         && found.top_level
+                        && module.names.is_exported(found)
                         && of_kind(found)
                         && (is_type || found.kind == NameKind::Variant || in_class())
                 })?;
@@ -488,14 +491,12 @@ impl<'a> Workspace<'a> {
     ) -> Option<Declared> {
         let (_, file) = unit.modules.iter().find(|(path, _)| path == import)?;
         let module = self.at(file)?;
-        if module.names.private.iter().any(|private| private == name) {
-            return None;
-        }
-        let found = module
-            .names
-            .names
-            .iter()
-            .find(|found| found.top_level && found.name == name && wanted(found))?;
+        let found = module.names.names.iter().find(|found| {
+            found.top_level
+                && found.name == name
+                && wanted(found)
+                && module.names.is_exported(found)
+        })?;
         Some(Declared {
             name: found.clone(),
             unit: module.clone(),
@@ -512,6 +513,7 @@ impl<'a> Workspace<'a> {
             let names = &unit.names.names;
             let owner = names.iter().find(|owner| {
                 matches!(owner.kind, NameKind::Record | NameKind::Enum)
+                    && (path.is_none() || unit.names.is_exported(owner))
                     && (owner.name == ty
                         || path.is_some_and(|path| separate_name(path, &owner.name) == ty))
             })?;
@@ -531,6 +533,7 @@ impl<'a> Workspace<'a> {
                     };
                     method.kind == NameKind::Method
                         && method.name == name
+                        && (path.is_none() || unit.names.is_exported(method))
                         && (usual_type_name(owner) == ty
                             || path.is_some_and(|path| separate_name(path, owner) == ty)
                             || owner == klassic_syntax::written_name(ty))

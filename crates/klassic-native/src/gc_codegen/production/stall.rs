@@ -37,6 +37,11 @@ fn unless_old_pressure<E: PortableAsm>(
         super::threads::LARGE_RETRY.load(a, R::V0);
         a.cmp_reg_imm8(R::V0, super::alloc::LARGE_TRACE_RETRY);
         a.jcc_label(C::Equal, trace);
+    } else if cause == Cause::StressFlip {
+        // A stress flip skips normal Old pacing. It must still make
+        // progress when the next flip requires a validated mark.
+        super::old_assist::compare_limit(a);
+        a.jcc_label(C::AboveOrEqual, trace);
     }
     unless_full(a, g, target);
     a.bind_text_label(trace);
@@ -296,6 +301,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             a.jcc_label(C::AboveOrEqual, keep);
             a.store_ptr(R::V3, young_max, R::V0);
             a.bind_text_label(keep);
+        }
+        if l.pause_samples {
+            super::pause::record_stall(a, g);
         }
     }
     a.load_ptr(R::V0, R::V3, d(RT_STALL_COUNT));

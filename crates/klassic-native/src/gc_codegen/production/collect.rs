@@ -56,6 +56,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::stall::Cause::YoungExhausted
     };
     super::stall::emit(a, l, stall);
+    super::old_assist::enforce_limit(a, l, retry);
     trim_for_promotion_reserve(a, l);
     if !stress {
         prepare_old_for_promotion(a, l, retry);
@@ -81,16 +82,17 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.uncommit.is_none() {
         plan_young_destination(a, l);
     }
+    let resume = a.create_text_label();
+    let unlock = a.create_text_label();
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     if binds_go_on {
-        let planned = a.create_text_label();
         a.pop_reg(R::V0);
         a.load_ptr(R::V1, R::V3, d(super::RT_BOUNDS));
         a.cmp_reg_reg(R::V0, R::V1);
-        a.jcc_label(C::Equal, planned);
-        plan_young_destination(a, l);
-        a.bind_text_label(planned);
+        // A mutator bound a page during planning. Rebuild the free-page
+        // list outside the stop. Only the remaining Young pages can bind.
+        a.jcc_label(C::NotEqual, resume);
     }
     a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
@@ -106,7 +108,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.jcc_label(C::NotEqual, l.fail);
     }
     // Every SATB buffer is published: the Young lane's cut is decided here.
-    super::young_lane::at_flip(a, l);
+    if l.worker.is_some() {
+        super::young_lane::at_flip(a, g, unlock);
+    }
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
@@ -346,6 +350,16 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
+    if l.worker.is_some() {
+        // Neither failed check changed spaces or closed TLABs. Keep the
+        // registry gate and the saved allocation request across the retry.
+        a.bind_text_label(unlock);
+        super::worker::unlock(a, l);
+        a.bind_text_label(resume);
+        super::threads::start(a, l);
+        super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+        a.jmp_label(retry);
+    }
     emit_old_only(a, l);
 }
 
@@ -873,9 +887,10 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// Choose the greatest source-age threshold whose retained cohorts fit
-/// the copy budget. Copy-time checks enforce capacity when the estimate
-/// is stale or a burst alone exceeds the budget.
+/// Retain cohorts within the copy budget. Require one more page of
+/// headroom to raise the threshold than to keep it, so small changes in
+/// survival do not toggle promotion. Copy-time checks enforce capacity
+/// when the estimate is stale or a burst alone exceeds the budget.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let adaptive = a.create_text_label();
@@ -902,6 +917,14 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     // cohort must fit before the threshold can move one age higher.
     for age in 1..super::MAX_YOUNG_AGE {
         let fits = a.create_text_label();
+        // Charge the extra page once, at the first cohort that would
+        // have been promoted under the previous threshold.
+        let compare = a.create_text_label();
+        a.load_ptr(R::V2, R::V3, d(super::RT_PROMOTION_AGE));
+        a.cmp_reg_imm8(R::V2, age as i8);
+        a.jcc_label(C::NotEqual, compare);
+        a.sub_reg_imm32(R::V0, imm(super::HEAP_PAGE_BYTES));
+        a.bind_text_label(compare);
         a.load_ptr(R::V2, R::V3, d(ages + 8 * age));
         a.add_reg_reg(R::V1, R::V2);
         a.cmp_reg_reg(R::V0, R::V1);

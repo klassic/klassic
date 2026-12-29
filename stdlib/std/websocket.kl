@@ -14,42 +14,44 @@ import std.workers
 // as a request over HTTP. `webSocket` answers such a request in a server, and
 // `connectWebSocket` sends one.
 
-enum Message {
-  case TextMessage(text: String)
-  case BinaryMessage(bytes: Array<Byte>)
+export {
+  enum Message {
+    case TextMessage(text: String)
+    case BinaryMessage(bytes: Array<Byte>)
+  }
+
+  // `state` holds whether this side has said that it closes, whether the connection
+  // is closed, the code that the other side closed with, 1 while an answer to a
+  // ping is awaited, the kind of the message whose first parts are in `parts[0]`, or 0, or
+  // less than that when nothing more is read,
+  // and 1 if the workers of a server receive, so that nobody else may. `most` is how many bytes a message may have, and `idle` after
+  // how many milliseconds of silence the other side is asked whether it is there.
+  record WebSocket { connection: Connection; isClient: Boolean; protocol: String; state: Array<Int>; parts: Array<Array<Byte>>; sending: Lock; most: Int; idle: Int }
 }
 
-// `state` holds whether this side has said that it closes, whether the connection
-// is closed, the code that the other side closed with, 1 while an answer to a
-// ping is awaited, the kind of the message whose first parts are in `parts[0]`, or 0, or
-// less than that when nothing more is read,
-// and 1 if the workers of a server receive, so that nobody else may. `most` is how many bytes a message may have, and `idle` after
-// how many milliseconds of silence the other side is asked whether it is there.
-record WebSocket { connection: Connection; isClient: Boolean; protocol: String; state: Array<Int>; parts: Array<Array<Byte>>; sending: Lock; most: Int; idle: Int }
+val wsText = 1
+val wsBinary = 2
+val wsClose = 8
+val wsPing = 9
+val wsPong = 10
 
-private val wsText = 1
-private val wsBinary = 2
-private val wsClose = 8
-private val wsPing = 9
-private val wsPong = 10
-
-private def wsMake(c: Connection, isClient: Boolean, protocol: String, most: Int, idle: Int): WebSocket =
+def wsMake(c: Connection, isClient: Boolean, protocol: String, most: Int, idle: Int): WebSocket =
   WebSocket { connection = c; isClient; protocol; state = Array#fromList([0, 0, 1006, 0, 0, 0]); parts = Array#new(1, Array#empty()); sending = lock(); most; idle }
 
 // What a server has to answer to the key of a client.
-private def wsAccept(key: String): String = toBase64(sha1(bytesOf(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
+def wsAccept(key: String): String = toBase64(sha1(bytesOf(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
 
 // The words of a header that divides them by commas.
-private def wsWords(headers: Map<String, String>, name: String): List<String> =
+def wsWords(headers: Map<String, String>, name: String): List<String> =
   if(Map#containsKey(headers, name)) map(split(headers[name], ","))((word) => trim(word)) else []
 
-private def wsHas(words: List<String>, wanted: String): Boolean = {
+def wsHas(words: List<String>, wanted: String): Boolean = {
   foreach(word in words) if(toLowerCase(word) == wanted) return true
   false
 }
 
 // The first of `protocols` that the client offers as well.
-private def wsCommon(protocols: List<String>, offered: List<String>): String = {
+def wsCommon(protocols: List<String>, offered: List<String>): String = {
   foreach(protocol in protocols) {
     foreach(other in offered) if(other == protocol) return protocol
   }
@@ -58,7 +60,7 @@ private def wsCommon(protocols: List<String>, offered: List<String>): String = {
 
 // Whether the page that opens the socket is from this server, or from one of
 // `origins`. Programs that are no browsers do not say.
-private def wsIsWelcome(r: Request, origins: List<String>): Boolean = {
+def wsIsWelcome(r: Request, origins: List<String>): Boolean = {
   if(!Map#containsKey(r.headers, "origin")) return true
   val origin = toLowerCase(r.headers["origin"])
   foreach(each in origins) if(each == "*" || toLowerCase(each) == origin) return true
@@ -68,7 +70,7 @@ private def wsIsWelcome(r: Request, origins: List<String>): Boolean = {
 
 // Whether `r` asks for a WebSocket that may be opened: the answer that refuses it, or
 // the headers of the one that does and the protocol that was agreed on.
-private def wsAgree(r: Request, origins: List<String>, protocols: List<String>): (Response?, Map<String, String>, String) = {
+def wsAgree(r: Request, origins: List<String>, protocols: List<String>): (Response?, Map<String, String>, String) = {
   val headers = r.headers
   if(r.method != "GET" || !wsHas(wsWords(headers, "upgrade"), "websocket") || !wsHas(wsWords(headers, "connection"), "upgrade")) {
     return (respond(426, "this address is for WebSocket\n").withHeader("Upgrade", "websocket"), %[], "")
@@ -89,7 +91,7 @@ private def wsAgree(r: Request, origins: List<String>, protocols: List<String>):
 // server or of one of `origins`, such as "https://example.com"; "*" is any. The
 // first of `protocols` that the client offers is agreed on. A server has at most 40
 // of these at once; `webSocketEvents` is for more.
-def webSocket(r: Request, talk: (WebSocket) => Unit, origins: List<String> = [], protocols: List<String> = [], maxMessage: Int = 16777216, idle: Int = 30000): Response = {
+export def webSocket(r: Request, talk: (WebSocket) => Unit, origins: List<String> = [], protocols: List<String> = [], maxMessage: Int = 16777216, idle: Int = 30000): Response = {
   val (refusal, headers, protocol) = wsAgree(r, origins, protocols)
   if(refusal != null) return refusal
   takeOver(headers, (c) => {
@@ -108,7 +110,7 @@ def webSocket(r: Request, talk: (WebSocket) => Unit, origins: List<String> = [],
 // another for the same socket, and `ended` once it is closed. They run on the threads
 // of the server and should return soon. `receive` is not for such a socket. One of
 // them failing closes the socket with code 1011.
-def webSocketEvents(r: Request, received: (WebSocket, Message) => Unit, opened: (WebSocket) => Unit = (s) => (), ended: (WebSocket) => Unit = (s) => (), origins: List<String> = [], protocols: List<String> = [], maxMessage: Int = 16777216, idle: Int = 30000): Response = {
+export def webSocketEvents(r: Request, received: (WebSocket, Message) => Unit, opened: (WebSocket) => Unit = (s) => (), ended: (WebSocket) => Unit = (s) => (), origins: List<String> = [], protocols: List<String> = [], maxMessage: Int = 16777216, idle: Int = 30000): Response = {
   val (refusal, headers, protocol) = wsAgree(r, origins, protocols)
   if(refusal != null) return refusal
   takeOverWith(headers, (c, w) => {
@@ -130,7 +132,7 @@ def webSocketEvents(r: Request, received: (WebSocket, Message) => Unit, opened: 
   })
 }
 
-private def wsTellClose(s: WebSocket, code: Int, reason: String): Unit = {
+def wsTellClose(s: WebSocket, code: Int, reason: String): Unit = {
   attempt(() => {
     wsSend(s, wsClose, wsReason(code, reason))
     s.state[2] = code
@@ -139,7 +141,7 @@ private def wsTellClose(s: WebSocket, code: Int, reason: String): Unit = {
   ()
 }
 
-private def wsFinish(s: WebSocket, end: () => Unit): Unit = {
+def wsFinish(s: WebSocket, end: () => Unit): Unit = {
   attempt(() => wsEnd(s))
   end()
 }
@@ -147,7 +149,7 @@ private def wsFinish(s: WebSocket, end: () => Unit): Unit = {
 // Take in the messages that are there, and wait for more without a thread. After this
 // side has said that it closes, what comes is dropped until the other side has said so
 // too.
-private def wsGoOn(s: WebSocket, w: Workers, received: (WebSocket, Message) => Unit, end: () => Unit, path: String): Unit = {
+def wsGoOn(s: WebSocket, w: Workers, received: (WebSocket, Message) => Unit, end: () => Unit, path: String): Unit = {
   mutable turns = 0
   while(true) {
     val there = attempt(() => s.state[1] == 0 && s.connection.ready(0))
@@ -184,12 +186,12 @@ private def wsGoOn(s: WebSocket, w: Workers, received: (WebSocket, Message) => U
 }
 
 // Whether nothing more comes, after reading what has.
-private def wsIsSilent(s: WebSocket): Boolean = attempt(() => s.connection.readSome()) match {
+def wsIsSilent(s: WebSocket): Boolean = attempt(() => s.connection.readSome()) match {
   case Ok(text) => text == ""
   case Err(_) => true
 }
 
-private def wsWait(s: WebSocket, w: Workers, received: (WebSocket, Message) => Unit, end: () => Unit, path: String): Unit = {
+def wsWait(s: WebSocket, w: Workers, received: (WebSocket, Message) => Unit, end: () => Unit, path: String): Unit = {
   // Who has said that it closes does not wait long for the other side.
   val millis = if(s.state[0] == 1 && s.idle > 5000) 5000 else s.idle
   w.whenMore(s.connection, () => wsGoOn(s, w, received, end, path), millis, () => {
@@ -204,7 +206,7 @@ private def wsWait(s: WebSocket, w: Workers, received: (WebSocket, Message) => U
 }
 
 // Open a WebSocket at `url`, which begins with `ws://` or `wss://`.
-def connectWebSocket(url: String, headers: Map<String, String> = %[], protocols: List<String> = [], timeout: Int = 30000, maxMessage: Int = 16777216, idle: Int = 30000): WebSocket = {
+export def connectWebSocket(url: String, headers: Map<String, String> = %[], protocols: List<String> = [], timeout: Int = 30000, maxMessage: Int = 16777216, idle: Int = 30000): WebSocket = {
   val lower = toLowerCase(url)
   if(!startsWith(lower, "ws://") && !startsWith(lower, "wss://")) __fail("`#{url}` does not start with ws:// or wss://")
   val key = toBase64(randomBytes(16))
@@ -232,7 +234,7 @@ def connectWebSocket(url: String, headers: Map<String, String> = %[], protocols:
 
 // ---------- frames ----------------------------------------------------------
 
-private def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
+def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
   val n = bytes.size()
   val frame: Array<Byte> = Array#empty()
   frame.push(uint8(128 + kind))
@@ -250,7 +252,7 @@ private def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
       shift -= 8
     }
   }
-  val mask = if(s.isClient) randomBytes(4) else Array#new(4, 0BY)
+  val mask = if(s.isClient) randomBytes(4) else Array#new(4, 0B)
   if(s.isClient) foreach(byte in mask) frame.push(byte)
   mutable i = 0
   while(i < n) {
@@ -265,7 +267,7 @@ private def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
 }
 
 // End with `code` because of what the other side did.
-private def wsRefuse(s: WebSocket, code: Int, reason: String): 'a = {
+def wsRefuse(s: WebSocket, code: Int, reason: String): 'a = {
   if(s.state[5] == 1) {
     s.state[4] = -1
     wsTellClose(s, code, reason)
@@ -273,21 +275,21 @@ private def wsRefuse(s: WebSocket, code: Int, reason: String): 'a = {
   __fail("the WebSocket was closed: #{reason}")
 }
 
-private def wsNumber(bytes: Array<Byte>): Long = {
+def wsNumber(bytes: Array<Byte>): Long = {
   mutable n = 0L
   foreach(byte in bytes) n = (n << 8) | long(byte)
   n
 }
 
 // The bytes that must follow; null if the connection ends before.
-private def wsExactly(s: WebSocket, count: Int): Array<Byte>? = {
+def wsExactly(s: WebSocket, count: Int): Array<Byte>? = {
   val bytes = s.connection.readBytes(count)
   if(bytes.size() == count) bytes else null
 }
 
 // Wait until something arrives. The other side is sent a ping when it is silent,
 // and given up when it stays so.
-private def wsAwait(s: WebSocket): Boolean = {
+def wsAwait(s: WebSocket): Boolean = {
   while(!s.connection.ready(s.idle)) {
     if(s.state[3] == 1) return false
     s.state[3] = 1
@@ -297,23 +299,23 @@ private def wsAwait(s: WebSocket): Boolean = {
   true
 }
 
-private def wsIsCode(code: Int): Boolean = 1000 <= code && code <= 1014 && code != 1004 && code != 1005 && code != 1006 || 3000 <= code && code <= 4999
+def wsIsCode(code: Int): Boolean = 1000 <= code && code <= 1014 && code != 1004 && code != 1005 && code != 1006 || 3000 <= code && code <= 4999
 
 // What comes of a frame: a message is complete, or not yet, or there are no more.
-enum WebSocketStep {
+export enum WebSocketStep {
   case Whole(message: Message)
   case Part
   case Ended
 }
 
 // Read one frame, all of it.
-private def wsStep(s: WebSocket): WebSocketStep = {
+def wsStep(s: WebSocket): WebSocketStep = {
   val head = wsExactly(s, 2)
   if(head == null) return Ended
   val first = int(head[0])
   val code = first & 15
   val isLast = first >= 128
-  val isMasked = head[1] >= 128BY
+  val isMasked = head[1] >= 128B
   val short = int(head[1]) & 127
   if((first & 112) != 0) wsRefuse(s, 1002, "a frame has flags that nobody agreed on")
   if(isMasked == s.isClient) wsRefuse(s, 1002, if(s.isClient) "a frame of the server is masked" else "a frame of the client is not masked")
@@ -325,7 +327,7 @@ private def wsStep(s: WebSocket): WebSocketStep = {
   val count = if(short < 126) long(short) else wsNumber(written)
   if(count < 0L || short == 126 && count < 126L || short == 127 && count < 65536L) wsRefuse(s, 1002, "the length of a frame is written wrongly")
   if(count > long(s.most - s.parts[0].size())) wsRefuse(s, 1009, "a message is too large")
-  val mask = if(isMasked) wsExactly(s, 4) else Array#new(4, 0BY)
+  val mask = if(isMasked) wsExactly(s, 4) else Array#new(4, 0B)
   if(mask == null) return Ended
   val bytes = wsExactly(s, int(count))
   if(bytes == null) return Ended
@@ -363,7 +365,7 @@ private def wsStep(s: WebSocket): WebSocketStep = {
 }
 
 // The next message, or null at the end.
-private def wsReceive(s: WebSocket): Message? = {
+def wsReceive(s: WebSocket): Message? = {
   if(s.state[5] == 1) __fail("the messages of this WebSocket go to the function given to `webSocketEvents`")
   while(true) {
     if(s.state[1] == 1 || !wsAwait(s)) return null
@@ -377,7 +379,7 @@ private def wsReceive(s: WebSocket): Message? = {
 }
 
 // The other side closes: answer that, once.
-private def wsClosedBy(s: WebSocket, bytes: Array<Byte>): Unit = {
+def wsClosedBy(s: WebSocket, bytes: Array<Byte>): Unit = {
   val code = if(bytes.size() == 0) 1005 else if(bytes.size() == 1) 0 else int(bytes[0]) * 256 + int(bytes[1])
   val reason: Array<Byte> = Array#empty()
   mutable i = 2
@@ -392,7 +394,7 @@ private def wsClosedBy(s: WebSocket, bytes: Array<Byte>): Unit = {
   wsEnd(s)
 }
 
-private def wsEnd(s: WebSocket): Unit = {
+def wsEnd(s: WebSocket): Unit = {
   // Not while another thread sends: the number of a closed socket may soon be that of
   // another one.
   if(s.state[1] == 0) s.sending.hold(() => {
@@ -401,13 +403,13 @@ private def wsEnd(s: WebSocket): Unit = {
   })
 }
 
-private def wsReason(code: Int, reason: String): Array<Byte> = {
+def wsReason(code: Int, reason: String): Array<Byte> = {
   val bytes = Array#fromList([uint8(code >> 8), uint8(code & 255)])
   foreach(byte in bytesOf(reason)) if(bytes.size() < 125) bytes.push(byte)
   bytes
 }
 
-private def wsCloseWith(s: WebSocket, code: Int, reason: String): Unit = if(s.state[1] == 0) {
+def wsCloseWith(s: WebSocket, code: Int, reason: String): Unit = if(s.state[1] == 0) {
   if(s.state[0] == 0) {
     attempt(() => {
       wsSend(s, wsClose, wsReason(code, reason))
@@ -422,7 +424,7 @@ private def wsCloseWith(s: WebSocket, code: Int, reason: String): Unit = if(s.st
   wsEnd(s)
 }
 
-extension (this: WebSocket) {
+export extension (this: WebSocket) {
   // Close it with a code and a reason, of at most 123 bytes, for the other side.
   // Closing one that is closed does nothing.
   def close(code: Int = 1000, reason: String = ""): Unit =

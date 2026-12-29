@@ -110,7 +110,8 @@ static void gc_run_weak_cycle_cases(const WeakCycleOps *candidate){
 #else
         assert(!pthread_mutex_init(&r->lock,NULL));pthread_t threads[2];
         for(unsigned i=0;i<2;i++)assert(!pthread_create(&threads[i],NULL,weak_mark_actor,&actors[i]));
-        for(unsigned i=0;i<2;i++)assert(!pthread_join(threads[i],NULL));assert(!pthread_mutex_destroy(&r->lock));
+        for(unsigned i=0;i<2;i++)assert(!pthread_join(threads[i],NULL));
+        assert(!pthread_mutex_destroy(&r->lock));
 #endif
         assert(r->begun==GC_MP_ADVANCED&&r->loaded==(mode?GC_WEAK_LOADED:GC_WEAK_WAIT));
         phase_ack(&r->phase);
@@ -145,7 +146,9 @@ static void gc_run_weak_cycle_cases(const WeakCycleOps *candidate){
         unsigned steps=0;
         for(;;){
             assert(++steps<16);uint64_t status=ops->weak_scan(&scan,NULL,GC_WS_NEXT);
-            if(status==GC_WS_DONE)break;if(status==GC_WP_ADVANCED)continue;assert(status==GC_WP_OK);
+            if(status==GC_WS_DONE)break;
+            if(status==GC_WP_ADVANCED)continue;
+            assert(status==GC_WP_OK);
             unsigned hops=0;do{assert(++hops<4);status=ops->access(&scan.work,GC_WPA_ENTER,0);}while(status==GC_WP_ADVANCED);
             assert(status==GC_WP_OK);uint64_t result=ops->access(&scan.work,GC_WPA_OBSERVE,0);
             assert(result==(scan.cursor==0&&mode?GC_WP_LIVE:GC_WP_DEAD));

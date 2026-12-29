@@ -11,7 +11,6 @@
 //! to one CPU); consuming the previous remembered set concurrently added
 //! the same race there (`leftist_heap`). Both paths now decide again from
 //! the field's current value. These need a second CPU to fail.
-use super::linux::build_and_run;
 use super::*;
 
 const CTOR_ARG: &str = "enum L { case N; case C(t: L, n: Int) }\n\
@@ -66,7 +65,7 @@ const LEFTIST_HEAP: &str = "enum H { case HE; case HT(rank: Int, k: Int, tag: St
 
 fn stress_runs_match(tag: &str, source: &str, expected: &str, runs: usize) {
     let source_path = write_source(tag, source);
-    let output_path = temp_path(tag, "bin");
+    let output_path = temp_path(tag, if cfg!(windows) { "exe" } else { "bin" });
     let result = build(
         &["--gc=generational", "--gc-stress", "--gc-log"],
         &source_path,
@@ -79,7 +78,7 @@ fn stress_runs_match(tag: &str, source: &str, expected: &str, runs: usize) {
         String::from_utf8_lossy(&result.stderr)
     );
     for run in 0..runs {
-        let output = Command::new(&output_path).output().expect("binary runs");
+        let output = run_built(&output_path, &[], Some(std::time::Duration::from_secs(30)));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{tag} run {run} stderr:\n{stderr}");
         assert_eq!(
@@ -101,10 +100,8 @@ fn a_load_barrier_heal_does_not_lose_the_remembered_field_of_a_promoted_object()
 
 #[test]
 fn a_load_barrier_heal_does_not_lose_an_entry_of_the_previous_remembered_set() {
-    let expected = build_and_run("race_heap_legacy", &[], LEFTIST_HEAP);
-    assert!(expected.status.success());
     assert_eq!(
-        String::from_utf8_lossy(&expected.stdout),
+        evaluate("race_heap", LEFTIST_HEAP),
         "774714 198 336 t4998 t4997\n"
     );
     stress_runs_match(
@@ -113,4 +110,46 @@ fn a_load_barrier_heal_does_not_lose_an_entry_of_the_previous_remembered_set() {
         "774714 198 336 t4998 t4997\n",
         10,
     );
+}
+
+// Each mutator publishes to its own slot and reads the other through a
+// separate alias. The writer waits for acknowledgement before the next
+// update, so even a single lost store or a diverging copy fails the test.
+#[test]
+fn published_stores_reach_every_alias_while_the_shared_slots_move() {
+    let source = include_str!("relocation_aliases.kl");
+    for mode in 0..8 {
+        let mut flags = vec!["--gc-log-format=json", "--gc-hard-max=33554432"];
+        for (bit, option) in ["--gc-stress", "--gc-poison", "--gc-verify"]
+            .into_iter()
+            .enumerate()
+        {
+            if mode & (1 << bit) != 0 {
+                flags.push(option);
+            }
+        }
+        let input = write_source("relocation_aliases", source);
+        let executable = temp_path(
+            "relocation_aliases",
+            if cfg!(windows) { "exe" } else { "bin" },
+        );
+        let built = build(&flags, &input, &executable);
+        let _ = fs::remove_file(input);
+        assert!(
+            built.status.success(),
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
+        let _ = fs::remove_file(executable);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{flags:?}: {stderr}");
+        assert_eq!(run.stdout, b"128\n", "{flags:?}: {stderr}");
+        let gc = json_gc_summary(&stderr);
+        assert!(gc["collections"] > 1, "{flags:?}: {gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{flags:?}: {gc:?}");
+        if flags.contains(&"--gc-poison") {
+            assert!(gc["slow_loads"] > 0, "{flags:?}: {gc:?}");
+        }
+    }
 }

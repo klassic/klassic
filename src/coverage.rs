@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use klassic_native::{NativeCompilerConfig, Probe, compile_with_coverage};
 
+use crate::json::Json;
 use crate::modules::find_modules;
 use crate::{STDLIB_PRELUDE, TemporaryExecutable};
 
@@ -49,12 +50,8 @@ impl Coverage {
         text: &str,
         last_line: usize,
         config: NativeCompilerConfig,
-    ) -> Result<Vec<u8>, u8> {
-        let report = |error: String| {
-            eprintln!("{error}");
-            1
-        };
-        let found = find_modules(path, text).map_err(report)?;
+    ) -> Result<Vec<u8>, String> {
+        let found = find_modules(path, text)?;
         let name = path.display().to_string();
         let files: Vec<(String, PathBuf)> = found
             .iter()
@@ -62,7 +59,7 @@ impl Coverage {
             .collect();
         let modules: Vec<_> = found.into_iter().map(|found| found.module).collect();
         let (bytes, probes) = compile_with_coverage(&name, STDLIB_PRELUDE, text, &modules, config)
-            .map_err(|error| report(error.to_string()))?;
+            .map_err(|error| error.to_string())?;
         let own = files.iter().map(|(_, file)| file.as_path());
         self.built.extend(own.chain([path]).map(plain));
         let file_of = |probe: &Probe| {
@@ -114,29 +111,75 @@ impl Coverage {
         Ok(())
     }
 
-    /// Print what has run and what has not. `asked` are the files the command
-    /// was given.
-    pub fn report(self, asked: &[PathBuf]) {
-        println!("\nLines run by the tests:");
-        let (mut run, mut all) = (0, 0);
-        for (path, file) in &self.files {
-            // Of what begins in a line, how much has run.
+    /// Count each source line once, even if several test programs use it.
+    pub fn summary(self, asked: &[PathBuf]) -> Summary {
+        let mut summary = Summary::default();
+        for (path, file) in self.files {
             let mut lines: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
-            for (line, passed) in &file.probes {
-                let counts = lines.entry(*line).or_default();
-                counts.0 += usize::from(*passed);
+            for (line, passed) in file.probes {
+                let counts = lines.entry(line).or_default();
+                counts.0 += usize::from(passed);
                 counts.1 += 1;
             }
+            let run = lines.values().filter(|(run, all)| run == all).count();
+            summary.run += run;
+            summary.all += lines.len();
+            summary.files.push(LineCounts { path, run, lines });
+        }
+        summary.untested = asked
+            .iter()
+            .map(|file| plain(file))
+            .filter(|file| !self.built.contains(file))
+            .collect();
+        summary
+    }
+}
+
+struct LineCounts {
+    path: PathBuf,
+    run: usize,
+    lines: BTreeMap<usize, (usize, usize)>,
+}
+
+#[derive(Default)]
+pub struct Summary {
+    files: Vec<LineCounts>,
+    run: usize,
+    all: usize,
+    untested: Vec<PathBuf>,
+}
+
+impl Summary {
+    pub fn failure(&self, minimum: usize) -> Option<String> {
+        if minimum == 0 {
+            return None;
+        }
+        let reason = if !self.untested.is_empty() {
+            "some files are in no test".to_owned()
+        } else if self.all == 0 {
+            "there are no lines to measure".to_owned()
+        } else if percent(self.run, self.all) < minimum {
+            format!("only {}% of lines ran", percent(self.run, self.all))
+        } else {
+            return None;
+        };
+        Some(format!(
+            "coverage requires at least {minimum}% but {reason}"
+        ))
+    }
+
+    pub fn print(&self) {
+        println!("\nLines run by the tests:");
+        for LineCounts { path, run, lines } in &self.files {
             let these = |wanted: &dyn Fn(usize, usize) -> bool| {
                 let numbers = lines.iter().enumerate();
                 ranges(numbers.map(|(at, (line, (run, all)))| (at, *line, wanted(*run, *all))))
             };
-            let run_here = lines.values().filter(|(run, all)| run == all).count();
             let mut text = format!(
-                "  {}: {run_here} of {} ({}%)",
+                "  {}: {run} of {} ({}%)",
                 path.display(),
                 lines.len(),
-                percent(run_here, lines.len())
+                percent(*run, lines.len())
             );
             let missed = these(&|run, _| run == 0);
             if !missed.is_empty() {
@@ -147,15 +190,57 @@ impl Coverage {
                 let _ = write!(text, ", partly {partly}");
             }
             println!("{text}");
-            run += run_here;
-            all += lines.len();
         }
-        println!("  {run} of {all} ({}%)", percent(run, all));
-        for file in asked.iter().map(|file| plain(file.as_path())) {
-            if !self.built.contains(&file) {
-                println!("  {}: in no test", file.display());
+        println!(
+            "  {} of {} ({}%)",
+            self.run,
+            self.all,
+            percent(self.run, self.all)
+        );
+        for file in &self.untested {
+            println!("  {}: in no test", file.display());
+        }
+    }
+
+    pub fn json(&self) -> Json {
+        let mut files = Vec::new();
+        for LineCounts { path, run, lines } in &self.files {
+            let mut missed = Vec::new();
+            let mut partial = Vec::new();
+            for (&line, &(hits, probes)) in lines {
+                if hits == 0 {
+                    missed.push(Json::from(line));
+                } else if hits < probes {
+                    partial.push(Json::from(line));
+                }
             }
+            files.push(Json::object([
+                ("file", path.display().to_string().into()),
+                ("covered", (*run).into()),
+                ("total", lines.len().into()),
+                ("missed", missed.into()),
+                ("partial", partial.into()),
+            ]));
         }
+        let untested: Vec<Json> = self
+            .untested
+            .iter()
+            .map(|p| p.display().to_string().into())
+            .collect();
+        Json::object([
+            ("covered", self.run.into()),
+            ("total", self.all.into()),
+            (
+                "percent",
+                if self.all == 0 {
+                    Json::Null
+                } else {
+                    percent(self.run, self.all).into()
+                },
+            ),
+            ("files", files.into()),
+            ("untested", untested.into()),
+        ])
     }
 }
 

@@ -74,6 +74,43 @@ impl<'a> H<'a> {
         self.g.load_ptr(R::V3, R::V3, 0);
     }
 
+    /// Spawn real mutators with independent copies of the parent's frame.
+    /// Each child counts itself ready once it has rooted or pinned the source.
+    fn spawn_and_wait(
+        &mut self,
+        count: u64,
+        child: TextLabel,
+        ready: DataLabel,
+        failed: TextLabel,
+    ) {
+        let threads = self.g.gc_gen.as_ref().unwrap().threads.unwrap();
+        let captures = self.g.asm.data_label_with_i64s(&[0]);
+        self.repeat(count, |h| {
+            h.g.asm.lea_text_addr(crate::Reg::Rdi, child);
+            h.g.mov_imm64(R::V6, 2048);
+            h.g.mov_data_addr(R::V2, captures);
+            h.g.call_label(threads.spawn);
+            h.g.test_reg_reg(R::V0, R::V0);
+            h.g.jcc_label(C::Equal, failed);
+        });
+        self.wait_for(ready, count);
+    }
+
+    fn arrive(&mut self, stage: DataLabel) {
+        self.g.mov_data_addr(R::V1, stage);
+        self.g.increment_shared_word(R::V1, 0, R::V2);
+    }
+
+    fn wait_for(&mut self, stage: DataLabel, count: u64) {
+        let wait = self.g.create_text_label();
+        self.g.bind_text_label(wait);
+        self.g.emit_mutator_poll();
+        self.g.mov_data_addr(R::V1, stage);
+        self.g.atomic_load_acquire(R::V0, R::V1);
+        self.g.cmp_reg_imm32(R::V0, count as i32);
+        self.g.jcc_label(C::NotEqual, wait);
+    }
+
     /// V0 = the operand's payload address (or immediate).
     pub(super) fn value(&mut self, src: Src) {
         match src {
@@ -459,7 +496,33 @@ fn run_with_discard(body: fn(&mut X64Runtime, u64)) -> Observed {
     observe(run_configured(body, 0, false, false, true))
 }
 
-fn observe(output: std::process::Output) -> Observed {
+/// A negative test checks a rejection itself. Keep the exact ELF until
+/// that check or the success assertion in `observe` has run. Regenerating
+/// it later can lose the only record of an intermittent failure (#676).
+struct HarnessRun {
+    output: std::process::Output,
+    image: std::path::PathBuf,
+}
+
+impl std::ops::Deref for HarnessRun {
+    type Target = std::process::Output;
+
+    fn deref(&self) -> &Self::Target {
+        &self.output
+    }
+}
+
+impl Drop for HarnessRun {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("GC harness executable retained: {}", self.image.display());
+        } else {
+            let _ = std::fs::remove_file(&self.image);
+        }
+    }
+}
+
+fn observe(output: HarnessRun) -> Observed {
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if std::env::var_os("KLASSIC_HARNESS_DUMP").is_some() {
         eprintln!("--- harness output ---\n{text}");
@@ -483,7 +546,7 @@ fn run_output(
     arg: u64,
     worker_thread: bool,
     verify: bool,
-) -> std::process::Output {
+) -> HarnessRun {
     run_configured(body, arg, worker_thread, verify, false)
 }
 
@@ -493,7 +556,7 @@ fn run_configured(
     worker_thread: bool,
     verify: bool,
     discard: bool,
-) -> std::process::Output {
+) -> HarnessRun {
     run_built(body, arg, worker_thread, verify, discard, false, false)
 }
 
@@ -503,7 +566,7 @@ fn run_epoch_stressed(
     arg: u64,
     worker_thread: bool,
     verify: bool,
-) -> std::process::Output {
+) -> HarnessRun {
     run_built(body, arg, worker_thread, verify, false, true, false)
 }
 
@@ -523,7 +586,7 @@ fn run_built(
     discard: bool,
     epoch_stress: bool,
     threads: bool,
-) -> std::process::Output {
+) -> HarnessRun {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let mut generator = X64Runtime::new(target.platform);
     generator.gc_options.verify = verify;
@@ -537,10 +600,17 @@ fn run_built(
     let object = generator.assemble_test_program(program, threads);
     let bytes = write_executable_for_target(target, object);
     static NEXT_EXECUTABLE: AtomicU64 = AtomicU64::new(0);
+    // CI uploads this directory even if the test job fails.
+    let directory = std::env::var_os("KLASSIC_GC_ACCEPTANCE_LOG_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&directory).expect("create GC harness directory");
     let path = loop {
         let sequence = NEXT_EXECUTABLE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("klassic-harness-{}-{sequence}", std::process::id()));
+        let path = directory.join(format!(
+            "klassic-harness-{}-{sequence}.elf",
+            std::process::id()
+        ));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -565,11 +635,13 @@ fn run_built(
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 None
             }
-            Err(error) => panic!("run harness: {error}"),
+            Err(error) => panic!("run harness {}: {error}", path.display()),
         })
         .expect("harness ran");
-    let _ = std::fs::remove_file(&path);
-    output
+    HarnessRun {
+        output,
+        image: path,
+    }
 }
 
 #[test]
