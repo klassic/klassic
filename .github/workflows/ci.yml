@@ -55,6 +55,34 @@ jobs:
           cargo test -p klassic-native --lib gc_model::generational | tee "$RUNNER_TEMP/gc-model.log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-model.log"
 
+  # Instrument the C11 reference fixtures. The emitted instructions are
+  # exercised by the normal direct tests and the schedule model above.
+  gc-sanitizers:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ['address,undefined', 'thread']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the concurrent reference fixtures
+        shell: bash
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -eo pipefail
+          export KLASSIC_CLANG="$RUNNER_TEMP/gc-cc"
+          cat > "$KLASSIC_CLANG" <<'EOF'
+          #!/bin/sh
+          exec gcc "$@" -O1 -g1 -fno-omit-frame-pointer -fno-sanitize-recover=all -fsanitize="$SANITIZER"
+          EOF
+          chmod +x "$KLASSIC_CLANG"
+          cargo test --locked -p klassic-native --lib gc_atomic_emitted_code_two_threads \
+            -- --nocapture | tee "$RUNNER_TEMP/gc-sanitizer.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$RUNNER_TEMP/gc-sanitizer.log"
+
   gc-performance:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline == ''
     strategy:
