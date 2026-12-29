@@ -28,8 +28,9 @@
 //! time budget each (step 3.6, `pace.rs`; at most `pace::STALL_CAP` units),
 //! releasing the collector lock between them, so the workers and the other
 //! mutators' locked paths interleave; units a hold did not spend go back
-//! to the quantum. `OVERDUE_CAP` bounds the work of one stall: it never
-//! becomes an unbounded stop, and the flip stop itself never traces.
+//! to the quantum. If the estimate was too small, after `MAX_FLIPS` the
+//! allocator repeats these bounded stalls until a separate mark-finish
+//! rendezvous validates the lane. No pause traces the residual graph.
 use super::{RT_BUDGET, RT_MARKED, Runtime, copy::bump, d, lane};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::offset_of;
@@ -38,9 +39,9 @@ use std::mem::offset_of;
 const BACKGROUND_FLIPS: i32 = 2;
 /// Young flips after which the stall quantum follows the Old backlog (K).
 const OVERDUE_FLIPS: i32 = 4;
-/// The Young flip by which the pacing aims to have validated the mark:
-/// one before the bound of eight that the step 1.6 test asserts.
-const TARGET_FLIPS: i32 = 7;
+/// A mark may overlap this many Young flips. Aim to finish one flip sooner.
+const MAX_FLIPS: i32 = 8;
+const TARGET_FLIPS: i32 = MAX_FLIPS - 1;
 /// Backlog units charged for a pending root snapshot or boundary walk,
 /// whose remaining length is not on the work stacks.
 const PENDING_SHARE: i32 = 1024;
@@ -90,6 +91,38 @@ pub(super) fn unless_due<E: PortableAsm>(a: &mut E, skip: E::TextLabel) {
     super::mark::young_flips_since_start(a);
     a.cmp_reg_imm32(R::V0, BACKGROUND_FLIPS);
     a.jcc_label(C::Below, skip);
+}
+
+/// Compare the active mark's overlap count to MAX_FLIPS. Clobbers V0, V1.
+pub(super) fn compare_limit<E: PortableAsm>(a: &mut E) {
+    super::mark::young_flips_since_start(a);
+    a.cmp_reg_imm32(R::V0, MAX_FLIPS);
+}
+
+/// Between the allocation stall and the flip, with the registry gate held
+/// and helper claims paused. Only this allocator can start a new epoch.
+/// Publishing parked mutators' SATB buffers may rearm a drained lane; retry
+/// outside the pause both for that work and for any resulting reclamation.
+pub(super) fn enforce_limit<E: PortableAsm>(
+    a: &mut E,
+    l: &super::Labels<E::TextLabel>,
+    retry: E::TextLabel,
+) {
+    let Some(w) = &l.worker else {
+        return;
+    };
+    let ready = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.active));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, ready);
+    compare_limit(a);
+    a.jcc_label(C::Below, ready);
+    a.load_ptr(R::V0, R::V3, d(lane::OLD.done));
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, retry);
+    a.call_label(w.mark_finish);
+    a.jmp_label(retry);
+    a.bind_text_label(ready);
 }
 
 /// Give the next `pace::run` the next chunk of this stall's Old quantum,
