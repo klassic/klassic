@@ -251,12 +251,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
-          path: assets
+          # Keep the distribution separate from versioned artwork in assets/.
+          path: target/release-assets
           merge-multiple: true
 
       - name: Write the checksums
         run: |
-          cd assets
+          cd target/release-assets
           sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" .
           cat SHA256SUMS
@@ -274,7 +275,7 @@ jobs:
           # The files of a dry run are not named after a tag.
           mirror="$RUNNER_TEMP/files/v999.0.0"
           mkdir -p "$mirror"
-          cp "assets/klassic-$PACKAGE_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+          cp "target/release-assets/klassic-$PACKAGE_VERSION-x86_64-unknown-linux-musl.tar.gz" \
             "$mirror/klassic-v999.0.0-x86_64-unknown-linux-musl.tar.gz"
           (cd "$mirror" && sha256sum -- *.tar.gz > SHA256SUMS)
           KLASSIC_VERSION=v999.0.0 KLASSIC_DOWNLOAD_URL="file://$RUNNER_TEMP/files" \
@@ -284,7 +285,7 @@ jobs:
         if: env.PACKAGE_VERSION != 'dry-run'
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: assets/*
+          subject-path: target/release-assets/*
 
       # A tag that is made with this token starts no workflow, so there is no
       # second run for it.
@@ -305,7 +306,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.PACKAGE_VERSION }}
-          files: assets/*
+          files: target/release-assets/*
           fail_on_unmatched_files: true
           body_path: docs/release-notes/${{ env.PACKAGE_VERSION }}.md
 
