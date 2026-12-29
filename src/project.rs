@@ -6,11 +6,13 @@ use std::process::{Command, Stdio};
 
 use klassic_native::{COVERAGE_VARIABLE, NativeCompilerConfig};
 use klassic_span::SourceFile;
-use klassic_syntax::{Expr, format::format_source, parse_source};
+use klassic_syntax::{Expr, format::format_source, has_test_attribute, parse_source};
 
 use crate::cache::Wanted;
+use crate::cli::TestOptions;
 use crate::coverage::Coverage;
 use crate::in_order::{all_processors, in_order};
+use crate::test_report::TestReport;
 use crate::{
     Compiled, TemporaryExecutable, compile_or_find, find_user_modules, load_program, read_program,
 };
@@ -41,17 +43,27 @@ pub fn check(paths: &[PathBuf], config: NativeCompilerConfig) -> Result<(), u8> 
 }
 
 /// Run the `@test` functions of `paths`, each in a process of its own: all, or
-/// those with `wanted` in their name. With `measure`, say which lines have run.
+/// those with the requested text in their name.
 pub fn test(
     paths: &[PathBuf],
-    wanted: Option<&str>,
-    measure: bool,
+    options: &TestOptions,
     config: NativeCompilerConfig,
     args: &[String],
 ) -> Result<(), u8> {
-    let mut passed = 0usize;
-    let mut failed = 0usize;
-    let mut broken = 0usize;
+    let mut results = TestReport::new(options.json);
+    let run = run_tests(paths, options, config, args, &mut results);
+    results.finish(options, run)
+}
+
+fn run_tests(
+    paths: &[PathBuf],
+    options: &TestOptions,
+    config: NativeCompilerConfig,
+    args: &[String],
+    results: &mut TestReport,
+) -> Result<Option<crate::coverage::Summary>, u8> {
+    let measure = options.coverage;
+    let wanted = options.name.as_deref();
     let mut coverage = if measure {
         Some(Coverage::new()?)
     } else {
@@ -61,7 +73,7 @@ pub fn test(
     let is_wanted = |name: &String| wanted.is_none_or(|wanted| name.contains(wanted));
     let prepare = |path: &PathBuf| -> Result<Option<TestProgram>, String> {
         let text = load_program(path)?;
-        if !text.contains("@test") {
+        if !text.contains('@') {
             return Ok(None);
         }
         let tests = match test_names(path, &text) {
@@ -84,25 +96,40 @@ pub fn test(
         &files,
         prepare,
         |path, prepared| {
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) if options.json => {
+                    results.broken(path, error);
+                    return Ok(());
+                }
+                Err(error) => return Err(report(error)),
+            };
             let Some(TestProgram {
                 last_line,
                 tests,
                 program,
                 compiled,
-            }) = prepared.map_err(report)?
+            }) = prepared
             else {
                 return Ok(());
             };
-            println!("{}", path.display());
+            if !options.json {
+                println!("{}", path.display());
+            }
             let built = match (compiled, &mut coverage) {
-                (Some(compiled), _) => compiled.report(),
+                (Some(compiled), _) => {
+                    eprint!("{}", compiled.warnings);
+                    compiled.executable
+                }
                 (None, Some(coverage)) => coverage.build(path, &program, last_line, config),
                 (None, None) => unreachable!("only a program that measures is not built yet"),
             };
-            let Ok(bytes) = built else {
-                broken += 1;
-                println!("  FAIL  does not compile");
-                return Ok(());
+            let bytes = match built {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    results.broken(path, error);
+                    return Ok(());
+                }
             };
             let executable = TemporaryExecutable::write(&bytes)?;
             let is_added = |line: &str| {
@@ -114,19 +141,15 @@ pub fn test(
                 if !is_wanted(name) {
                     continue;
                 }
-                match run_test(&executable, index, coverage.as_ref(), args)? {
-                    None => {
-                        passed += 1;
-                        println!("  ok    {name}");
-                    }
-                    Some(output) => {
-                        failed += 1;
-                        println!("  FAIL  {name}");
-                        for line in output.lines().filter(|line| !is_added(line)) {
-                            println!("        {line}");
-                        }
-                    }
-                }
+                let failure =
+                    run_test(&executable, index, coverage.as_ref(), args)?.map(|output| {
+                        output
+                            .lines()
+                            .filter(|line| !is_added(line))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    });
+                results.test(path, name, failure);
             }
             if let Some(coverage) = &mut coverage {
                 coverage.read_hits()?;
@@ -134,23 +157,7 @@ pub fn test(
             Ok(())
         },
     )?;
-    if passed + failed + broken == 0 {
-        match wanted {
-            Some(wanted) => eprintln!("error: no `@test` function has `{wanted}` in its name"),
-            None => eprintln!("error: no `@test` functions found"),
-        }
-        return Err(1);
-    }
-    let mut summary = format!("{passed} passed, {failed} failed");
-    if broken > 0 {
-        let files = if broken == 1 { "file does" } else { "files do" };
-        let _ = write!(summary, ", {broken} {files} not compile");
-    }
-    println!("{summary}");
-    if let Some(coverage) = coverage {
-        coverage.report(&files);
-    }
-    if failed + broken == 0 { Ok(()) } else { Err(1) }
+    Ok(coverage.map(|coverage| coverage.summary(&files)))
 }
 
 /// Lay out `paths` in the standard way. With `only_check`, name the files
@@ -222,13 +229,15 @@ fn build(wanted: Wanted, path: &Path, text: &str, config: NativeCompilerConfig) 
     }
 }
 
-/// The names of the `@test` functions in `text`, or `None` if it has a syntax
-/// error.
+/// The names of the `@test` functions in `text`, or `None` for a syntax
+/// error in a file containing a test attribute.
 fn test_names(path: &Path, text: &str) -> Option<Vec<String>> {
     let source = SourceFile::new(path.display().to_string(), text);
-    let expressions = match parse_source(&source).ok()? {
-        Expr::Block { expressions, .. } => expressions,
-        single => vec![single],
+    let expressions = match parse_source(&source) {
+        Ok(Expr::Block { expressions, .. }) => expressions,
+        Ok(single) => vec![single],
+        Err(_) if has_test_attribute(&source) => return None,
+        Err(_) => return Some(Vec::new()),
     };
     Some(
         expressions

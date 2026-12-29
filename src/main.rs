@@ -36,6 +36,7 @@ mod reference;
 mod repair;
 mod search;
 mod setup;
+mod test_report;
 mod versions;
 mod workspace;
 
@@ -415,14 +416,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let config = native_config(direct_target.unwrap_or_default());
             repair::rename(&path, line, &old, &new, config).map_err(report)
         }
-        RunAction::TestFiles {
-            paths,
-            name,
-            coverage,
-        } => {
+        RunAction::TestFiles { paths, options } => {
             let config = native_config(run_target(&command.config)?);
             let args = &command.script_args;
-            project::test(&paths, name.as_deref(), coverage, config, args)
+            project::test(&paths, &options, config, args)
         }
         RunAction::FormatFiles { paths, check } => project::format(&paths, check),
         RunAction::DescribeModules { paths, form } => doc::doc(&paths, &form),

@@ -5,6 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../src/json.rs"]
+#[allow(dead_code)]
+mod json;
+
 /// A directory with these files, removed when the test is done.
 struct Project(PathBuf);
 
@@ -354,6 +358,187 @@ fn test_runs_each_test_on_its_own() {
     // Outside `klassic test` a test is a function that nobody calls.
     let (code, out, _) = project.run(&["calc.kl"]);
     assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn test_discovers_attributes_with_whitespace_and_comments() {
+    let project = Project::new(
+        "test-attributes",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            ("b.kl", "@ test def fails_space() = assert(false)\n"),
+            (
+                "c.kl",
+                "@/*note*/test def fails_comment() = assert(false)\n",
+            ),
+            ("d.kl", "// @test\n/* @ test */\ndef unfinished(\n"),
+            ("e.kl", "val example = \"@test\"\ndef unfinished(\n"),
+            ("f.kl", "def unfinished(\n"),
+            ("g.kl", "val x = \"\\q @test\"\n"),
+        ],
+    );
+    for args in [
+        &["test"][..],
+        &["test", "--name", "fails"],
+        &["test", "--coverage"],
+    ] {
+        let (code, out, errors) = project.run(args);
+        assert_eq!((code, errors.as_str()), (Some(1), ""), "{args:?}: {out}");
+        assert!(out.contains("  FAIL  fails_space\n"), "{out}");
+        assert!(out.contains("  FAIL  fails_comment\n"), "{out}");
+        let passes = usize::from(!args.contains(&"--name"));
+        assert!(
+            out.contains(&format!("{passes} passed, 2 failed\n")),
+            "{out}"
+        );
+        assert_eq!(
+            out.contains("Lines run by the tests:"),
+            args.contains(&"--coverage")
+        );
+    }
+}
+
+#[test]
+fn test_reports_broken_test_files() {
+    let project = Project::new(
+        "test-attribute-errors",
+        &[
+            ("a.kl", "@ test def unfinished(\n"),
+            ("b.kl", "@/*note*/test def broken() = \"unfinished\n"),
+            ("c.kl", "val x = $\n@test def another() = ()\n"),
+            ("d.kl", "val x = \"\\q\"\n@ test def after_escape() = ()\n"),
+        ],
+    );
+    let (code, out, errors) = project.run(&["test"]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("4 files do not compile"), "{out}");
+    for path in ["a.kl:", "b.kl:", "c.kl:", "d.kl:"] {
+        assert!(errors.contains(path), "{errors}");
+    }
+    assert!(errors.contains("unsupported escape sequence"), "{errors}");
+}
+
+#[test]
+fn test_json_keeps_failures_and_build_errors_distinct() {
+    use json::Json;
+    let project = Project::new(
+        "json-tests",
+        &[
+            (
+                "a.kl",
+                "@test def passes() = ()\n@test def fails() = { println(\"\\\"oops\\\"\\nline\"); assert(false) }\n",
+            ),
+            ("b.kl", "@test def broken() = nope\n"),
+        ],
+    );
+    let run = |args: &[&str], code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(project.path())
+            .args(["test", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        Json::parse(&stdout).expect("one JSON report")
+    };
+    for args in [&[][..], &["--coverage"]] {
+        let result = run(args, 1);
+        assert_eq!(result.at(&["ok"]), &Json::Bool(false));
+        assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+        assert_eq!(result.at(&["failed"]).as_index(), Some(1));
+        let Json::Array(tests) = result.at(&["tests"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].at(&["name"]).as_str(), Some("passes"));
+        assert_eq!(tests[0].at(&["passed"]), &Json::Bool(true));
+        assert_eq!(tests[1].at(&["name"]).as_str(), Some("fails"));
+        assert!(
+            tests[1]
+                .at(&["failure"])
+                .as_str()
+                .unwrap()
+                .starts_with("\"oops\"\nline\n")
+        );
+        let Json::Array(errors) = result.at(&["buildErrors"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].at(&["file"]).as_str(), Some("b.kl"));
+        assert!(
+            errors[0]
+                .at(&["message"])
+                .as_str()
+                .unwrap()
+                .contains("nope")
+        );
+    }
+    let filtered = run(&["--name", "passes"], 0);
+    assert_eq!(filtered.at(&["ok"]), &Json::Bool(true));
+    assert_eq!(filtered.at(&["failed"]).as_index(), Some(0));
+    let empty = run(&["--name", "nothing"], 1);
+    assert!(empty.at(&["error"]).as_str().unwrap().contains("nothing"));
+    assert_eq!(empty.at(&["tests"]), &Json::Array(vec![]));
+    let missing = run(&["missing.kl"], 1);
+    assert_eq!(missing.at(&["ok"]), &Json::Bool(false));
+}
+
+#[test]
+fn minimum_coverage_checks_entire_lines_and_untested_files() {
+    let project = Project::new(
+        "minimum-coverage",
+        &[
+            (
+                "calc.kl",
+                "def choose(n: Int): Int = if(n == 0) 1 else 2\ndef unused(): Int = 3\n\
+             @test def yes() = assert(choose(0) == 1)\n@test def no() = assert(choose(1) == 2)\n",
+            ),
+            ("empty.kl", "@test def empty() = ()\n"),
+            ("script.kl", "println(1)\n"),
+            ("bad.kl", "@test def bad() = assert(false)\n"),
+        ],
+    );
+    let (code, text, _) = project.run(&["test", "--min-coverage", "50", "calc.kl"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        text.contains("1 of 2 (50%)") && text.contains("meets the minimum of 50%"),
+        "{text}"
+    );
+    let (code, _, errors) = project.run(&["test", "--min-coverage", "51", "calc.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("at least 51%"), "{errors}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--name",
+        "yes",
+        "--json",
+        "--min-coverage",
+        "1",
+        "calc.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    let result = json::Json::parse(&text).unwrap();
+    let coverage = result.at(&["coverage"]);
+    assert_eq!(coverage.at(&["minimum"]).as_index(), Some(1));
+    assert_eq!(coverage.at(&["meetsMinimum"]), &json::Json::Bool(false));
+    assert_eq!(coverage.at(&["percent"]).as_index(), Some(0));
+    assert!(text.contains("\"missed\":[2],\"partial\":[1]"), "{text}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--min-coverage",
+        "1",
+        "--json",
+        "calc.kl",
+        "script.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("\"untested\":[\"script.kl\"]"), "{text}");
+    let minimum = |value: &str, file: &str| project.run(&["test", "--min-coverage", value, file]).0;
+    assert_eq!(minimum("1", "empty.kl"), Some(1));
+    assert_eq!(minimum("0", "empty.kl"), Some(0));
+    assert_eq!(minimum("0", "bad.kl"), Some(1));
 }
 
 #[test]

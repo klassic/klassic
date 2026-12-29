@@ -76,7 +76,9 @@ def others_are_numbers() = assertEquals(fizz(4), "4")
 ```
 
 `klassic test` runs the tests of the files and directories it is given,
-or of the current directory:
+or of the current directory. It recognizes `@ test` and `@/*note*/test`
+just as the compiler does. It reports syntax errors in files with tests
+and ignores examples of `@test` in strings and comments.
 
 ```text
 $ klassic test
@@ -142,6 +144,50 @@ Lines run by the tests:
 Lines behind `partly` have run, but not everything in them, such as one side of an
 `if`. The tests themselves do not count. A file that no test imports is
 listed as `in no test`. Programs built this way are slower.
+
+To require a minimum on a build server, give an integer from 0 to 100.
+This also turns on coverage.
+
+```bash
+klassic test --min-coverage 80 src tests
+```
+
+Only fully covered lines count. At exactly 80% the command above succeeds if
+the tests pass. Below 80% it exits with status 1. A positive minimum also fails
+if there are no lines to measure or if any requested file is in no test.
+With `--name`, only the selected tests contribute. Give the paths you want
+those tests to cover.
+
+### Test reports for other programs
+
+`klassic test --json` writes one JSON object to standard output. The exit
+status is the same as for the text report. For example, a test file containing
+just `@test def adds() = assert(1 + 1 == 2)` gives this result.
+
+```json
+{
+  "ok": true,
+  "passed": 1,
+  "failed": 0,
+  "tests": [
+    {"file": "calc.kl", "name": "adds", "passed": true, "failure": null}
+  ],
+  "buildErrors": [],
+  "error": null
+}
+```
+
+`tests` lists results in execution order. A failed test includes its output
+and diagnostic in `failure`. Files that could not be read or compiled appear
+in `buildErrors`, each with a `file` and `message`. An empty selection or an
+interrupted run sets `error`. Check `ok` for the overall result, since a file
+that did not build contributes no tests to either count.
+
+With `--coverage`, the `coverage` object includes `covered`, `total`,
+`percent` (rounded down, or `null` if there are no lines), `untested` paths and
+`files`. Each file lists its path in `file`, its counts in `covered` and
+`total`, and one-based line numbers in `missed` and `partial`.
+`--min-coverage` adds `minimum` and `meetsMinimum` to the same object.
 
 ## Documentation
 
