@@ -76,12 +76,17 @@ program always gives the same file, byte by byte.
 
 These files are in `~/.cache/klassic` (or `$XDG_CACHE_HOME/klassic`) on Linux,
 `~/Library/Caches/klassic` on macOS and `%LOCALAPPDATA%\klassic\cache` on
-Windows. They take up to 512 MiB, then those not used for the longest time go.
-Deleting the directory does no harm.
+Windows. When the entries take more than 512 MiB, Klassic removes the least
+recently used ones first. You can delete these entries at any time.
 
-`KLASSIC_CACHE` names another directory, which only you should be able to write
-to, since Klassic runs the programs in it. `KLASSIC_CACHE=off` builds everything
-again:
+`KLASSIC_CACHE` names another directory. Choose a private directory that only
+you can write to, since Klassic runs the programs in it. Cleanup checks the
+file name and cache contents before counting or removing an entry. It skips
+symbolic links and leaves other files alone, even those ending in `.built` or
+`.new`. A lock protects a temporary file while Klassic writes it. If a build
+stops partway through, a later build can remove the abandoned file.
+
+Set `KLASSIC_CACHE=off` to build everything again.
 
 ```bash
 KLASSIC_CACHE=off klassic build program.kl -o program
