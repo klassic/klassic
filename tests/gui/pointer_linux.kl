@@ -1,0 +1,59 @@
+// Send GTK's real button sequence and grab notifications to a drawing area.
+import std.gui
+
+extern "libgtk-3.so.0" def topLevels(): Long = "gtk_window_list_toplevels"
+extern "libgtk-3.so.0" def titleAt(window: Long): Long = "gtk_window_get_title"
+extern "libgtk-3.so.0" def dispatch(widget: Long, event: Long): Int = "gtk_widget_event"
+
+def focusedArea(): Long = {
+  val windows = topLevels()
+  mutable node = windows
+  mutable found = 0L
+  while(node != 0L) {
+    val gtk = __peekWord(node)
+    val title = titleAt(gtk)
+    if(title != 0L && __stringAt(title) == "GTK pointer") found = gtkWindowGetFocus(gtk)
+    node = __peekWord(node + 8L)
+  }
+  gListFree(windows)
+  assert(found != 0L)
+  found
+}
+
+def emit(view: Long, kind: Int, keyboard: Boolean = false): Unit = {
+  val event = gdkEventNew(kind)
+  __pokeWord(event + 8L, gObjectRef(gtkWidgetGetWindow(view)))
+  gdkEventSetDevice(event, gdkSeatGetPointer(gdkDisplayGetDefaultSeat(gdkDisplayGetDefault())))
+  if(kind == 35) {
+    if(keyboard) __pokeByte(event + 20L, 1)
+  } else __pokeByte(event + 52L, 1)
+  dispatch(view, event)
+  gdkEventFree(event)
+}
+
+val win = window("GTK pointer", 220, 160)
+val area = canvas(win, 160, 100)
+show(win)
+focus(area)
+step(false)
+val view = focusedArea()
+val events: Array<PointerEvent> = Array#empty()
+onPointer(area, (event) => { if(event.action != "move" && event.action != "leave") events.push(event) })
+// PRESS, RELEASE, PRESS, 2BUTTON_PRESS, RELEASE, PRESS, 3BUTTON_PRESS.
+foreach(kind in [4 7 4 5 7 4 6]) emit(view, kind)
+emit(view, 35, true)
+step(false)
+assert(events.size() == 5 && events[4].action == "press")
+emit(view, 35)
+emit(view, 35)
+step(false)
+assert(events.size() == 6 && events[5].action == "cancel")
+assert(events[5].pointerId == 0 && events[5].pressure == 0.0)
+
+mutable clicks = 0
+onMouse(area, (event) => { if(event.action == "press") clicks = event.clicks })
+foreach(kind in [4 5 7]) emit(view, kind)
+step(false)
+assert(clicks == 2)
+close(win)
+println("ok")

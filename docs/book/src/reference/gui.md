@@ -621,7 +621,10 @@ axis, or is `null` when unavailable.
 
 Windows reads pen and touch messages and reports capture loss even outside the
 canvas. GTK reads the device and axes of its primary button and motion events
-(ID 1 for a tablet or touch). AppKit reads tablet data embedded in mouse events.
+(ID 1 for a tablet or touch). Each click begins one stroke, including a double
+click's second press. GTK cancels active contacts when the pointer grab breaks.
+AppKit reads tablet data embedded in mouse events and cancels contacts when
+their window loses key status.
 A driver that supplies only mouse input gets the mouse defaults. The last of
 `onPointer`, `onMouse` and `onPress` registered on a canvas handles the stream.
 Use `pointerAt(area, event)` to replay a sample in a test.

@@ -608,6 +608,7 @@ val sAside = 50
 val sAnyEvent = 51
 // An arrow key has moved the keyboard to another cell.
 val sWent = 52
+val sGrabBroken = 53
 
 // Call `use` with the address and the size of a copy of `text`, which can be
 // longer than what an `extern` takes as a `String`.
@@ -1155,6 +1156,7 @@ def backendMake(id: Int): Unit = {
     guiConnect(area, "leave-notify-event", id, sLeave)
     guiConnect(area, "scroll-event", id, sWheel)
     if(guiIsCanvas(kind)) {
+      guiConnect(area, "grab-broken-event", id, sGrabBroken)
       gtkWidgetSetCanFocus(area, 1)
     }
   }
@@ -4335,6 +4337,14 @@ def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive
     guiOne(menu >= 0)
   } else if(what == sMenuPress) {
     guiMenuPressed(id, a)
+  } else if(what == sGrabBroken) {
+    // GdkEventGrabBroken.keyboard is a gboolean at offset 20. Losing a
+    // keyboard grab alone leaves the canvas's pointer grab intact.
+    if(guiHasPointer(id) && guiInt32(a + 20L) == 0) {
+      guiCancelContact(id, 0)
+      guiCancelContact(id, 1)
+    }
+    0
   } else {
     guiMouseSignal(id, kind, what, a)
   }
@@ -4405,8 +4415,12 @@ def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
       }
       if(guiHasMouse(id)) {
         if(what == sPress) {
-          // GDK_BUTTON_PRESS, GDK_2BUTTON_PRESS and GDK_3BUTTON_PRESS
-          guiGtkPoint(event, id, "press", x, y, guiButtonName(guiInt32(event + 52L)), guiInt32(event) - 3, guiMods(guiInt32(event + 48L)))
+          // GDK_2BUTTON_PRESS and GDK_3BUTTON_PRESS follow the ordinary
+          // press. Only the legacy mouse stream needs these extra counts.
+          val clicks = guiInt32(event) - 3
+          if(clicks == 1 || !guiHasPointer(id)) {
+            guiGtkPoint(event, id, "press", x, y, guiButtonName(guiInt32(event + 52L)), clicks, guiMods(guiInt32(event + 48L)))
+          }
         } else if(what == sRelease) {
           guiGtkPoint(event, id, "release", x, y, guiButtonName(guiInt32(event + 52L)), 1, guiMods(guiInt32(event + 48L)))
         } else if(what == sMotion) {
