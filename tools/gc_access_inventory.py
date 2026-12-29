@@ -22,7 +22,7 @@ def source_files():
         ('crates/klassic-runtime/src', {'.rs'}),
         ('crates/klassic-native/tests/gc_reference', {'.c', '.h'}),
     )
-    return sorted(str(path.relative_to(ROOT))
+    return sorted(path.relative_to(ROOT).as_posix()
                   for directory, suffixes in roots
                   for path in (ROOT / directory).rglob('*')
                   if path.is_file() and path.suffix in suffixes)
@@ -83,7 +83,7 @@ def categories(line, is_c):
 def inventory():
     records = {}
     for relative in source_files():
-        data = (ROOT / relative).read_text()
+        data = (ROOT / relative).read_text(encoding='utf-8')
         owner = '<module>'
         sites = []
         for number, raw in enumerate(data.splitlines(), 1):
@@ -118,6 +118,6 @@ if __name__ == '__main__':
         if not target.exists() or target.read_text() != rendered:
             raise SystemExit('GC access inventory is stale; run tools/gc_access_inventory.py')
     else:
-        target.write_text(rendered)
+        target.write_bytes(rendered.encode('utf-8'))
     parsed = json.loads(rendered)
     print(f"GC inventory: {sum(f['site_count'] for f in parsed['files'].values())} candidate sites across {len(parsed['files'])} files")
