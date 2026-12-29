@@ -285,7 +285,7 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
             a.mov_imm64(R::V1, STEP_BYTES);
             a.call_label(commit.commit);
             a.test_reg_reg(R::V0, R::V0);
-            a.jcc_label(C::Equal, l.oom);
+            a.jcc_label(C::Equal, l.metadata_oom);
         }
         a.mov_reg_reg(R::V0, R::V6);
         a.mov_reg_reg(R::V2, R::V6);

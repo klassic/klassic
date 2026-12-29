@@ -89,6 +89,7 @@ pub(crate) fn prepare<E: PortableAsm>(
         invalid_field_text: a.const_bytes(INVALID_FIELD_TEXT),
         missing_heap_target_text: a.const_bytes(MISSING_HEAP_TARGET_TEXT),
         oom_text: a.const_bytes(OOM_TEXT),
+        metadata_oom_text: a.const_bytes(METADATA_OOM_TEXT),
         too_large_text: a.const_bytes(TOO_LARGE_TEXT),
         old_full_text: a.const_bytes(OLD_FULL_TEXT),
         recommit_text: labels
