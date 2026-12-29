@@ -142,6 +142,65 @@ fn a_single_worker_releases_idle_pages_and_recommits_on_demand() {
     assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
 }
 
+/// The Linux backend maps a 256 KiB stack for each new worker. Find the
+/// second stack's threshold for this particular image, then leave room
+/// for only the first stack. The primary should take over idle uncommit.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_primary_returns_idle_pages_when_reclaimer_startup_fails() {
+    let input = write_source(
+        "reclaimer_failure",
+        "if(!isEmpty(CommandLine#args())) { sleep(300) }\nprintln(42)\n",
+    );
+    let output = temp_path("reclaimer_failure", "bin");
+    let flags = [
+        "--gc-log",
+        "--gc-pause-samples",
+        "--gc-hard-max=33554432",
+        "--gc-workers=2",
+        "--gc-uncommit-delay-ms=1",
+    ];
+    let built = build(&flags, &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(built.status.success(), "{built:?}");
+    let run = |kib: u64, idle: bool| {
+        let mut child = Command::new("sh");
+        child
+            .args(["-c", "ulimit -v \"$1\" && shift && exec \"$0\" \"$@\""])
+            .arg(&output)
+            .arg(kib.to_string());
+        if idle {
+            child.arg("idle");
+        }
+        child.output().expect("run the memory-limited executable")
+    };
+    let normal = Command::new(&output).output().unwrap();
+    let stats = gc_stats(&String::from_utf8_lossy(&normal.stderr));
+    assert_eq!(stats["reclaim_worker_started"], 1);
+    let mut low = (stats["heap_reserved_bytes"] + stats["metadata_reserved_bytes"]) / 1024;
+    let mut high = low + 32768;
+    while high - low > 32 {
+        let mid = (low + high) / 2;
+        let trial = run(mid, false);
+        if trial.status.success()
+            && gc_stats(&String::from_utf8_lossy(&trial.stderr))["reclaim_worker_started"] == 1
+        {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    let result = run(high - 128, true);
+    let _ = fs::remove_file(output);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"42\n");
+    let stats = gc_stats(&String::from_utf8_lossy(&result.stderr));
+    assert_eq!(stats["primary_worker_started"], 1);
+    assert_eq!(stats["reclaim_worker_started"], 0);
+    assert_eq!(stats["gc_worker_cpu_sampled"], 1);
+    assert!(stats["uncommitted_pages"] > 0, "{stats:?}");
+}
+
 fn check_mark_backlog(limit: Option<u8>) {
     let source = r#"
 enum Element { case Entry(value: Int) }

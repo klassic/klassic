@@ -24,7 +24,8 @@
 //! A page is released only while the lock is held and the region is idle,
 //! and a flip takes the same lock before it hands the region to an
 //! allocator, so no allocator can see a page that is being released. The
-//! release happens on the reclamation worker. Young recommit runs before
+//! release happens on the reclamation worker, or on the primary worker
+//! when the reclaimer is disabled or cannot start. Young recommit runs before
 //! requesting the rendezvous. A conservative promotion estimate also
 //! prepares Old before any flip that can need its destination.
 //! An idle Old half is zero before release (the reclamation job zeroed
@@ -75,6 +76,9 @@ pub(super) struct State {
     /// Set (under the lock) when the exit report starts: no page is
     /// released afterwards, so the printed counters agree with each other.
     frozen: u64,
+    /// Published only after the optional reclamation thread failed to
+    /// start. Zero also covers the time while startup is still trying.
+    use_primary: u64,
     regions: [Region; 2],
 }
 
@@ -88,6 +92,7 @@ pub(super) const YOUNG_RECOMMITTED_PAGES: usize =
 pub(super) const OLD_RECOMMITTED_PAGES: usize = STATE + offset_of!(State, old_recommitted_pages);
 pub(super) const FAILURES: usize = STATE + offset_of!(State, failures);
 const FROZEN: usize = STATE + offset_of!(State, frozen);
+pub(super) const USE_PRIMARY: usize = STATE + offset_of!(State, use_primary);
 
 fn region(index: usize, field: usize) -> i32 {
     d(STATE + offset_of!(State, regions) + index * size_of::<Region>() + field)
@@ -434,7 +439,7 @@ pub(super) fn emit_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
 }
 
-/// In the reclamation worker's idle path, before it parks (V3 = runtime):
+/// In the responsible worker's idle path, before it parks (V3 = runtime):
 /// one bounded uncommit step; when it released pages, loop to `top`
 /// instead of parking. Preserves V6 (the work sequence the park compares).
 pub(super) fn worker_turn<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, top: E::TextLabel) {
