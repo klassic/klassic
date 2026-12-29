@@ -161,7 +161,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
             a.mov_imm64(R::V1, super::threads::CELLS_STEP as u64);
             a.call_label(commit);
             a.test_reg_reg(R::V0, R::V0);
-            a.jcc_label(C::Equal, l.oom);
+            a.jcc_label(C::Equal, l.metadata_oom);
             a.add_reg_imm32(R::V7, super::threads::CELLS_STEP);
             a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V7);
             pop_all(a, &[R::V0, R::V7]);

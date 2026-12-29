@@ -15,7 +15,7 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Metadata mapping; the runtime block sits at its start.
     super::on_demand::map_metadata(a, l);
     a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, l.oom);
+    a.jcc_label(C::Equal, l.metadata_oom);
     a.mov_reg_reg(R::V3, R::V0);
     a.mov_data_addr(R::V1, runtime);
     a.store_ptr(R::V1, 0, R::V3);

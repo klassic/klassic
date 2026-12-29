@@ -35,6 +35,39 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+/// The two remembered sets alone reserve a word per word of an Old half
+/// each. Restrict just this child below that requirement. Startup must
+/// report the failed metadata mapping before the heap or user code runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn metadata_reservation_failure_is_distinct_from_a_full_heap() {
+    let input = write_source("metadata_oom", "println(42)\n");
+    let output = temp_path("metadata_oom", "bin");
+    let result = build(
+        &["--gc=generational", "--gc-hard-max=1073741824"],
+        &input,
+        &output,
+    );
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let run = Command::new("sh")
+        .args(["-c", "ulimit -v 524288 && exec \"$0\""])
+        .arg(&output)
+        .output()
+        .expect("run the executable with a bounded address space");
+    let _ = fs::remove_file(output);
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    assert!(run.stdout.is_empty());
+    assert_eq!(
+        run.stderr,
+        b"klassic gc: out of memory (--gc=generational could not allocate collector metadata)\n"
+    );
+}
+
 #[test]
 fn direct_build_honors_hard_max_32m_and_256m() {
     for (hard_max, fits) in [

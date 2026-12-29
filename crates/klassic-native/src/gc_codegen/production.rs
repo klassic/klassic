@@ -295,12 +295,12 @@ pub(crate) struct Labels<T> {
     invalid_field: T,
     missing_heap_target: T,
     oom: T,
+    metadata_oom: T,
     too_large: T,
     old_full: T,
     /// Entered from anywhere in a frame that is given up, with the program's
     /// thread registers intact; does not return.
     stack_overflow: Option<T>,
-    /// A remembered set is full (`remset::remember`).
     /// One bounded step of the open reclamation job: V0 = 1 when none is
     /// left. The caller holds the collector lock.
     reclaim_step: T,
@@ -462,6 +462,7 @@ impl<T: Copy> Labels<T> {
             invalid_field: create(),
             missing_heap_target: create(),
             oom: create(),
+            metadata_oom: create(),
             too_large: create(),
             old_full: create(),
             stack_overflow: None,
@@ -518,6 +519,8 @@ pub(crate) const MISSING_HEAP_TARGET_TEXT: &[u8] =
     b"klassic gc: exit heap verification found a missing reference target\n";
 pub(crate) const OOM_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds a Young semispace, or the system has no memory left)\n";
+pub(crate) const METADATA_OOM_TEXT: &[u8] =
+    b"klassic gc: out of memory (--gc=generational could not allocate collector metadata)\n";
 pub(crate) const OLD_FULL_TEXT: &[u8] =
     b"klassic gc: out of memory (--gc=generational live data exceeds an Old semispace)\n\
       klassic gc: `klassic --gc-hard-max=<bytes> build` makes a program with a larger heap\n";
@@ -527,8 +530,7 @@ pub(crate) const RECOMMIT_TEXT: &[u8] =
 pub(crate) const TOO_LARGE_TEXT: &[u8] =
     b"klassic gc: object too large for --gc=generational (raw bytes, pointer records and pointer lists must fit in one Old half, less its relocation reserve)\n";
 
-/// Data the routines read: the cell holding the runtime pointer and the
-/// three diagnostics above.
+/// Data the routines read: the runtime pointer cell and diagnostics.
 #[derive(Clone)]
 pub(crate) struct Data<D> {
     pub runtime: D,
@@ -536,6 +538,7 @@ pub(crate) struct Data<D> {
     pub invalid_field_text: D,
     pub missing_heap_target_text: D,
     pub oom_text: D,
+    pub metadata_oom_text: D,
     pub too_large_text: D,
     pub old_full_text: D,
     /// Present with `UncommitLabels::recommit`.
@@ -669,6 +672,11 @@ pub(crate) fn emit<E: PortableAsm>(
             MISSING_HEAP_TARGET_TEXT.len(),
         ),
         (l.oom, data.oom_text, OOM_TEXT.len()),
+        (
+            l.metadata_oom,
+            data.metadata_oom_text,
+            METADATA_OOM_TEXT.len(),
+        ),
         (l.too_large, data.too_large_text, TOO_LARGE_TEXT.len()),
         (l.old_full, data.old_full_text, OLD_FULL_TEXT.len()),
     ] {

@@ -46,6 +46,79 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+/// Exercise the real OS workers, separately from the single-threaded
+/// admission/parking probe in gc_barrier_harness_tests::mark_help. The
+/// array is still live when the Old lane traces its large set of children.
+#[test]
+fn optional_workers_join_only_a_sustained_old_mark_backlog() {
+    let source = r#"
+enum Element { case Entry(value: Int) }
+def read(e: Element): Int = e match { case Entry(n) => n }
+val roots: Array<Element> = Array#empty()
+mutable i = 0
+val count = if(isEmpty(CommandLine#args())) 1 else 30000
+while (i < count) { roots.push(Entry(i)); i += 1 }
+def double(s: String, levels: Int): String =
+    if(levels <= 0) s else double(s + s, levels - 1)
+val seed = double("a", 13)
+i = 0
+mutable total = 0
+while (i < 16000) { total += length(seed + seed); i += 1 }
+println(total)
+println(read(roots[count - 1]))
+"#;
+    let input = write_source("mark_backlog", source);
+    let output = temp_path("mark_backlog", if cfg!(windows) { "exe" } else { "bin" });
+    let flags = [
+        "--gc-log-format=json",
+        "--gc-verify",
+        "--gc-hard-max=33554432",
+    ];
+    let built = build(&flags, &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = |args: &[&str], expected: &[u8]| {
+        let result = run_built(&output, args, Some(std::time::Duration::from_secs(30)));
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert_eq!(result.stdout, expected);
+        let gc = json_gc_summary(&stderr);
+        assert!(gc["old_marks_completed"] >= 2, "{gc:?}");
+        assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        assert!(gc["committed_bytes"] <= 32 << 20, "{gc:?}");
+        [
+            (gc["scanner_started"], gc["mark_scanner_fields"]),
+            (gc["mark_extra_started"], gc["mark_extra_fields"]),
+        ]
+    };
+    let idle = run(&[], b"262144000\n0\n");
+    assert!(idle.iter().all(|(_, fields)| *fields == 0), "{idle:?}");
+    // A worker races the primary to claim a batch. Allow another trial
+    // when the primary got them all, but verify every run's output.
+    let mut workers = idle;
+    for _ in 0..3 {
+        let busy = run(&["backlog"], b"262144000\n29999\n");
+        for ((started, fields), (alive, scanned)) in workers.iter_mut().zip(busy) {
+            *started |= alive;
+            *fields += scanned;
+        }
+        if workers
+            .iter()
+            .all(|(alive, fields)| *alive == 0 || *fields > 0)
+        {
+            break;
+        }
+    }
+    let _ = fs::remove_file(output);
+    for (started, fields) in workers {
+        assert_eq!(fields > 0, started != 0, "{workers:?}");
+    }
+}
+
 fn run_stats(tag: &str, flags: &[&str], source: &str, stdout: &str) -> HashMap<String, u64> {
     let mut all = vec!["--gc=generational", "--gc-log"];
     all.extend_from_slice(flags);

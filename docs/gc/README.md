@@ -29,6 +29,7 @@ The full list is in the usage text (`usage()` in `src/cli.rs`).
 | Document | What it covers |
 | --- | --- |
 | [g01-g15-status.md](g01-g15-status.md) | Per-capability status of the production path, with evidence and gaps. The scoreboard. |
+| [issue-audit-2026-12.md](issue-audit-2026-12.md) | Historical branches, the two-owner failure reproduction and current direct GC tests for #676-683. |
 | [completion-plan.md](completion-plan.md) | The step plan for finishing G01-G15. |
 | [latency-report.md](latency-report.md) | Hosted cross-platform latency results. |
 | [pause-bound-argument.md](pause-bound-argument.md) | Source audit of what stopped intervals may do. |
