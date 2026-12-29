@@ -961,6 +961,42 @@ or below it. `Dir#embedded` takes all files of the directory and those below, ex
 a dot. Keep the result in a `val`: each use of `FileInput#embedded` makes a new string.
 `embedded` of a [router](./network.md) serves such a map.
 
+## std.font
+
+Shape one line of text into editable vector contours without creating a
+window. On Linux install PangoCairo and a font such as DejaVu Sans. Windows
+uses GDI and macOS uses Core Text.
+
+```klassic,norun
+import std.font
+val run = textOutline("Aあ", 48.0, family = "Arial", weight = 700, x = 12.0, baseline = 60.0)
+println(run.family)
+println(run.advance)
+```
+
+The `size` is the em size in drawing units, greater than zero and at most
+16384. The default family is the system sans-serif face. Weight ranges
+from 100 to 900 (default 400). Style is `"normal"` or `"italic"`. The font
+system can substitute an available face. The result reports the resolved
+primary family, including when the requested one is unavailable.
+
+`TextOutline.commands` is an array of `OutlineMove(x, y)`, `OutlineLine(x, y)`,
+`OutlineQuad(cx, cy, x, y)`, `OutlineCubic(cx1, cy1, cx2, cy2, x, y)` and
+`OutlineClose`. All coordinates are absolute. The origin defaults to (0, 0)
+at the baseline, and y increases down the page. Fill the contours together
+to preserve holes. Changing `x` or `baseline` does not change `advance`,
+`ascent`, `descent` or `leading`. Ascent and descent are positive distances.
+Leading is zero where the backend reports no separate line gap.
+
+The system shapes the whole line, so several characters may share a glyph
+and fallback glyphs can use a different family. A missing glyph may become
+a substitution mark. Spaces and glyphs without vector outlines can advance
+the pen without adding commands. Exact shapes and metrics depend on installed
+fonts and the platform. The input is limited to 8192 UTF-8 bytes and the
+family to 1024 bytes (31 UTF-16 units on Windows). Split lines before calling
+and omit embedded zero bytes. Invalid arguments and native failures raise
+errors that can be handled with `attempt`.
+
 ## std.windows
 
 These functions return a [`Result`](#recovering-from-errors). An `Err`

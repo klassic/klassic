@@ -154,6 +154,27 @@ const STD_FILE_SOURCE: &str = if cfg!(target_os = "windows") {
 } else {
     STD_FILE_LINUX_SOURCE
 };
+/// Text shaping needs the native font system but no GUI or event loop.
+macro_rules! font_source {
+    ($part:literal) => {
+        concat!(
+            "module std.font\n",
+            include_str!("../../../stdlib/std/font/common.kl"),
+            include_str!(concat!("../../../stdlib/std/font/", $part))
+        )
+    };
+}
+pub const STD_FONT_WIN32_SOURCE: &str = font_source!("win32.kl");
+pub const STD_FONT_MACOS_SOURCE: &str = font_source!("macos.kl");
+pub const STD_FONT_LINUX_SOURCE: &str = font_source!("linux.kl");
+const STD_FONT_SOURCE: &str = if cfg!(target_os = "windows") {
+    STD_FONT_WIN32_SOURCE
+} else if cfg!(target_os = "macos") {
+    STD_FONT_MACOS_SOURCE
+} else {
+    STD_FONT_LINUX_SOURCE
+};
+
 /// Keep the Windows shell API available for cross-compilation. On other
 /// targets it returns Err without importing any Windows libraries.
 macro_rules! windows_source {
@@ -488,6 +509,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.file",
         diagnostic_name: "<stdlib std.file>",
         source: STD_FILE_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.font",
+        diagnostic_name: "<stdlib std.font>",
+        source: STD_FONT_SOURCE,
     },
     EmbeddedModule {
         path: "std.windows",

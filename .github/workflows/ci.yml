@@ -241,8 +241,8 @@ jobs:
         timeout-minutes: 20
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 xvfb
-          xvfb-run -a cargo test --release --test gui -- --include-ignored
+          sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
+          xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
@@ -368,8 +368,8 @@ jobs:
         timeout-minutes: 20
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0t64 xvfb
-          xvfb-run -a cargo test --release --test gui -- --include-ignored
+          sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
+          xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() }}

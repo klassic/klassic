@@ -1,0 +1,98 @@
+// Ask GDI for one run at 1024 units per em to retain subpixel geometry
+// at small display sizes. A memory DC works without a window.
+extern "kernel32.dll" def fontToWide(page: Int, flags: Int, text: String, n: Int, wide: Long, count: Int): Int = "MultiByteToWideChar"
+extern "kernel32.dll" def fontToUtf8(page: Int, flags: Int, wide: Long, count: Int, text: Long, size: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
+extern "gdi32.dll" def fontCreateDC(from: Long): Long = "CreateCompatibleDC"
+extern "gdi32.dll" def fontDeleteDC(dc: Long): Int = "DeleteDC"
+extern "gdi32.dll" def fontSelect(dc: Long, font: Long): Long = "SelectObject"
+extern "gdi32.dll" def fontDelete(font: Long): Int = "DeleteObject"
+extern "gdi32.dll" def fontCreate(height: Int, width: Int, angle: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strike: Int, charset: Int, precision: Int, clip: Int, quality: Int, pitch: Int, family: Long): Long = "CreateFontW"
+extern "gdi32.dll" def fontFace(dc: Long, size: Int, out: Long): Int = "GetTextFaceW"
+extern "gdi32.dll" def fontMetrics(dc: Long, metrics: Long): Int = "GetTextMetricsW"
+extern "gdi32.dll" def fontExtent(dc: Long, text: Long, count: Int, size: Long): Int = "GetTextExtentPoint32W"
+extern "gdi32.dll" def fontAlign(dc: Long, align: Int): Int = "SetTextAlign"
+extern "gdi32.dll" def fontMode(dc: Long, mode: Int): Int = "SetBkMode"
+extern "gdi32.dll" def fontBegin(dc: Long): Int = "BeginPath"
+extern "gdi32.dll" def fontEnd(dc: Long): Int = "EndPath"
+extern "gdi32.dll" def fontDraw(dc: Long, x: Int, y: Int, text: Long, count: Int): Int = "TextOutW"
+extern "gdi32.dll" def fontPath(dc: Long, points: Long, tags: Long, count: Int): Int = "GetPath"
+
+def fontWide(text: String, work: (Long, Int) => 'a): 'a = {
+  val space = String#byteLength(text) + 1
+  fontMemory(long(space) * 2L, (wide) => {
+    val count = fontToWide(65001, 8, text, -1, wide, space)
+    if(count == 0) __fail("textOutline: invalid UTF-8")
+    work(wide, count - 1)
+  })
+}
+
+def fontCoordinate(at: Long, scale: Double, offset: Double): Double = offset + scale * double(fontInt(at))
+
+def fontReadPath(dc: Long, out: Array<OutlineCommand>, scale: Double, x: Double, y: Double): Unit = {
+  val count = fontPath(dc, 0L, 0L, 0)
+  if(count < 0 || count > 2000000) __fail("textOutline: invalid or oversized path")
+  if(count > 0) fontMemory(long(count) * 9L + 8L, (points) => {
+    val tags = points + 8L * long(count)
+    if(fontPath(dc, points, tags, count) != count) __fail("textOutline: cannot read path")
+    mutable i = 0
+    while(i < count) {
+      val point = points + 8L * long(i)
+      val kind = int(__peekWord(tags + long(i)) & 6L)
+      val px = fontCoordinate(point, scale, x)
+      val py = fontCoordinate(point + 4L, scale, y)
+      if(kind == 6) {
+        out.push(OutlineMove(px, py))
+      } else if(kind == 2) {
+        out.push(OutlineLine(px, py))
+      } else if(kind == 4 && i + 2 < count) {
+        // PT_BEZIERTO occurs in triples. Only the last point can close.
+        out.push(OutlineCubic(px, py, fontCoordinate(point + 8L, scale, x), fontCoordinate(point + 12L, scale, y), fontCoordinate(point + 16L, scale, x), fontCoordinate(point + 20L, scale, y)))
+        i += 2
+      } else __fail("textOutline: unexpected path command")
+      if((__peekWord(tags + long(i)) & 1L) != 0L) out.push(OutlineClose)
+      i += 1
+    }
+  })
+}
+
+def fontRun(dc: Long, text: String, scale: Double, x: Double, y: Double): TextOutline = fontMemory(256L, (memory) => {
+  // TEXTMETRICW, SIZE, LF_FACESIZE UTF-16 characters and the UTF-8 name.
+  val extent = memory + 64L
+  val wide = memory + 80L
+  val name = memory + 144L
+  if(fontMetrics(dc, memory) == 0 || fontFace(dc, 32, wide) == 0 || fontToUtf8(65001, 128, wide, -1, name, 112, 0L, 0L) == 0) __fail("textOutline: cannot get font metrics")
+  val commands: Array<OutlineCommand> = Array#empty()
+  __pokeWord(extent, 0L)
+  if(text != "") fontWide(text, (units, n) => {
+    // TA_BASELINE and TRANSPARENT preserve counters such as the hole in A.
+    if(fontAlign(dc, 24) == -1 || fontMode(dc, 1) == 0 || fontExtent(dc, units, n, extent) == 0) __fail("textOutline: cannot measure text")
+    if(fontBegin(dc) == 0 || fontDraw(dc, 0, 0, units, n) == 0 || fontEnd(dc) == 0) __fail("textOutline: cannot draw text path")
+    fontReadPath(dc, commands, scale, x, y)
+  })
+  TextOutline {
+    commands; family = __stringAt(name); advance = double(fontInt(extent)) * scale
+    ascent = double(fontInt(memory + 4L)) * scale; descent = double(fontInt(memory + 8L)) * scale
+    leading = double(fontInt(memory + 16L)) * scale
+  }
+})
+
+def fontOutline(text: String, size: Double, family: String, weight: Int, style: String, x: Double, baseline: Double): TextOutline = fontWide(if(family == "") "Segoe UI" else family, (name, n) => {
+  if(n >= 32) __fail("textOutline: Windows font name exceeds 31 UTF-16 units")
+  val dc = fontCheck(fontCreateDC(0L))
+  {
+    val face = fontCheck(fontCreate(-1024, 0, 0, 0, weight, if(style == "italic") 1 else 0, 0, 0, 1, 7, 0, 0, 0, name))
+    {
+      val previous = fontCheck(fontSelect(dc, face))
+      fontRun(dc, text, size / 1024.0, x, baseline) finally {
+        fontSelect(dc, previous)
+        ()
+      }
+    } finally {
+      fontDelete(face)
+      ()
+    }
+  } finally {
+    fontDeleteDC(dc)
+    ()
+  }
+})

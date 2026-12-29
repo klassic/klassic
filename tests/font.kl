@@ -1,0 +1,62 @@
+import std.font
+import std.result.{attempt, isErr}
+
+// The signed areas of A's two loops have opposite signs, so even non-zero
+// winding fills leave the counter empty. Endpoints suffice for this letter.
+def endpoint(c: OutlineCommand): (Double, Double) = c match {
+  case OutlineMove(x, y) => (x, y)
+  case OutlineLine(x, y) => (x, y)
+  case OutlineQuad(_, _, x, y) => (x, y)
+  case OutlineCubic(_, _, _, _, x, y) => (x, y)
+  case OutlineClose => (0.0, 0.0)
+}
+
+def cross(a: (Double, Double), b: (Double, Double)): Double = a._1 * b._2 - a._2 * b._1
+
+val single = textOutline("A", 48.0)
+val areas: Array<Double> = Array#empty()
+mutable start = (0.0, 0.0)
+mutable previous = start
+mutable sum = 0.0
+foreach(command in single.commands.toList()) {
+  command match {
+    case OutlineMove(x, y) => { start = (x, y); previous = start; sum = 0.0 }
+    case OutlineClose => { areas.push(sum + cross(previous, start)) }
+    case _ => {
+      val next = endpoint(command)
+      sum += cross(previous, next)
+      previous = next
+    }
+  }
+}
+assert(areas.size() >= 2 && areas[0] * areas[1] < 0.0)
+val line = textOutline("Aあ", 48.0)
+val moved = textOutline("Aあ", 48.0, x = 10.0, baseline = 20.0)
+assert(line.advance > single.advance && line.family != "")
+assert(line.ascent > 0.0 && line.descent >= 0.0)
+assert(line.advance == moved.advance && line.commands.size() == moved.commands.size())
+val p = endpoint(line.commands[0])
+val q = endpoint(moved.commands[0])
+assert(q._1 - p._1 > 9.999999 && q._1 - p._1 < 10.000001)
+assert(q._2 - p._2 > 19.999999 && q._2 - p._2 < 20.000001)
+
+val italic = textOutline("O", 24.0, family = "Arial", weight = 700, style = "italic")
+mutable curved = false
+foreach(command in italic.commands.toList()) {
+  command match {
+    case OutlineCubic(_, _, _, _, _, _) => { curved = true }
+    case OutlineQuad(_, _, _, _) => { curved = true }
+    case _ => ()
+  }
+}
+assert(curved)
+val empty = textOutline("", 12.0)
+val spaces = textOutline("  ", 12.0)
+assert(empty.commands.size() == 0 && empty.advance == 0.0)
+assert(spaces.commands.size() == 0 && spaces.advance > 0.0)
+assert(textOutline("A", 12.0, family = "Klassic-Missing-Face").family != "")
+assert(isErr(attempt(() => textOutline("A", 0.0))))
+assert(isErr(attempt(() => textOutline("A", 12.0, weight = 901))))
+assert(isErr(attempt(() => textOutline("A", 12.0, style = "unknown"))))
+assert(isErr(attempt(() => textOutline("a\nb", 12.0))))
+println("ok")

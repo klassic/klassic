@@ -1,0 +1,48 @@
+// Editable contours and metrics of one line of text from installed fonts.
+// No display, canvas or window is required.
+
+export {
+  // Absolute coordinates in drawing units. The y axis points down.
+  enum OutlineCommand {
+    case OutlineMove(x: Double, y: Double)
+    case OutlineLine(x: Double, y: Double)
+    case OutlineQuad(cx: Double, cy: Double, x: Double, y: Double)
+    case OutlineCubic(cx1: Double, cy1: Double, cx2: Double, cy2: Double, x: Double, y: Double)
+    case OutlineClose
+  }
+
+  // The resolved primary face. Fallback glyphs can come from another face.
+  record TextOutline { commands: Array<OutlineCommand>; family: String; advance: Double; ascent: Double; descent: Double; leading: Double }
+
+  // Shape the whole line, then place it at (x, baseline). The origin has no
+  // effect on the metrics. Style is "normal" or "italic", weight is 100..900.
+  def textOutline(text: String, size: Double, family: String = "", weight: Int = 400, style: String = "normal", x: Double = 0.0, baseline: Double = 0.0): TextOutline = {
+    if(!(size > 0.0 && size <= 16384.0)) __fail("textOutline: size must be positive and at most 16384")
+    if(weight < 100 || weight > 900) __fail("textOutline: weight must be 100 to 900")
+    if(style != "normal" && style != "italic") __fail("textOutline: style must be normal or italic")
+    val zero = __stringOfBytes(0L, 1)
+    if(contains(text, zero) || contains(family, zero)) __fail("textOutline: embedded zero byte")
+    if(contains(text, "\n") || contains(text, "\r")) __fail("textOutline: pass one line at a time")
+    if(String#byteLength(text) > 8192 || String#byteLength(family) > 1024) __fail("textOutline: text or family is too long")
+    fontOutline(text, size, family, weight, style, x, baseline)
+  }
+}
+
+def fontMemory(bytes: Long, work: (Long) => 'a): 'a = {
+  val memory = __net("allocate", bytes)
+  if(memory <= 0L) __fail("textOutline: out of memory")
+  work(memory) finally {
+    __net("release", memory, bytes)
+    ()
+  }
+}
+
+def fontCheck(handle: Long): Long = {
+  if(handle == 0L) __fail("textOutline: cannot load font data")
+  handle
+}
+
+def fontInt(at: Long): Int = {
+  val low = __peekWord(at) & 4294967295L
+  int(if(low >= 2147483648L) low - 4294967296L else low)
+}
