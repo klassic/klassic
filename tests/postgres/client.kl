@@ -12,7 +12,7 @@ val db = connectPostgres(url)
 println(db.query("show application_name").map((r) => r.text("application_name")))
 println(db.execute("create temp table t(id int primary key, name text, price numeric(10,2), at timestamptz, ok boolean, raw bytea, x double precision)"))
 val none: String? = null
-println(db.execute("insert into t values ($1,$2,$3,$4,$5,$6,$7), (2,null,null,null,null,null,'NaN')", ["1", "x'; drop table t; -- 猫", "12.50", "2026-01-31T09:30:00.125+09:00", "true", pgBytes(Array#fromList([0BY 255BY])), "1e300"]))
+println(db.execute("insert into t values ($1,$2,$3,$4,$5,$6,$7), (2,null,null,null,null,null,'NaN')", ["1", "x'; drop table t; -- 猫", "12.50", "2026-01-31T09:30:00.125+09:00", "true", pgBytes(Array#fromList([0B 255B])), "1e300"]))
 println(db.execute("insert into t(id, name) values ($1, $2)", ["3", none]))
 foreach(r in db.query("select * from t order by id")) {
   println(r.columns())

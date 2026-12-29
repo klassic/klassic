@@ -326,7 +326,7 @@ def terminalReadLine(memory: Long): String? = {
     bytes.push(uint8(c))
     c = terminalRead(memory)
   }
-  if(bytes.size() > 0 && bytes[bytes.size() - 1] == 13BY) { bytes.pop() }
+  if(bytes.size() > 0 && bytes[bytes.size() - 1] == 13B) { bytes.pop() }
   terminalText(textOf(bytes))
 }
 

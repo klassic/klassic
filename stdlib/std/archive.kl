@@ -114,7 +114,7 @@ def archiveRaw(bytes: Array<Byte>, from: Int, to: Int): String = {
 
 def archivePart(bytes: Array<Byte>, from: Int, to: Int): Array<Byte> = {
   if(from < 0 || to < from || to > bytes.size()) archiveDamaged()
-  val part: Array<Byte> = Array#new(to - from, 0BY)
+  val part: Array<Byte> = Array#new(to - from, 0B)
   mutable i = from
   while(i < to) {
     part[i - from] = bytes[i]
@@ -131,7 +131,7 @@ def archiveName(raw: String): String = {
     case Err(_) => {
       mutable i = 0
       while(i < bytes.size()) {
-        if(bytes[i] >= 128BY) bytes[i] = 63BY
+        if(bytes[i] >= 128B) bytes[i] = 63B
         i += 1
       }
       rawText(bytes)
@@ -183,7 +183,7 @@ def zipEnd(bytes: Array<Byte>): Int = {
   mutable at = bytes.size() - 22
   val least = if(at > 65535) at - 65535 else 0
   while(at >= least) {
-    if(bytes[at] == 80BY && bytes[at + 1] == 75BY && bytes[at + 2] == 5BY && bytes[at + 3] == 6BY) return at
+    if(bytes[at] == 80B && bytes[at + 1] == 75B && bytes[at + 2] == 5B && bytes[at + 3] == 6B) return at
     at -= 1
   }
   __fail("this is not a zip file")
@@ -191,7 +191,7 @@ def zipEnd(bytes: Array<Byte>): Int = {
 
 // Whether `bytes` begin like a zip file.
 export def isZip(bytes: Array<Byte>): Boolean =
-  bytes.size() >= 22 && bytes[0] == 80BY && bytes[1] == 75BY && (bytes[2] == 3BY && bytes[3] == 4BY || bytes[2] == 5BY && bytes[3] == 6BY)
+  bytes.size() >= 22 && bytes[0] == 80B && bytes[1] == 75B && (bytes[2] == 3B && bytes[3] == 4B || bytes[2] == 5B && bytes[3] == 6B)
 
 // The entries of a zip file. Fails if it is damaged or encrypted, or if they have
 // more than `most` bytes together: a small file can hold gigabytes of zeros, so set a
@@ -350,20 +350,20 @@ export def packZip(entries: List<ArchiveEntry>): Array<Byte> = {
 // The text in a field, which a zero ends.
 def tarText(bytes: Array<Byte>, at: Int, count: Int): String = {
   mutable end = at
-  while(end < at + count && bytes[end] != 0BY) end += 1
+  while(end < at + count && bytes[end] != 0B) end += 1
   archiveRaw(bytes, at, end)
 }
 
 // A number in digits of base 8, or in bytes if the first one is 128 or more.
 def tarNumber(bytes: Array<Byte>, at: Int, count: Int): Long = {
   mutable n = 0L
-  if(bytes[at] >= 128BY) {
+  if(bytes[at] >= 128B) {
     mutable i = at + count - 8
     while(i < at + count) {
       n = (n << 8) | long(bytes[i])
       i += 1
     }
-    if(bytes[at] == 128BY && n < 0L) archiveDamaged()
+    if(bytes[at] == 128B && n < 0L) archiveDamaged()
     n
   } else {
     foreach(byte in archivePart(bytes, at, at + count)) {
@@ -392,14 +392,14 @@ def tarExtended(bytes: Array<Byte>, before: Map<String, String>): Map<String, St
   while(at < bytes.size()) {
     mutable count = 0
     mutable i = at
-    while(i < bytes.size() && i < at + 9 && bytes[i] >= 48BY && bytes[i] <= 57BY) {
+    while(i < bytes.size() && i < at + 9 && bytes[i] >= 48B && bytes[i] <= 57B) {
       count = count * 10 + int(bytes[i]) - 48
       i += 1
     }
     val key = i + 1
     val end = at + count - 1
-    if(end >= bytes.size() || end < key || bytes[i] != 32BY) archiveDamaged()
-    while(i < end && bytes[i] != 61BY) i += 1
+    if(end >= bytes.size() || end < key || bytes[i] != 32B) archiveDamaged()
+    while(i < end && bytes[i] != 61B) i += 1
     if(i == end) archiveDamaged()
     all = Map#put(all, archiveRaw(bytes, key, i), archiveRaw(bytes, i + 1, end))
     at = end + 1
@@ -484,7 +484,7 @@ def tarHeader(out: Array<Byte>, name: String, kind: String, size: Int, entry: Ar
     archivePut(out, text)
     mutable left = count - String#byteLength(text)
     while(left > 0) {
-      out.push(0BY)
+      out.push(0B)
       left -= 1
     }
   }
@@ -507,12 +507,12 @@ def tarHeader(out: Array<Byte>, name: String, kind: String, size: Int, entry: Ar
     out[start + 148 + i] = uint8(String#byteAt(sum, i))
     i += 1
   }
-  out[start + 154] = 0BY
+  out[start + 154] = 0B
 }
 
 def tarContent(out: Array<Byte>, content: String): Unit = {
   archivePut(out, content)
-  while(out.size() % 512 != 0) out.push(0BY)
+  while(out.size() % 512 != 0) out.push(0B)
 }
 
 // A line that says its own length.
@@ -545,7 +545,7 @@ export def packTar(entries: List<ArchiveEntry>): Array<Byte> = {
   }
   mutable i = 0
   while(i < 1024) {
-    out.push(0BY)
+    out.push(0B)
     i += 1
   }
   out

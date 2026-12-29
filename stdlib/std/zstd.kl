@@ -148,7 +148,7 @@ def zstdSum(bytes: Array<Byte>, from: Int): UInt64 = {
 export record ZstdBits { bytes: Array<Byte>; state: Array<Long> }
 
 def zstdBits(bytes: Array<Byte>, from: Int, to: Int): ZstdBits = {
-  if(to <= from || bytes[to - 1] == 0BY) zstdFail("bits without an end")
+  if(to <= from || bytes[to - 1] == 0B) zstdFail("bits without an end")
   // The highest 1 marks the end.
   val last = int(bytes[to - 1])
   ZstdBits { bytes; state = Array#fromList([long(last), long(zstdHigh(last)), long(to - 1), long(from)]) }
@@ -993,7 +993,7 @@ def zstdPutSequences(out: Array<Byte>, parts: Array<Int>): Unit = {
     out.push(uint8((n >> 8) + 128))
     out.push(uint8(n & 255))
   } else {
-    out.push(255BY)
+    out.push(255B)
     zstdPutNumber(out, long(n - 32512), 2)
   }
   if(n == 0) return ()
@@ -1222,4 +1222,4 @@ export def unzstd(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
 
 // Whether `bytes` start like something that `unzstd` reads.
 export def isZstd(bytes: Array<Byte>): Boolean =
-  bytes.size() > 3 && bytes[0] == 40BY && bytes[1] == 181BY && bytes[2] == 47BY && bytes[3] == 253BY
+  bytes.size() > 3 && bytes[0] == 40B && bytes[1] == 181B && bytes[2] == 47B && bytes[3] == 253B

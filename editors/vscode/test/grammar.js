@@ -44,6 +44,9 @@ async function main() {
   expect("val n = p?.name ?? 0", "?.", "keyword.operator");
   expect("def twice(x: Int) = x * 2L", "Int", "support.type");
   expect("def twice(x: Int) = x * 2L", "2L", "constant.numeric");
+  for (const literal of ["100B", "0B", "100BY", "0b0110_0100B", "0b11BY", "0x1B"]) {
+    expect(`val b = ${literal}`, literal, "constant.numeric");
+  }
   expect("1.5e-3F + x", "1.5e-3F", "constant.numeric");
   expect("record Point { x: Int }", "Point", "entity.name.type");
   expect("#Point(1, 2)", "Point", "entity.name.type");

@@ -29,7 +29,7 @@ def isTextFrom(text: String): Boolean = fromHex(text).isText()
 // The ends of each length, and what is just outside.
 println(["7f" "c280" "dfbf" "e0a080" "ed9fbf" "ee8080" "efbfbf" "f0908080" "f48fbfbf"].map(isTextFrom))
 println(["80" "c1bf" "c2" "e09fbf" "eda080" "e28080c0" "f08fbfbf" "f4908080" "f5808080"].map(isTextFrom))
-val more = Array#fromList([1BY 2BY])
+val more = Array#fromList([1B 2B])
 more.addAll(more)
 println(more)
 
@@ -48,7 +48,7 @@ println(fromBase64("-_8") == fromBase64("+/8="))
 // Digests, with the messages that fill and overflow a block.
 println(crc32("123456789".toBytes()))
 println(crc32(Array#empty()))
-[0 3 55 56 64 1000].map((n) => println(sha256Hex(Array#new(n, 97BY))))
+[0 3 55 56 64 1000].map((n) => println(sha256Hex(Array#new(n, 97B))))
 
 // Without a line end.
 print("no end ")
@@ -79,5 +79,5 @@ foreach(n in [0 1 7 8 9 15 16 17 100]) {
 }
 val whole = bytesOf("abcdef")
 val part = whole.slice(1, 5)
-part[0] = 66BY
+part[0] = 66B
 println("#{part.toText()} #{whole.toText()}")

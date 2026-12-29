@@ -12,7 +12,7 @@ def talk(host: String): List<String> = {
   seen.push(toString(message.port == client.port))
   server.answer(message, "")
   seen.push(toString(client.receive().text == ""))
-  server.sendBytes(host, client.port, Array#fromList([255BY, 0BY, 1BY]))
+  server.sendBytes(host, client.port, Array#fromList([255B, 0B, 1B]))
   seen.push(toString(client.receiveWithin(5000) match { case Some(m) => m.bytes().toList(); case None => [] }))
   seen.push(toString(client.receiveWithin(20)))
   // The longest that there is over IPv4; macOS takes less unless told otherwise.

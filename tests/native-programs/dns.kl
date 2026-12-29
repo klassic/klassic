@@ -17,17 +17,17 @@ def bytes(parts: List<Array<Byte>>): Array<Byte> = {
 def label(text: String): Array<Byte> = bytes([Array#fromList([uint8(String#byteLength(text))]), bytesOf(text)])
 
 // The name that was asked for, which starts at 12.
-val asked = Array#fromList([192BY, 12BY])
+val asked = Array#fromList([192B, 12B])
 
 def data(kind: Int): List<Array<Byte>> = kind match {
-  case 1 => [Array#fromList([192BY, 0BY, 2BY, 7BY])]
-  case 28 => [Array#fromList([32BY, 1BY, 13BY, 184BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 1BY])]
+  case 1 => [Array#fromList([192B, 0B, 2B, 7B])]
+  case 28 => [Array#fromList([32B, 1B, 13B, 184B, 0B, 0B, 0B, 0B, 0B, 0B, 0B, 0B, 0B, 0B, 0B, 1B])]
   case 5 | 2 | 12 => [bytes([label("host"), asked])]
   case 15 => [bytes([two(20), label("second"), asked]), bytes([two(10), label("first"), asked])]
   case 16 => [bytes([label("two "), label("pieces")]), label("ü")]
   case 33 => [bytes([two(1), two(60), two(389), label("host"), asked])]
   case 6 => [bytes([label("ns1"), asked, label("ann.lee"), asked, two(65535), two(65535), two(0), two(7200), two(0), two(3600), two(18), two(20), two(0), two(300)])]
-  case 257 => [bytes([Array#fromList([0BY]), label("issue"), bytesOf("ca.example")])]
+  case 257 => [bytes([Array#fromList([0B]), label("issue"), bytesOf("ca.example")])]
   case _ => []
 }
 

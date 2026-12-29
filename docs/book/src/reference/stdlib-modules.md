@@ -977,7 +977,7 @@ works on them.
 ```kl
 import std.bytes
 
-writeBytes("pixel.bin", Array#fromList([255BY 0BY 127BY]))
+writeBytes("pixel.bin", Array#fromList([255B 0B 127B]))
 val bytes = readBytes("pixel.bin")
 println(bytes[0])               // 255
 println("あ".toBytes())         // [227, 129, 130]

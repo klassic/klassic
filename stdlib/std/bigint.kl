@@ -546,8 +546,8 @@ def bigText(a: BigInt, base: Int): String = {
       i += 1
     }
   }
-  if(digits.size() == 0) digits.push(48BY)
-  if(a.negative) digits.push(45BY)
+  if(digits.size() == 0) digits.push(48B)
+  if(a.negative) digits.push(45B)
   mutable low = 0
   mutable high = digits.size() - 1
   while(low < high) {
@@ -682,7 +682,7 @@ export extension (this: BigInt) {
   // The number without its sign, the highest byte first, in at least `count` bytes.
   def toBytes(count: Int = 0): Array<Byte> = {
     val needed = (limbsBits(this.limbs) + 7) / 8
-    val bytes: Array<Byte> = Array#new(if(needed < count) count else needed, 0BY)
+    val bytes: Array<Byte> = Array#new(if(needed < count) count else needed, 0B)
     mutable i = 0
     while(i < needed) {
       val at = 8 * i

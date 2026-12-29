@@ -64,7 +64,7 @@ def both(p) = p match {
 println([both((true, true)) both((true, false)) both((false, true))])
 
 // Up to six parts; functions and other tuples among them.
-val (inc, (x, y), z) = ((n: Int) => n + 1, (1BY, 2.5), None)
+val (inc, (x, y), z) = ((n: Int) => n + 1, (1B, 2.5), None)
 println(inc(4))
 println((x, y, z, "text", [(1, 2)]))
 def unzipAll(xs) = foldLeft(reverse(xs))(([], []))(((ls, rs), (l, r)) => (cons(l)(ls), cons(r)(rs)))

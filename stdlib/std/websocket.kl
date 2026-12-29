@@ -252,7 +252,7 @@ def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
       shift -= 8
     }
   }
-  val mask = if(s.isClient) randomBytes(4) else Array#new(4, 0BY)
+  val mask = if(s.isClient) randomBytes(4) else Array#new(4, 0B)
   if(s.isClient) foreach(byte in mask) frame.push(byte)
   mutable i = 0
   while(i < n) {
@@ -315,7 +315,7 @@ def wsStep(s: WebSocket): WebSocketStep = {
   val first = int(head[0])
   val code = first & 15
   val isLast = first >= 128
-  val isMasked = head[1] >= 128BY
+  val isMasked = head[1] >= 128B
   val short = int(head[1]) & 127
   if((first & 112) != 0) wsRefuse(s, 1002, "a frame has flags that nobody agreed on")
   if(isMasked == s.isClient) wsRefuse(s, 1002, if(s.isClient) "a frame of the server is masked" else "a frame of the client is not masked")
@@ -327,7 +327,7 @@ def wsStep(s: WebSocket): WebSocketStep = {
   val count = if(short < 126) long(short) else wsNumber(written)
   if(count < 0L || short == 126 && count < 126L || short == 127 && count < 65536L) wsRefuse(s, 1002, "the length of a frame is written wrongly")
   if(count > long(s.most - s.parts[0].size())) wsRefuse(s, 1009, "a message is too large")
-  val mask = if(isMasked) wsExactly(s, 4) else Array#new(4, 0BY)
+  val mask = if(isMasked) wsExactly(s, 4) else Array#new(4, 0B)
   if(mask == null) return Ended
   val bytes = wsExactly(s, int(count))
   if(bytes == null) return Ended

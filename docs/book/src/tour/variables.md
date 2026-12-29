@@ -27,7 +27,7 @@ def square(n: Int): Int = n * n
 | Type | Values | Examples |
 |---|---|---|
 | `Int8`, `Int16`, `Int32`, `Int64` | signed integers of that many bits | `42`, `-7`, `0xff`, `0b1010`, `1_000_000`, `42L` |
-| `UInt8`, `UInt16`, `UInt32`, `UInt64` | unsigned integers of that many bits | `42`, `200BY`, `42U`, `42UL` |
+| `UInt8`, `UInt16`, `UInt32`, `UInt64` | unsigned integers of that many bits | `42`, `200B`, `42U`, `42UL` |
 | `Float32`, `Float64` | IEEE 754 floating point | `3.14F`, `3.14`, `1.0e9` |
 | `Boolean` | | `true`, `false` |
 | `String` | | `"hello"`, `"interpolated #{x}"` |
@@ -49,7 +49,7 @@ the same type:
 
 ```klassic
 val big = 1000L             // L -> Long (Int64)
-val octet = 200BY           // BY -> Byte (UInt8)
+val octet = 200B            // B -> Byte (UInt8)
 val word = 4000000000U      // U -> UInt32
 val huge = 18446744073709551615UL  // UL -> UInt64
 val pi = 3.14F              // F -> Float (Float32), no suffix -> Double
@@ -57,6 +57,13 @@ val mask = 0xFF             // hex (radix 16)
 val avo = 6.022e23          // scientific notation -> Double
 val readable = 1_000_000    // `_` digit separators, anywhere between digits
 ```
+
+Append `B` to a decimal or binary integer to write a `UInt8` in the range
+0 to 255. Both `100B` and `0b0110_0100B` represent the same byte. The old
+spelling `100BY` still works but produces a deprecation warning.
+
+In hexadecimal, `B` is a digit, so `0x1B` means 27. To give a hexadecimal
+literal a byte type, write `val code: UInt8 = 0x1B`.
 
 A `Double` prints with the fewest digits that read back as the same value. From
 `1.0e16` up and below `0.0001` it prints with an exponent.

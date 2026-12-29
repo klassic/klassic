@@ -136,7 +136,7 @@ def protoIsExponent(text: Array<Byte>, start: Int, i: Int): Boolean = {
 
 // What stands behind a `\` in a text for one byte, and which it is.
 val protoEscapes = "abfnrtv\\'\"?"
-val protoEscaped: Array<Byte> = Array#fromList([7BY 8BY 12BY 10BY 13BY 9BY 11BY 92BY 39BY 34BY 63BY])
+val protoEscaped: Array<Byte> = Array#fromList([7B 8B 12B 10B 13B 9B 11B 92B 39B 34B 63B])
 
 // Read a text up to its end mark into `out`. The answer is where it goes on.
 def protoText(file: String, line: Int, text: Array<Byte>, from: Int, mark: Int, out: Array<Byte>): Int = {
@@ -810,7 +810,7 @@ def protoPutValue(schema: ProtoSchema, out: Array<Byte>, kind: Int, typeName: St
   } else if(kind == protoDouble) protoPutFixed(out, __doubleBits(protoReal(json, place)), 8)
   else if(kind == protoFloat) protoPutFixed(out, protoFloatBits(protoReal(json, place)), 4)
   else if(kind == protoBool) json match {
-    case JBool(b) => out.push(if(b) 1BY else 0BY)
+    case JBool(b) => out.push(if(b) 1B else 0B)
     case other => jsonMismatch(other, place, "`true` or `false`")
   } else if(kind == protoEnumKind) {
     val of = schema.enums[typeName]
@@ -893,7 +893,7 @@ def protoPutMessage(schema: ProtoSchema, out: Array<Byte>, message: ProtoMessage
         mutable isNothing = true
         mutable k = behind
         while(k < out.size()) {
-          if(out[k] != 0BY) isNothing = false
+          if(out[k] != 0B) isNothing = false
           k += 1
         }
         if(isNothing) while(out.size() > from) out.pop()

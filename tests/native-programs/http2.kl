@@ -21,7 +21,7 @@ val app = router()
 thread(() => serveOn(listener, app, threads = 4, maxBody = 100000))
 
 def frame(kind: Int, flags: Int, id: Int, body: Array<Byte>): Array<Byte> = {
-  val out = Array#fromList([uint8(body.size() / 65536), uint8(body.size() / 256 % 256), uint8(body.size() % 256), uint8(kind), uint8(flags), 0BY, 0BY, uint8(id / 256), uint8(id % 256)])
+  val out = Array#fromList([uint8(body.size() / 65536), uint8(body.size() / 256 % 256), uint8(body.size() % 256), uint8(kind), uint8(flags), 0B, 0B, uint8(id / 256), uint8(id % 256)])
   out.addAll(body)
   out
 }
@@ -92,8 +92,8 @@ answers(c, 4)
 
 // More than the client takes at first: it has to say that it takes the rest.
 c.writeBytes(ask(21, "/long"))
-c.writeBytes(frame(8, 0, 21, Array#fromList([0BY, 2BY, 0BY, 0BY])))
-c.writeBytes(frame(8, 0, 0, Array#fromList([0BY, 2BY, 0BY, 0BY])))
+c.writeBytes(frame(8, 0, 21, Array#fromList([0B, 2B, 0B, 0B])))
+c.writeBytes(frame(8, 0, 0, Array#fromList([0B, 2B, 0B, 0B])))
 answers(c, 1)
 
 // Answers that come into being while they are sent.
@@ -102,8 +102,8 @@ answers(c, 1)
 c.writeBytes(ask(25, "/breaks"))
 answers(c, 1)
 c.writeBytes(ask(27, "/pieces"))
-c.writeBytes(frame(8, 0, 27, Array#fromList([0BY, 2BY, 0BY, 0BY])))
-c.writeBytes(frame(8, 0, 0, Array#fromList([0BY, 2BY, 0BY, 0BY])))
+c.writeBytes(frame(8, 0, 27, Array#fromList([0B, 2B, 0B, 0B])))
+c.writeBytes(frame(8, 0, 0, Array#fromList([0B, 2B, 0B, 0B])))
 answers(c, 1)
 
 // A number that was used already ends the connection.

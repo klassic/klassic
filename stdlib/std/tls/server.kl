@@ -44,7 +44,7 @@ def tlsRsaKey(chain: Array<Array<Byte>>, der: Array<Byte>): TlsIdentity = {
   def number(i: Int): Array<Byte> = cryptoStrip(cryptoSlice(der, parts[i].from, parts[i].to))
   val key = Array#fromList([number(1), number(2), number(4), number(5), number(6), number(7), number(8)])
   if(cryptoBits(key[0]) < 2048 || cryptoBits(key[2]) != cryptoBits(key[3])) __fail("unusual key")
-  TlsIdentity { chain; elliptic = Array#new(0, 0BY); rsa = key }
+  TlsIdentity { chain; elliptic = Array#new(0, 0B); rsa = key }
 }
 
 // RFC 5915
@@ -108,7 +108,7 @@ def tlsShareFor(offer: TlsOffer, group: Int): Array<Byte> = {
 
 // Tell the client why it gets no connection.
 def tlsRefuse(t: TlsState, code: Int, message: String): 'a = {
-  t.inner.writeBytes(tlsRecord(21, Array#fromList([2BY, uint8(code)])))
+  t.inner.writeBytes(tlsRecord(21, Array#fromList([2B, uint8(code)])))
   tlsFail(message)
 }
 
@@ -158,7 +158,7 @@ def tlsAccept(t: TlsState, who: TlsIdentity, protocols: List<String>): TlsState 
     messages = tlsRetold(messages, messages.size())
     cryptoAppend(messages, again)
     c.writeBytes(tlsRecord(22, again))
-    c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
+    c.writeBytes(tlsRecord(20, Array#fromList([1B])))
     offer = tlsReadOffer(tlsExpect(t, 1, messages))
     if(!contains(offer.versions, 772) || !contains(offer.ciphers, cipher)) tlsRefuse(t, 47, "the client changed its mind")
   }
@@ -171,7 +171,7 @@ def tlsAccept(t: TlsState, who: TlsIdentity, protocols: List<String>): TlsState 
   cryptoAppend(messages, answer)
   val parts: Array<String> = Array#empty()
   parts.push(rawText(tlsRecord(22, answer)))
-  if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1BY])))) }
+  if(!retry) { parts.push(rawText(tlsRecord(20, Array#fromList([1B])))) }
 
   val state = TlsState { inner = c; aes = cipher == 4865; keys = t.keys; state = t.state; waiting = t.waiting; prepared = t.prepared; spoken = t.spoken }
   val secrets = tlsSchedule(shared, messages)
@@ -197,7 +197,7 @@ def tlsAccept(t: TlsState, who: TlsIdentity, protocols: List<String>): TlsState 
     tlsPut(list, 0, 2)
     i += 1
   }
-  val all: Array<Byte> = Array#fromList([0BY])
+  val all: Array<Byte> = Array#fromList([0B])
   tlsBlock(all, list, 3)
   cryptoAppend(messages, tlsMessage(11, all))
   val proof: Array<Byte> = Array#empty()
@@ -227,13 +227,13 @@ def tlsSign(who: TlsIdentity, message: Array<Byte>): Array<Byte> = {
     // As short as possible, but not so that it looks negative.
     val short = cryptoStrip(numbers[i])
     val number: Array<Byte> = Array#empty()
-    if(short[0] >= 128BY) { number.push(0BY) }
+    if(short[0] >= 128B) { number.push(0B) }
     cryptoAppend(number, short)
-    both.push(2BY)
+    both.push(2B)
     tlsBlock(both, number, 1)
     i += 1
   }
-  val whole: Array<Byte> = Array#fromList([48BY])
+  val whole: Array<Byte> = Array#fromList([48B])
   tlsBlock(whole, both, 1)
   whole
 }

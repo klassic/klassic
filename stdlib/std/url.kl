@@ -123,7 +123,7 @@ def urlPort(text: String, url: String): Int = {
 // Take an address apart; a relative one such as "../a?b=1" too, whose `scheme` is
 // "". What cannot be an address is a run-time error.
 export def parseUrl(text: String): Url = {
-  foreach(byte in bytesOf(text)) if(byte <= 32BY || byte == 127BY) __fail("`#{text}` has a character that must be written with `%`; see `encodePart`")
+  foreach(byte in bytesOf(text)) if(byte <= 32B || byte == 127B) __fail("`#{text}` has a character that must be written with `%`; see `encodePart`")
   mutable rest = text
   // Off the end first: the fragment, then the query.
   val hash = String#byteIndexOf(rest, "#")

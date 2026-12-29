@@ -54,7 +54,7 @@ def pgDecoded(text: String): String = {
   val out: Array<Byte> = Array#empty()
   mutable i = 0
   while(i < bytes.size()) {
-    if(bytes[i] == 37BY && i + 2 < bytes.size()) {
+    if(bytes[i] == 37B && i + 2 < bytes.size()) {
       out.push(fromHex(String#byteSlice(text, i + 1, i + 3))[0])
       i += 3
     } else {
@@ -213,8 +213,8 @@ def pgMd5(bytes: Array<Byte>): String = {
   val turns = Array#fromList([7 12 17 22 5 9 14 20 4 11 16 23 6 10 15 21])
   val data: Array<Byte> = Array#empty()
   addAll(data, bytes)
-  data.push(128BY)
-  while(data.size() % 64 != 56) { data.push(0BY) }
+  data.push(128B)
+  while(data.size() % 64 != 56) { data.push(0B) }
   mutable i = 0
   while(i < 8) {
     data.push(uint8(((long(bytes.size()) * 8L) >> (8 * i)) & 255L))
@@ -263,7 +263,7 @@ def pgSalted(password: String, salt: Array<Byte>, rounds: Int): Array<Byte> = {
   val key = bytesOf(password)
   val first: Array<Byte> = Array#empty()
   addAll(first, salt)
-  addAll(first, Array#fromList([0BY, 0BY, 0BY, 1BY]))
+  addAll(first, Array#fromList([0B, 0B, 0B, 1B]))
   mutable part = hmacSha256(key, first)
   val result: Array<Byte> = Array#empty()
   addAll(result, part)

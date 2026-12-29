@@ -29,17 +29,17 @@ def sign(message: Array<Byte>): Array<Byte> = {
   foreach(number in [r, bigBytes(s, 32)]) {
     // Behind a zero, which is only allowed where the sign needs it but is
     // easier to write here.
-    numbers.push(2BY)
-    numbers.push(33BY)
-    numbers.push(0BY)
+    numbers.push(2B)
+    numbers.push(33B)
+    numbers.push(0B)
     cryptoAppend(numbers, number)
   }
-  val whole: Array<Byte> = Array#fromList([48BY])
+  val whole: Array<Byte> = Array#fromList([48B])
   tlsBlock(whole, numbers, 1)
   whole
 }
 
-def none(): Array<Byte> = Array#new(0, 0BY)
+def none(): Array<Byte> = Array#new(0, 0B)
 
 def changed(bytes: Array<Byte>): Array<Byte> = {
   val copy = cryptoSlice(bytes, 0, bytes.size())
@@ -71,7 +71,7 @@ def serve(c: Connection, flaw: String): Unit = {
   // The first is the one for TLS 1.3.
   val cipher = tlsGet(hello, 2)
   if(flaw == "refuses" || flaw == "no cipher") {
-    c.writeBytes(tlsRecord(21, Array#fromList([2BY, if(flaw == "refuses") 112BY else 40BY])))
+    c.writeBytes(tlsRecord(21, Array#fromList([2B, if(flaw == "refuses") 112B else 40B])))
     return ()
   }
   // The share of the client is the last extension.
@@ -90,17 +90,17 @@ def serve(c: Connection, flaw: String): Unit = {
   if(flaw != "TLS 1.2") tlsExtension(extensions, 43, version)
   val entry = none()
   tlsPut(entry, if(flaw == "group not offered") 23 else 29, 2)
-  tlsBlock(entry, if(flaw == "share without a secret") Array#new(32, 0BY) else x25519Public(secret), 2)
+  tlsBlock(entry, if(flaw == "share without a secret") Array#new(32, 0B) else x25519Public(secret), 2)
   tlsExtension(extensions, 51, entry)
   tlsBlock(body, extensions, 2)
   val answer = tlsMessage(2, body)
   cryptoAppend(messages, answer)
-  if(flaw == "message in the open") cryptoAppend(answer, tlsMessage(8, Array#fromList([0BY, 0BY])))
+  if(flaw == "message in the open") cryptoAppend(answer, tlsMessage(8, Array#fromList([0B, 0B])))
   c.writeBytes(tlsRecord(22, answer))
-  c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
+  c.writeBytes(tlsRecord(20, Array#fromList([1B])))
 
   val state = TlsState { inner = c; aes = cipher == 4865; keys = t.keys; state = t.state; waiting = t.waiting; prepared = t.prepared; spoken = t.spoken }
-  val zeros = Array#new(32, 0BY)
+  val zeros = Array#new(32, 0B)
   val shared = if(flaw == "share without a secret") zeros else x25519(secret, share)
   val handshake = hkdfExtract(tlsDerive(hkdfExtract(zeros, zeros), "derived", none()), shared)
   val clientSecret = tlsDerive(handshake, "c hs traffic", messages)
@@ -114,20 +114,20 @@ def serve(c: Connection, flaw: String): Unit = {
     cryptoAppend(messages, message)
     cryptoAppend(flight, message)
   }
-  add(tlsMessage(8, Array#fromList([0BY, 0BY])))
-  if(flaw == "wants a certificate") add(tlsMessage(13, Array#fromList([1BY, 7BY, 0BY, 0BY])))
+  add(tlsMessage(8, Array#fromList([0B, 0B])))
+  if(flaw == "wants a certificate") add(tlsMessage(13, Array#fromList([1B, 7B, 0B, 0B])))
   if(flaw != "no certificate") {
     val list = none()
     tlsBlock(list, fromBase64(certificate), 3)
     tlsPut(list, 0, 2)
-    val all = Array#fromList([0BY])
+    val all = Array#fromList([0B])
     tlsBlock(all, if(flaw == "empty certificate") none() else list, 3)
     add(tlsMessage(11, all))
   }
   if(flaw != "no proof") {
-    val signed = Array#new(64, 32BY)
+    val signed = Array#new(64, 32B)
     cryptoAppend(signed, bytesOf("TLS 1.3, server CertificateVerify"))
-    signed.push(0BY)
+    signed.push(0B)
     cryptoAppend(signed, if(flaw == "proof for others") randomBytes(32) else sha256(messages))
     val proof = none()
     tlsPut(proof, if(flaw == "old kind of proof") 1025 else if(flaw == "proof of another key") 2052 else 1027, 2)
@@ -148,13 +148,13 @@ def serve(c: Connection, flaw: String): Unit = {
   c.write(tlsSeal(state, 22, tlsMessage(4, randomBytes(50))))
   val asked = tlsReceive(state)
   if(flaw == "new keys") {
-    c.write(tlsSeal(state, 22, tlsMessage(24, Array#fromList([1BY]))))
+    c.write(tlsSeal(state, 22, tlsMessage(24, Array#fromList([1B]))))
     tlsUpdate(state, 1)
   }
   tlsSend(state, 23, "[" + asked + "]")
   if(flaw == "changed data") c.writeBytes(changed(bytesOf(tlsSeal(state, 23, bytesOf(asked)))))
   if(flaw == "new keys") tlsSend(state, 23, "<" + tlsReceive(state) + ">")
-  if(flaw == "end in the open") c.writeBytes(tlsRecord(21, Array#fromList([1BY, 0BY])))
+  if(flaw == "end in the open") c.writeBytes(tlsRecord(21, Array#fromList([1B, 0B])))
   else if(flaw != "cut") tlsFinish(state)
 }
 
@@ -196,7 +196,7 @@ def serveOlder(c: Connection, flaw: String): Unit = {
   tlsBlock(all, list, 3)
   cryptoAppend(messages, tlsMessage(11, all))
   val secret = randomBytes(32)
-  val exchange = Array#fromList([3BY, 0BY, if(flaw == "older group not offered") 25BY else 29BY])
+  val exchange = Array#fromList([3B, 0B, if(flaw == "older group not offered") 25B else 29B])
   tlsBlock(exchange, x25519Public(secret), 1)
   val signed = cryptoSlice(theirRandom, 0, 32)
   cryptoAppend(signed, if(flaw == "older proof for others") randomBytes(32) else random)
@@ -220,7 +220,7 @@ def serveOlder(c: Connection, flaw: String): Unit = {
   val block = tlsStretch(master, "key expansion", turned, 2 * size + 2 * nonce)
   def nonceAt(at: Int): Array<Byte> = {
     val bytes = cryptoSlice(block, at, at + nonce)
-    while(bytes.size() < 12) bytes.push(0BY)
+    while(bytes.size() < 12) bytes.push(0B)
     bytes
   }
   t.state[5] = 2L
@@ -236,7 +236,7 @@ def serveOlder(c: Connection, flaw: String): Unit = {
   val finished = tlsMessage(20, if(flaw == "older wrong end") changed(end) else end)
   if(flaw == "never encrypted") c.writeBytes(tlsRecord(22, finished))
   else {
-    c.writeBytes(tlsRecord(20, Array#fromList([1BY])))
+    c.writeBytes(tlsRecord(20, Array#fromList([1B])))
     c.write(tlsSeal(t, 22, finished))
   }
   val asked = tlsReceive(t)
@@ -307,7 +307,7 @@ def knock(flaw: String): Unit = {
   val c = connect("127.0.0.1", server.port)
   c.timeout(20000)
   val share = if(flaw == "nothing secret") none() else x25519Public(randomBytes(32))
-  while(share.size() < 32) { share.push(0BY) }
+  while(share.size() < 32) { share.push(0B) }
   val group = if(flaw == "never sends the key") 30 else 29
   val hello = toHex(tlsHello("a.example", true, false, randomBytes(32), randomBytes(32), group, share, none()))
   val sent = if(flaw == "only TLS 1.2") replaceAll(hello, "002b00050403040303", "002b00050403020303")

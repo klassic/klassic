@@ -7,8 +7,8 @@ import std.encoding.{fromHex, toHex}
 // "f81d4fae-7dec-41d0-a765-00a0c91e6bf6", always in lower case.
 
 def uuidText(bytes: Array<Byte>, version: Int): String = {
-  bytes[6] = (bytes[6] & 15BY) | uint8(version << 4)
-  bytes[8] = (bytes[8] & 63BY) | 128BY
+  bytes[6] = (bytes[6] & 15B) | uint8(version << 4)
+  bytes[8] = (bytes[8] & 63B) | 128B
   uuidDivided(toHex(bytes))
 }
 

@@ -14,7 +14,7 @@ instance Show<Map<String, 'v>> where Show<'v> {
   def zero(): Map<String, 'v> = %["k": zero()]
 }
 instance Show<Byte> where {
-  def zero(): Byte = 6BY
+  def zero(): Byte = 6B
   def show(x: Byte): String = "b7:" + x
 }
 instance Show<Double> where {
@@ -63,7 +63,7 @@ def many(xs: List<'a>): String where Show<'a> = xs.foldLeft("", (acc, x) => acc 
 def rec(x: 'a, n: Int): String where Show<'a> = if(n <= 0) show(x) else rec(x, n - 1) + "'"
 println(many([Dot, Ring(20L)]))
 println(wrap([P { n = 2; s = "0" }]))
-println(many([%["k": ("b", (79BY, 13BY))], %["k": ("a", (7BY, 56BY))]]))
+println(many([%["k": ("b", (79B, 13B))], %["k": ("a", (7B, 56B))]]))
 println(rec(Some(Some([83, 89])), 2))
 
 // Two functions with a `where` clause that call each other.

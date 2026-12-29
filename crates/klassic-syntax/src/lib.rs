@@ -12,7 +12,7 @@ mod visibility;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
-    /// `42BY`: `UInt8`.
+    /// `42B`: `UInt8`.
     Byte,
     /// `42U`: `UInt32`.
     UInt32,
@@ -27,7 +27,7 @@ pub enum IntLiteralKind {
 impl IntLiteralKind {
     pub fn suffix(self) -> &'static str {
         match self {
-            Self::Byte => "BY",
+            Self::Byte => "B",
             Self::UInt32 => "U",
             Self::Int => "",
             Self::Long => "L",
@@ -1063,6 +1063,25 @@ pub fn parse_inline_expression(name: &str, text: &str) -> Result<Expr, Diagnosti
     parse_source(&source)
 }
 
+/// The old `BY` suffixes in the user's source. The lexer distinguishes
+/// literals in patterns and interpolations from text in strings and comments.
+pub fn deprecated_byte_suffixes(source: &SourceFile) -> Vec<Span> {
+    let text = source.text();
+    if !text.contains("BY") {
+        return Vec::new();
+    }
+    Lexer::new(source)
+        .lex()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|token| {
+            matches!(token.kind, TokenKind::Int(_, IntLiteralKind::Byte))
+                && text[token.span.start..token.span.end].ends_with("BY")
+        })
+        .map(|token| Span::new(token.span.end - 2, token.span.end))
+        .collect()
+}
+
 /// How a string segment ended while scanning literal content.
 enum SegmentEnd {
     /// The closing `"` of the string literal.
@@ -1295,7 +1314,26 @@ impl<'a> Lexer<'a> {
                 TokenKind::Caret
             }
             Some('"') => return self.lex_string_open(),
-            Some(ch) if ch.is_ascii_digit() => return self.lex_number(),
+            Some(ch) if ch.is_ascii_digit() => {
+                let number = self.lex_number()?;
+                // A byte's width is fixed even in a pattern, where the parser
+                // otherwise keeps only the value of the integer.
+                match number.kind {
+                    TokenKind::Int(value, IntLiteralKind::Byte) if value > i64::from(u8::MAX) => {
+                        return Err(Diagnostic::parse(
+                            number.span,
+                            format!("integer literal {value} is out of range for Byte"),
+                        ));
+                    }
+                    TokenKind::IntOutOfRange(_, IntLiteralKind::Byte) => {
+                        return Err(Diagnostic::parse(
+                            number.span,
+                            "integer literal is out of range for Byte",
+                        ));
+                    }
+                    _ => return Ok(number),
+                }
+            }
             Some(ch) if Self::is_identifier_start(ch) => return self.lex_identifier(),
             Some(ch) => {
                 return Err(Diagnostic::parse(
@@ -1456,7 +1494,12 @@ impl<'a> Lexer<'a> {
                  annotate the binding as `Int16` or write `int16(...)`",
             ));
         }
-        let kind = if rest.starts_with("BY") {
+        // Hexadecimal digits have already consumed any trailing `B`.
+        if rest.starts_with("BY") {
+            self.position += 2;
+            return Ok(IntLiteralKind::Byte);
+        }
+        let kind = if rest.starts_with('B') {
             IntLiteralKind::Byte
         } else if rest.starts_with("UL") {
             IntLiteralKind::UInt64
@@ -7357,6 +7400,56 @@ mod tests {
             parse_source(&file).is_err(),
             "`1_` should not lex as a single number"
         );
+    }
+
+    #[test]
+    fn byte_suffixes_leave_hexadecimal_digits_intact() {
+        use super::IntLiteralKind::{Byte, Int};
+        assert_eq!(Byte.suffix(), "B");
+        for (text, expected, expected_kind) in [
+            ("100B", 100, Byte),
+            ("100BY", 100, Byte),
+            ("0B", 0, Byte),
+            ("2_55B", 255, Byte),
+            ("0b1_101B", 13, Byte),
+            ("0b1_101BY", 13, Byte),
+            ("0xB", 11, Int),
+            ("0X1B", 27, Int),
+            ("0xA_B", 171, Int),
+        ] {
+            let file = SourceFile::new("test.kl", text);
+            let Expr::Int { value, kind, span } = parse_source(&file).unwrap() else {
+                panic!("expected an integer for {text}");
+            };
+            assert_eq!((value, kind), (expected, expected_kind), "{text}");
+            assert_eq!(span.end, text.len());
+        }
+        for text in [
+            "256B",
+            "0b1_0000_0000B",
+            "256BY",
+            "-9223372036854775808B",
+            "1 match { case 256B => 1 }",
+        ] {
+            let error = parse_source(&SourceFile::new("test.kl", text)).unwrap_err();
+            assert!(
+                error.message.contains("out of range for Byte"),
+                "{text}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_byte_suffixes_are_reported_only_on_literal_tokens() {
+        let text =
+            "val name1BY = \"7BY\" /* 8BY */\n100B match { case 1BY => 0BY; case _ => 0xAB }";
+        let file = SourceFile::new("test.kl", text);
+        let spans = super::deprecated_byte_suffixes(&file);
+        let expected = ["case 1BY", "=> 0BY"].map(|token| {
+            let end = text.find(token).unwrap() + token.len();
+            klassic_span::Span::new(end - 2, end)
+        });
+        assert_eq!(spans, expected);
     }
 
     #[test]

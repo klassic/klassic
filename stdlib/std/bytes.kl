@@ -26,7 +26,7 @@ export def bytesOf(text: String): Array<Byte> = {
   val n = String#byteLength(text)
   if(n == 0) Array#empty()
   else {
-    val bytes: Array<Byte> = Array#new(n, 0BY)
+    val bytes: Array<Byte> = Array#new(n, 0B)
     __putText(bytes, text)
     bytes
   }

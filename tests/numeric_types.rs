@@ -77,7 +77,7 @@ const INT_TYPES: &[IntType] = &[
     int_type("Int16", "int16", "", i16::MIN as i128, i16::MAX as i128),
     int_type("Int32", "int32", "", i32::MIN as i128, i32::MAX as i128),
     int_type("Int64", "int64", "L", i64::MIN as i128, i64::MAX as i128),
-    int_type("UInt8", "uint8", "BY", 0, u8::MAX as i128),
+    int_type("UInt8", "uint8", "B", 0, u8::MAX as i128),
     int_type("UInt16", "uint16", "", 0, u16::MAX as i128),
     int_type("UInt32", "uint32", "U", 0, u32::MAX as i128),
     int_type("UInt64", "uint64", "UL", 0, u64::MAX as i128),
@@ -225,7 +225,7 @@ fn operations_known_while_compiling_are_checked_too() {
         "println(9223372036854775807L + 1L)",
         "println(18446744073709551615UL + 1UL)",
         "println(0UL - 1UL)",
-        "println(200BY + 100BY)",
+        "println(200B + 100B)",
         "val x: Int8 = -128\nprintln(-x)",
         "val x: Int16 = 32767\nprintln(x + 1)",
         "println(byte(300L))",
@@ -236,12 +236,39 @@ fn operations_known_while_compiling_are_checked_too() {
     ] {
         assert_fails(source, "integer overflow");
     }
-    for source in [
-        "println(1L / 0L)",
-        "println(1UL / 0UL)",
-        "println(1BY / 0BY)",
-    ] {
+    for source in ["println(1L / 0L)", "println(1UL / 0UL)", "println(1B / 0B)"] {
         assert_fails(source, "division by zero");
+    }
+}
+
+#[test]
+fn byte_literals_and_the_old_suffix() {
+    let output = run("val b = 100B\n\
+         val bytes: Array<UInt8> = Array#fromList([0B, b, 0b1111_1111B])\n\
+         println(bytes[1] + 27B)\n\
+         println(0x1B)\n\
+         println(0xAB)\n");
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(output.stdout, b"127\n27\n171\n");
+    assert_fails("val b = 100B\nval n: Int = b", "expected Int, found Byte");
+    assert_fails(
+        "println(256B)",
+        "integer literal 256 is out of range for Byte",
+    );
+
+    let old = run("// 42BY in a comment\n\
+         println(100BY)\n\
+         println(\"42BY #{0b11BY}\")\n");
+    assert!(old.status.success(), "{old:?}");
+    assert_eq!(old.stdout, b"100\n42BY 3\n");
+    let stderr = String::from_utf8(old.stderr).unwrap();
+    assert_eq!(stderr.matches("warning:").count(), 2, "{stderr}");
+    for location in [":2:12:", ":3:21:"] {
+        assert!(
+            stderr.contains(&format!("{location} warning: `BY` is deprecated: use `B`")),
+            "{stderr}"
+        );
     }
 }
 
@@ -303,7 +330,7 @@ fn generic_functions_methods_and_type_classes_follow_the_type() {
              def add(x, y) = x + y\n\
              println(add(2147483647L, 1L))\n\
              println(add(0.1F, 0.2F))\n\
-             println(add(200BY, 55BY))\n\
+             println(add(200B, 55B))\n\
              println(add(1, 2))\n\
              typeclass Name<'a> where { name: ('a) => String }\n\
              instance Name<Int> where { def name(x: Int): String = \"Int #{x}\" }\n\
@@ -321,7 +348,7 @@ fn generic_functions_methods_and_type_classes_follow_the_type() {
         "2147483648\n0.3\n255\n3\nInt 1\nLong 1\nFloat 1.5\n4294967295\n5000000000\n5\n3000000001\n"
     );
     assert_fails(
-        "def add(x, y) = x + y\nprintln(add(200BY, 56BY))",
+        "def add(x, y) = x + y\nprintln(add(200B, 56B))",
         "integer overflow",
     );
 }
