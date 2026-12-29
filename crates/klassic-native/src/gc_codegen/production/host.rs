@@ -190,6 +190,12 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
             park_sample_offsets(geometry),
             [PARK_SAMPLE_START, PARK_SAMPLE_DURATION],
         );
+        emit_samples(
+            a,
+            cell,
+            stall_sample_offsets(geometry),
+            [STALL_SAMPLE_START, STALL_SAMPLE_DURATION],
+        );
     }
     if options.log_json {
         emit_samples(a, cell, cycle_event_offsets(geometry), CYCLE_EVENT_FIELDS);

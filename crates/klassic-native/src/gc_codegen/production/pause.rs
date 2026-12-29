@@ -229,6 +229,43 @@ fn record_sample<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(done);
 }
 
+/// V2 = slot of the initiating mutator. A program without thread-local
+/// contexts only has the main thread, in slot zero.
+fn sample_slot<E: PortableAsm>(a: &mut E) {
+    if a.mutator_uses_tls() {
+        a.load_mutator_word(R::V2, R::V3, 0, super::threads::TH_SELF);
+        a.sub_reg_reg(R::V2, R::V3);
+        a.sub_reg_imm32(R::V2, d(super::RT_THREADS));
+        a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
+    } else {
+        a.mov_imm64(R::V2, 0);
+    }
+}
+
+/// Record exactly the duration added to total_stall_ns (V0). The
+/// allocation gate serializes this append, just like the stall totals.
+pub(super) fn record_stall<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
+    let full = a.create_text_label();
+    let done = a.create_text_label();
+    let (samples, len) = super::stall_sample_offsets(g);
+    a.load_ptr(R::V1, R::V3, len);
+    a.cmp_reg_imm32(R::V1, super::STALL_SAMPLE_CAPACITY as i32);
+    a.jcc_label(C::AboveOrEqual, full);
+    a.mov_reg_reg(R::V7, R::V1);
+    a.shl_reg_imm8(R::V7, super::PAUSE_SAMPLE_BYTES.trailing_zeros() as u8);
+    a.add_reg_reg(R::V7, R::V3);
+    a.add_reg_imm32(R::V7, samples);
+    a.store_ptr(R::V7, 8, R::V0);
+    sample_slot(a);
+    a.store_ptr(R::V7, 0, R::V2);
+    a.add_reg_imm32(R::V1, 1);
+    a.store_ptr(R::V3, len, R::V1);
+    a.jmp_label(done);
+    a.bind_text_label(full);
+    super::copy::bump(a, offset_of!(Runtime, stall_samples_dropped), R::V1);
+    a.bind_text_label(done);
+}
+
 /// The poll hook brackets its park/unpark protocol with these leaves.
 /// Native I/O and registry waits use the uninstrumented protocol leaves.
 pub(super) fn emit_mutator_park<E: PortableAsm>(
@@ -284,10 +321,7 @@ pub(super) fn emit_mutator_park<E: PortableAsm>(
     a.shl_reg_imm8(R::V7, super::PAUSE_SAMPLE_BYTES.trailing_zeros() as u8);
     a.add_reg_reg(R::V7, R::V3);
     a.add_reg_imm32(R::V7, samples);
-    a.load_mutator_word(R::V2, R::V3, 0, super::threads::TH_SELF);
-    a.sub_reg_reg(R::V2, R::V3);
-    a.sub_reg_imm32(R::V2, d(super::RT_THREADS));
-    a.shr_reg_imm8(R::V2, super::threads::RECORD_SHIFT);
+    sample_slot(a);
     a.store_ptr(R::V7, 0, R::V2);
     a.store_ptr(R::V7, 8, R::V6);
     a.jmp_label(done);

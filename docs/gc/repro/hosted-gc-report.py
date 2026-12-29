@@ -7,15 +7,80 @@ import os
 import platform
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
+
+
+def wait_for_unix(process, timeout):
+    # Reap this child alone. RUSAGE_CHILDREN would include the compiler's
+    # peak RSS, which cannot be subtracted from the next high-water mark.
+    deadline = perf_counter() + timeout
+    while True:
+        pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+        if pid:
+            process.returncode = os.waitstatus_to_exitcode(status)
+            break
+        if perf_counter() >= deadline:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        sleep(0.01)
+    return {
+        "process_user_seconds": usage.ru_utime,
+        "process_system_seconds": usage.ru_stime,
+        "process_peak_resident_bytes": usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
+        "process_page_faults": usage.ru_minflt + usage.ru_majflt,
+        "process_minor_faults": usage.ru_minflt,
+        "process_major_faults": usage.ru_majflt,
+    }
+
+
+def wait_for_windows(process, timeout):
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Counters(c.Structure):
+        # PROCESS_MEMORY_COUNTERS through PeakWorkingSetSize, followed by
+        # WorkingSetSize, four quota counters and two pagefile counters.
+        _fields_ = [("size", w.DWORD), ("faults", w.DWORD),
+                    ("peak", c.c_size_t), ("remaining", c.c_size_t * 7)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.GetProcessTimes.argtypes = [w.HANDLE] + [c.POINTER(w.FILETIME)] * 4
+    kernel.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, c.POINTER(Counters), w.DWORD]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    handle = kernel.OpenProcess(0x0400 | 0x0010, False, process.pid)  # QUERY_INFORMATION | VM_READ
+    if not handle:
+        raise c.WinError(c.get_last_error())
+    try:
+        process.wait(timeout)
+        times = [w.FILETIME() for _ in range(4)]
+        memory = Counters()
+        if not kernel.GetProcessTimes(handle, *(c.byref(value) for value in times)):
+            raise c.WinError(c.get_last_error())
+        if not kernel.K32GetProcessMemoryInfo(handle, c.byref(memory), c.sizeof(memory)):
+            raise c.WinError(c.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+    _, _, system, user = (
+        ((value.dwHighDateTime << 32) | value.dwLowDateTime) / 10_000_000 for value in times
+    )
+    return {
+        "process_user_seconds": user,
+        "process_system_seconds": system,
+        "process_peak_resident_bytes": memory.peak,
+        "process_page_faults": memory.faults,
+    }
 
 
 def execute(binary, log):
-    with log.open("wb") as stderr:
-        with subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=stderr) as process:
+    # File-backed stdout prevents the child blocking on a full pipe while we wait.
+    wait = wait_for_windows if os.name == "nt" else wait_for_unix
+    with log.open("wb") as stderr, tempfile.TemporaryFile() as output:
+        with subprocess.Popen([binary], stdout=output, stderr=stderr) as process:
             try:
-                stdout, _ = process.communicate(timeout=180)
+                usage = wait(process, 180)
             except subprocess.TimeoutExpired:
                 if sys.platform == "darwin":
                     with log.with_suffix(".sample.txt").open("wb") as sample:
@@ -28,11 +93,15 @@ def execute(binary, log):
                         except subprocess.TimeoutExpired:
                             sample.write(b"Process sampler timed out.\n")
                 process.kill()
-                process.communicate()
                 raise
+            except BaseException:
+                process.kill()
+                raise
+        output.seek(0)
+        stdout = output.read()
         if process.returncode:
             raise subprocess.CalledProcessError(process.returncode, [binary], stdout)
-        return stdout
+        return stdout, usage
 
 
 WARMUP = 200
@@ -49,7 +118,7 @@ def compile_workload(compiler, source, output):
 
 def measure_run(binary, log, position):
     start = perf_counter()
-    stdout = execute(binary, log)
+    stdout, usage = execute(binary, log)
     elapsed = perf_counter() - start
     if stdout.splitlines() != [b"47185920000", b"3342336", b"42"]:
         raise RuntimeError(f"{log}: unexpected workload output: {stdout!r}")
@@ -65,6 +134,14 @@ def measure_run(binary, log, position):
     return {
         "position": position,
         "wall_seconds": elapsed,
+        "churn_bytes_per_wall_second": int(stdout.splitlines()[0]) / elapsed,
+        **usage,
+        **{key: summary.get(key) for key in (
+            "allocated_bytes", "promoted_bytes", "heap_reserved_bytes", "metadata_reserved_bytes",
+            "committed_bytes", "remset_flipped", "slow_loads", "slow_stores", "barrier_waits",
+            "total_barrier_wait_ns", "max_barrier_wait_ns", "assists", "assist_total_ns",
+            "assist_overruns", "total_stall_ns", "max_young_stall_ns",
+        )},
         "pause_samples": max(0, summary["global_stops"] - WARMUP),
         "young_collections": young,
         "full_collections": summary["full_collections"],
@@ -92,7 +169,8 @@ def write_report(here, output, runs):
     logs = [output / f"run-{run}.jsonl" for run in range(1, len(runs) + 1)]
     analysis = subprocess.run(
         [sys.executable, here / "global-pause-samples.py", "--warmup-samples", str(WARMUP),
-         "--warmup-parks", str(WARMUP), "--min-samples", str(REQUIRED_PAUSES), *logs],
+         "--warmup-parks", str(WARMUP), "--warmup-stalls", str(WARMUP),
+         "--min-samples", str(REQUIRED_PAUSES), *logs],
         stdout=subprocess.PIPE, check=False, text=True,
     )
     if analysis.returncode not in (0, 1):

@@ -46,6 +46,46 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+#[test]
+fn sampling_reserves_trace_space_only_in_the_metadata_mapping() {
+    let run = |sampled| {
+        let mut flags = vec!["--gc-log-format=json", "--gc-hard-max=33554432"];
+        if sampled {
+            flags.push("--gc-pause-samples");
+        }
+        let source = r#"
+mutable i = 0
+mutable n = 0
+while (i < 2000) {
+    val s = "x#{i}"
+    mutable j = 0
+    mutable t = s
+    while (j < 12) { t = t + t; j += 1 }
+    n += length(t)
+    i += 1
+}
+println(n)
+"#;
+        let result = build_and_run_host("trace_space", &flags, source);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        let gc = json_gc_summary(&stderr);
+        assert_eq!(gc["heap_reserved_bytes"], (32 << 20) + PAGE_BYTES);
+        assert!(gc["metadata_reserved_bytes"] > 0);
+        // Concurrent workers can finish before the next allocation needs
+        // their results. A zero stall count is valid on both paths.
+        assert!(gc["collections"] > 0);
+        if sampled {
+            assert_pause_samples(&stderr);
+        } else {
+            assert_eq!(gc["stall_samples"], 0);
+            assert_eq!(gc["stall_samples_dropped"], 0);
+        }
+        gc["metadata_reserved_bytes"]
+    };
+    assert_eq!(run(false) + (16 << 20), run(true));
+}
+
 /// Exercise the real OS workers, separately from the single-threaded
 /// admission/parking probe in gc_barrier_harness_tests::mark_help. The
 /// array is still live when the Old lane traces its large set of children.

@@ -27,6 +27,14 @@ pub(super) fn emit_startup<E: PortableAsm>(
     if pre_touch {
         emit_pre_touch(a, g);
     }
+    if l.timing {
+        store_rt_imm(a, offset_of!(Runtime, heap_reserved_bytes), g.heap_bytes);
+        store_rt_imm(
+            a,
+            offset_of!(Runtime, metadata_reserved_bytes),
+            g.layout.total,
+        );
+    }
     // The single mutator: ABI version, Running (0), thread 1, initial phase.
     store_rt_imm(a, RT_CTX, u64::from(ABI_VERSION));
     store_rt_imm(a, RT_CTX + offset_of!(MutatorContext, thread_id), 1);

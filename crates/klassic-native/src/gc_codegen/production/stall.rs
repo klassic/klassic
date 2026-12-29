@@ -297,6 +297,9 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
             a.store_ptr(R::V3, young_max, R::V0);
             a.bind_text_label(keep);
         }
+        if l.pause_samples {
+            super::pause::record_stall(a, g);
+        }
     }
     a.load_ptr(R::V0, R::V3, d(RT_STALL_COUNT));
     a.add_reg_imm32(R::V0, 1);
