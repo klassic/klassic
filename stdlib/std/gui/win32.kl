@@ -959,9 +959,15 @@ def backendMake(id: Int): Unit = {
   }
 }
 
+// WS_THICKFRAME | WS_MAXIMIZEBOX
+val guiSizingStyle = 262144 + 65536
 // WS_OVERLAPPEDWINDOW; WS_POPUP | WS_CAPTION | WS_SYSMENU for a dialog; and
 // WS_POPUP alone for what opens at a widget. All with WS_CLIPCHILDREN.
-def guiWindowStyle(id: Int): Int = 33554432 + (if(guiInts[id][pStyle] == 1) -2147483648 else if(guiInts[id][pValue] >= 0) -2134376448 else 13565952)
+def guiWindowStyle(id: Int): Int = 33554432 + (
+  if(guiInts[id][pStyle] == 1) -2147483648
+  else if(guiInts[id][pValue] >= 0) -2134376448
+  else 13565952 - guiInts[id][pFixedWindow] * guiSizingStyle
+)
 // WS_EX_TOOLWINDOW, WS_EX_DLGMODALFRAME
 def guiWindowExtra(id: Int): Int = if(guiInts[id][pStyle] == 1) 128 else if(guiInts[id][pValue] >= 0) 1 else 0
 
@@ -1250,9 +1256,37 @@ def backendInner(id: Int, across: Boolean): Int = guiInts[id][if(across) pInnerW
 
 def backendResize(id: Int, width: Int, height: Int): Unit = {
   guiUseScreen(id)
+  guiResizeWindow(id, guiDots(width), guiDots(height), 0)
+}
+
+def backendResizable(id: Int, resizable: Boolean): Unit = {
+  val window = guiHandle(id)
+  // GWL_STYLE. In fullscreen the original frame is saved until we leave it.
+  val full = guiInts[id][pState] == 1
+  if(!full && !resizable && isWindowVisible(window) != 0 && (getWindowLong(window, -16) & 16777216L) != 0L) {
+    showWindow(window, 9)
+    ()
+  }
+  val style = if(full) guiLongs[id][hFrame] else getWindowLong(window, -16)
+  val flags = long(guiSizingStyle)
+  val next = if(resizable) style | flags else style & (-1L - flags)
+  if(full) guiLongs[id][hFrame] = next else {
+    setWindowLong(window, -16, next)
+    // SWP_FRAMECHANGED. Keep the same client area, in physical pixels.
+    if(guiInts[id][pFlag] == 1 && (style & 553648128L) == 0L) {
+      guiUseScreen(id)
+      guiResizeWindow(id, guiInts[id][pInnerWide], guiInts[id][pInnerTall], 32)
+    } else {
+      setWindowPos(window, 0L, 0, 0, 0, 0, 1 + 2 + 4 + 16 + 32)
+      ()
+    }
+  }
+}
+
+def guiResizeWindow(id: Int, width: Int, height: Int, flags: Int): Unit = {
   val before = guiStackTop
   val area = guiWorkArea(guiHandle(id))
-  val (wide, tall) = guiOuter(id, guiDots(width), guiDots(height))
+  val (wide, tall) = guiOuter(id, width, height)
   // No larger than the screen
   val outerWide = guiFewest(wide, guiInt32(area + 8L) - guiInt32(area))
   val outerTall = guiFewest(tall, guiInt32(area + 12L) - guiInt32(area + 4L))
@@ -1261,7 +1295,7 @@ def backendResize(id: Int, width: Int, height: Int): Unit = {
   val x = guiBetween(guiInt32(rectangle), guiInt32(area), guiInt32(area + 8L) - outerWide)
   val y = guiBetween(guiInt32(rectangle + 4L), guiInt32(area + 4L), guiInt32(area + 12L) - outerTall)
   // SWP_NOZORDER | SWP_NOACTIVATE
-  setWindowPos(guiHandle(id), 0L, x, y, outerWide, outerTall, 4 + 16)
+  setWindowPos(guiHandle(id), 0L, x, y, outerWide, outerTall, 4 + 16 + flags)
   guiStackTop = before
 }
 
@@ -5064,8 +5098,9 @@ def backendShow(id: Int): Unit = {
       val stops = guiStopsOf(id)
       guiLongs[id][hLast] = if(stops.size() == 0) 0L else guiHandle(stops[0])
     }
-    // SW_SHOW
-    showWindow(window, 5)
+    // SW_RESTORE if resizing was disabled while hidden and maximized.
+    val restore = numbers[pFixedWindow] == 1 && (getWindowLong(window, -16) & 16777216L) != 0L
+    showWindow(window, if(restore) 9 else 5)
     updateWindow(window)
     ()
   } else if((getWindowLong(window, -16) & 536870912L) != 0L) {
@@ -6806,7 +6841,6 @@ def guiRelease(object: Long): Unit = {
   ()
 }
 
-// The dialog of the system for files, an IFileDialog.
 // ---- printing
 
 // The printer, the first and the last page the user wants, and where the page
@@ -6910,6 +6944,44 @@ def backendPrintEnd(good: Boolean): Boolean = {
   sent
 }
 
+// ---- the dialog of the system for files, an IFileDialog
+
+extern "kernel32.dll" def guiFullPath(path: Long, size: Int, result: Long, part: Long): Int = "GetFullPathNameW"
+extern "kernel32.dll" def guiFileAttributes(path: Long): Int = "GetFileAttributesW"
+extern "kernel32.dll" def guiOpenDirectory(path: Long, access: Int, share: Int, security: Long, how: Int, flags: Int, template: Long): Long = "CreateFileW"
+extern "kernel32.dll" def guiCloseDirectory(handle: Long): Int = "CloseHandle"
+extern "shell32.dll" def guiShellItem(path: Long, context: Long, iid: Long, out: Long): Int = "SHCreateItemFromParsingName"
+
+// SetFolder, unlike SetDefaultFolder, takes precedence over a previous choice.
+// Leave the dialog alone if the user cannot list the requested directory.
+def guiStartFolder(dialog: Long, path: String): Unit = {
+  val before = guiStackTop
+  val name = guiWide(replaceAll(path, "/", "\\"))
+  val full = guiRoom(65536L)
+  val size = guiFullPath(name, 32768, full, 0L)
+  guiFree(name)
+  if(size > 0 && size < 32768) {
+    val attributes = guiFileAttributes(full)
+    if(attributes != -1 && (attributes & 16) != 0) {
+      // FILE_LIST_DIRECTORY, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+      val handle = guiOpenDirectory(full, 1, 7, 0L, 3, 33554432, 0L)
+      if(handle != -1L) {
+        guiCloseDirectory(handle)
+        val iid = guiRoom(16L)
+        __pokeWord(iid, 0x42EEE71843826D1EL)
+        __pokeWord(iid + 8L, guiBytes([0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE]))
+        val out = guiRoom(8L)
+        if(guiShellItem(full, 0L, iid, out) >= 0) {
+          val item = __peekWord(out)
+          comCall1(guiMethod(dialog, 12), dialog, item)
+          guiRelease(item)
+        }
+      }
+    }
+  }
+  guiStackTop = before
+}
+
 def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val before = guiStackTop
   val saving = what == guiSaveFile
@@ -6958,7 +7030,9 @@ def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>
       ()
     }
   }
-  if(name != "") {
+  if(what == guiOpenFolder && name != "") {
+    guiStartFolder(dialog, name)
+  } else if(saving && name != "") {
     words.push(guiWide(name))
     comCall1(guiMethod(dialog, 15), dialog, words[words.size() - 1])
     ()

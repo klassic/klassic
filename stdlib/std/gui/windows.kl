@@ -33,6 +33,20 @@ export def setWindowSize(window: Widget, width: Int, height: Int): Unit = {
   }
 }
 
+// Keep a top-level window, with its own minimize and close buttons, but let
+// only the program and its layout change its size.
+export def setResizable(window: Widget, resizable: Boolean): Unit = {
+  val id = guiCheckKind(window, guiWindowKind, "a window")
+  if(guiInts[id][pValue] >= 0 || guiInts[id][pStyle] == 1) {
+    __fail("gui: setResizable needs a top-level window")
+  }
+  if(guiInts[id][pFixedWindow] != guiOne(!resizable)) {
+    guiInts[id][pFixedWindow] = guiOne(!resizable)
+    backendResizable(id, resizable)
+    guiStain(id)
+  }
+}
+
 // Let a window appear where it was, and as large as it was, when the program
 // ran last. `name` says which program and which window that is, as in
 // "my-notes" and "my-notes/search". To be called before the window is shown.

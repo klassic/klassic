@@ -506,7 +506,13 @@ one, as `"ファイル (F)"`, gets that one. Tab goes from widget to widget, Ent
 | `confirmDanger(...)` | the same, for what cannot be undone |
 | `prompt(window, question, text)` | `Some` text or `None` |
 | `askColor(window, color)` | `Some` color, written `"#2563EB"`, or `None` |
-| `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)`, `openFolder` | paths, from the dialog of the system |
+| `openFile(window, kinds)`, `openFiles`, `saveFile(window, kinds, name)` | paths, from the dialog of the system |
+| `openFolder(window, initialDirectory = "")` | `Some(path)` or `None` on cancellation |
+
+`openFolder(win, initialDirectory = path)` starts in an existing directory,
+even when the last selection was somewhere else. Omit the argument to let
+the system choose. A missing or inaccessible directory also leaves the
+choice to the system.
 
 `yes` and `no` are the words on the buttons; better than OK is what will happen,
 such as `"Delete"`. A kind of file is written `"Pictures: png, jpg"`.
@@ -676,6 +682,12 @@ and as large as it was, also when the screens have changed since. The name says
 which program that is, and for a further window which one: `"my-notes/search"`. It
 is kept in a small file of the user's settings. `windowSize(window)` and
 `setWindowSize(window, width, height)` read and change the size.
+
+`setResizable(win, false)` disables user resizing and maximization for a
+top-level window. It keeps its taskbar entry and minimize and close buttons
+where available. Call it before or after `show`. The program can still call
+`setWindowSize`, and the layout can adapt to new contents or a different
+screen. `setResizable(win, true)` restores the default.
 
 `hide(window)` takes a window off the screen without closing it, and `show` brings
 it back. With an icon in the notification area of Windows, the menu bar of macOS

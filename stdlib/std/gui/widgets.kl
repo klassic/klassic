@@ -1223,7 +1223,7 @@ def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiTakeOut(guiStale, id)
   guiTidy()
   backendShow(id)
-  if(placed && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
+  if(placed && guiInts[id][pFixedWindow] == 0 && guiPlaced[guiPlaceOf(id)].known[4] == 1) {
     backendState(id, "maximized")
   }
 } else {

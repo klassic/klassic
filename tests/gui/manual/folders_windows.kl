@@ -1,0 +1,20 @@
+// Run with two different, absolute Windows directories in long form (no
+// trailing separator or 8.3 aliases). Accept both selections
+// without navigating, then cancel the third dialog. Try spaces and non-ASCII
+// characters. This exercises the shell's remembered location, unlike scriptDialogs.
+import std.gui
+
+val first = head(CommandLine#args())
+val second = head(tail(CommandLine#args()))
+val win = window("Choose folders", 400, 200)
+setResizable(win, false)
+show(win)
+def check(directory: String): Unit = {
+  val selected = openFolder(win, initialDirectory = directory)
+  println("expected #{directory}, got #{selected}")
+  assert(selected == Some(directory))
+}
+check(first)
+check(second)
+assert(openFolder(win, initialDirectory = second + "\\missing") == None)
+close(win)
