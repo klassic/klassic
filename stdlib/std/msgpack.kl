@@ -64,11 +64,11 @@ def msgpackPutNumber(out: Array<Byte>, n: Long): Unit =
 def msgpackPut(out: Array<Byte>, value: Json, depth: Int): Unit = {
   if(depth > jsonDepthLimit()) __fail("the value is nested too deeply")
   value match {
-    case JNull => out.push(192BY)
-    case JBool(b) => out.push(if(b) 195BY else 194BY)
+    case JNull => out.push(192B)
+    case JBool(b) => out.push(if(b) 195B else 194B)
     case JNum(n) => msgpackPutNumber(out, n)
     case JReal(x) => {
-      out.push(203BY)
+      out.push(203B)
       msgpackPutBytes(out, __doubleBits(x), 8)
     }
     case JStr(text) => msgpackPutText(out, text)

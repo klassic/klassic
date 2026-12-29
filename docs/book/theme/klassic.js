@@ -19,7 +19,7 @@
         const nested = { begin: /\{/, end: /\}/ };
         const number = {
             className: 'number',
-            begin: /\b(?:0[xX][0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)(?:BY|UL|U|L|F)?\b/,
+            begin: /\b(?:0[xX][0-9A-Fa-f_]+(?:UL|U|L)?|0b[01_]+(?:BY?|UL|U|L)?|[0-9][0-9_]*(?:(?:\.[0-9][0-9_]*)?[eE][+-]?[0-9]+F?|\.[0-9][0-9_]*F?|BY?|UL|U|L)?)\b/,
         };
         const parts = [
             hljs.C_LINE_COMMENT_MODE,

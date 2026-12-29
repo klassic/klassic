@@ -92,7 +92,7 @@ def unicodeTables(): UnicodeTables = {
   val ends: Array<Int> = Array#fromList([-1])
   mutable i = 0
   while(i < bytes.size()) {
-    if(bytes[i] == 10BY) ends.push(i)
+    if(bytes[i] == 10B) ends.push(i)
     i += 1
   }
   ends.push(bytes.size())

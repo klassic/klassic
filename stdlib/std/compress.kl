@@ -215,7 +215,7 @@ def inflateRoom(out: InflateOut, n: Int, more: Int): Array<Byte> = {
   if(more <= room.size() - n) return room
   if(more > out.most - n) __fail("the data has more than #{out.most} bytes when it is not compressed")
   val wanted = long(n) + long(more) + long(n)
-  val larger: Array<Byte> = Array#new(if(wanted > long(out.most)) out.most else int(wanted), 0BY)
+  val larger: Array<Byte> = Array#new(if(wanted > long(out.most)) out.most else int(wanted), 0B)
   mutable i = 0
   while(i < n) {
     larger[i] = room[i]
@@ -318,7 +318,7 @@ def inflateStored(r: BitReader, out: InflateOut): Unit = {
 def inflateFrom(bytes: Array<Byte>, from: Int, most: Int, end: Array<Int>): Array<Byte> = {
   val r = BitReader { bytes; state = Array#fromList([from, 0, 0]) }
   val left = long(if(from < bytes.size()) bytes.size() - from else 0) * 4L
-  val first: Array<Byte> = Array#new(if(left > long(most)) (if(most < 0) 0 else most) else int(left), 0BY)
+  val first: Array<Byte> = Array#new(if(left > long(most)) (if(most < 0) 0 else most) else int(left), 0B)
   val out = InflateOut { room = Array#fromList([first]); used = Array#new(1, 0); most }
   // References reach back to the beginning of this data only.
   mutable last = false
@@ -692,7 +692,7 @@ def compressPutNumber(out: Array<Byte>, value: Long): Unit = {
 // `bytes` as a gzip file.
 export def gzip(bytes: Array<Byte>): Array<Byte> = {
   // Its mark, Deflate, no name, no time, an unknown system.
-  val out: Array<Byte> = Array#fromList([31BY, 139BY, 8BY, 0BY, 0BY, 0BY, 0BY, 0BY, 0BY, 255BY])
+  val out: Array<Byte> = Array#fromList([31B, 139B, 8B, 0B, 0B, 0B, 0B, 0B, 0B, 255B])
   deflateInto(bytes, out)
   compressPutNumber(out, crc32(bytes))
   compressPutNumber(out, long(bytes.size()))
@@ -701,7 +701,7 @@ export def gzip(bytes: Array<Byte>): Array<Byte> = {
 
 def gunzipText(bytes: Array<Byte>, from: Int): Int = {
   mutable at = from
-  while(at < bytes.size() && bytes[at] != 0BY) { at += 1 }
+  while(at < bytes.size() && bytes[at] != 0B) { at += 1 }
   at + 1
 }
 
@@ -713,9 +713,9 @@ export def gunzip(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
   mutable out: Array<Byte> = Array#empty()
   mutable at = 0
   // Several files in a row are one with all their contents. Zeros may follow.
-  while(at < bytes.size() && (at == 0 || bytes[at] != 0BY)) {
-    if(at + 18 > bytes.size() || bytes[at] != 31BY || bytes[at + 1] != 139BY) inflateFail("something else follows it")
-    if(bytes[at + 2] != 8BY) inflateFail("an unknown method")
+  while(at < bytes.size() && (at == 0 || bytes[at] != 0B)) {
+    if(at + 18 > bytes.size() || bytes[at] != 31B || bytes[at + 1] != 139B) inflateFail("something else follows it")
+    if(bytes[at + 2] != 8B) inflateFail("an unknown method")
     val flags = int(bytes[at + 3])
     if(flags >= 32) inflateFail("an unknown flag")
     at += 10
@@ -735,7 +735,7 @@ export def gunzip(bytes: Array<Byte>, most: Int = 2147483647): Array<Byte> = {
 }
 
 // Whether `bytes` begin like a gzip file.
-export def isGzip(bytes: Array<Byte>): Boolean = bytes.size() > 1 && bytes[0] == 31BY && bytes[1] == 139BY
+export def isGzip(bytes: Array<Byte>): Boolean = bytes.size() > 1 && bytes[0] == 31B && bytes[1] == 139B
 
 def adler32(bytes: Array<Byte>): Long = {
   mutable a = 1L
@@ -756,7 +756,7 @@ def adler32(bytes: Array<Byte>): Long = {
 
 // `bytes` in the format zlib, which HTTP calls `deflate`, and back.
 export def zlib(bytes: Array<Byte>): Array<Byte> = {
-  val out: Array<Byte> = Array#fromList([120BY, 156BY])
+  val out: Array<Byte> = Array#fromList([120B, 156B])
   deflateInto(bytes, out)
   val check = adler32(bytes)
   mutable i = 24

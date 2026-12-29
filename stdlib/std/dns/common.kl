@@ -40,7 +40,7 @@ def dnsQuestion(id: Int, name: String, kind: Int): Array<Byte> = {
       }
     }
   }
-  bytes.push(0BY)
+  bytes.push(0B)
   dnsPush16(bytes, kind)
   dnsPush16(bytes, 1)
   bytes
@@ -345,7 +345,7 @@ def punycode(label: String): String = {
   val out: Array<Byte> = Array#empty()
   foreach(point in points) if(point < 128) out.push(uint8(point))
   val basic = out.size()
-  if(basic > 0) out.push(45BY)
+  if(basic > 0) out.push(45B)
   mutable next = 128
   mutable delta = 0L
   mutable bias = 72

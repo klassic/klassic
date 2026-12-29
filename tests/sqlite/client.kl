@@ -9,7 +9,7 @@ create table customers(id integer primary key, name text not null unique, age in
 -- a comment; with a semicolon
 create table orders(id integer primary key, customer integer not null references customers(id));
 """)
-println(db.execute("insert into customers(name, age, score, photo) values (?, ?, ?, ?)", [SqlText("葵"), SqlInt(31), SqlDouble(1.5), SqlBytes(Array#fromList([0BY 255BY 7BY]))]))
+println(db.execute("insert into customers(name, age, score, photo) values (?, ?, ?, ?)", [SqlText("葵"), SqlInt(31), SqlDouble(1.5), SqlBytes(Array#fromList([0B 255B 7B]))]))
 println(db.lastId())
 println(db.execute("insert into customers(name) values (?), (?)", [SqlText("it's; drop"), SqlText("")]))
 println(db.execute("create index i on customers(age)"))
@@ -49,7 +49,7 @@ mutable sum = 0L
 db.each("with recursive n(x) as (select 1 union all select x + 1 from n where x < 100000) select x from n", [], (row) => { sum = sum + row.long("x") })
 println(sum)
 println(attempt(() => db.each("select 1 as a union all select 2", [], (row) => fail("stop"))))
-val zero = "a" + rawText(Array#fromList([0BY])) + "b"
+val zero = "a" + rawText(Array#fromList([0B])) + "b"
 println(db.query("select ? as z", [SqlText(zero)])[0].text("z") == zero)
 val big = "0123456789".repeat(300000)
 println(db.query("select ? as z", [SqlText(big)])[0].text("z") == big)

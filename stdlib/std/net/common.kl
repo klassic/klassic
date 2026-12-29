@@ -157,7 +157,7 @@ def netParse6(text: String): Option<NetAddress> = {
     if(!netParseGroups(String#byteSlice(text, 0, gap), bytes)) return None
     if(!netParseGroups(String#byteSlice(text, gap + 2, String#byteLength(text)), behind)) return None
     if(bytes.size() + behind.size() > 14) return None
-    while(bytes.size() + behind.size() < 16) { bytes.push(0BY) }
+    while(bytes.size() + behind.size() < 16) { bytes.push(0B) }
     foreach(byte in behind.toList()) { bytes.push(byte) }
   }
   if(bytes.size() == 16) Some(NetAddress { bytes }) else None
@@ -470,7 +470,7 @@ export def netBell(): Long = {
   val handle = __net("socket", long(netFamily4), long(netDatagram), 17L)
   if(handle < 0L) netFail("cannot open a socket", handle)
   val memory = netAllocate(64)
-  val length = netPokeAddress(memory, NetAddress { bytes = Array#fromList([127BY, 0BY, 0BY, 1BY]) }, 0)
+  val length = netPokeAddress(memory, NetAddress { bytes = Array#fromList([127B, 0B, 0B, 1B]) }, 0)
   mutable result = __net("bind", handle, memory, long(length))
   __pokeWord(memory + 32L, 32L)
   if(result >= 0L) result = __net("name", handle, memory, memory + 32L)

@@ -1223,11 +1223,7 @@ fn resolve_names(
     }
     // With modules to take, the program has been looked at before.
     if taken.is_empty() {
-        warnings.extend(deprecation::deprecation_warnings(
-            &expr,
-            prelude_offset,
-            &modules,
-        ));
+        warnings.extend(deprecation::deprecation_warnings(&expr, view, &modules));
         warnings.extend(lints::warnings(&expr, source, view, &modules));
     }
     everyday::import_taken(&mut expr, &mut modules, taken, prelude_offset);

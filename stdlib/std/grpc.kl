@@ -51,7 +51,7 @@ def grpcRest(message: String, code: String): String =
 // A message with its length in front.
 def grpcWrap(message: Array<Byte>): String = {
   val n = message.size()
-  rawText(Array#fromList([0BY, uint8(n >> 24 & 255), uint8(n >> 16 & 255), uint8(n >> 8 & 255), uint8(n & 255)])) + rawText(message)
+  rawText(Array#fromList([0B, uint8(n >> 24 & 255), uint8(n >> 16 & 255), uint8(n >> 8 & 255), uint8(n & 255)])) + rawText(message)
 }
 
 // What has arrived and was not taken yet: `held[0]` from `at[0]` on, and then `parts`, which have
@@ -59,7 +59,7 @@ def grpcWrap(message: Array<Byte>): String = {
 export record GrpcInput { held: Array<Array<Byte>>; at: Array<Int>; parts: Array<String>; more: () => String; packed: Boolean; most: Int }
 
 def grpcInput(more: () => String, encoding: String, most: Int): GrpcInput =
-  GrpcInput { held = Array#new(1, Array#new(0, 0BY)); at = Array#new(2, 0); parts = Array#empty(); more; packed = encoding == "gzip"; most }
+  GrpcInput { held = Array#new(1, Array#new(0, 0B)); at = Array#new(2, 0); parts = Array#empty(); more; packed = encoding == "gzip"; most }
 
 // Whether `count` bytes are there, after waiting for them. They are in `held[0]` then.
 def grpcHas(input: GrpcInput, count: Int): Boolean = {
@@ -90,7 +90,7 @@ def grpcTake(input: GrpcInput): Array<Byte>? = {
   val at = input.at[0]
   val h = input.held[0]
   val size = long(h[at + 1]) * 16777216L + long(h[at + 2]) * 65536L + long(h[at + 3]) * 256L + long(h[at + 4])
-  val isPacked = h[at] != 0BY
+  val isPacked = h[at] != 0B
   if(size > long(input.most)) grpcFail("RESOURCE_EXHAUSTED", "a message of #{size} bytes is too long")
   if(isPacked && !input.packed) grpcFail("UNIMPLEMENTED", "a message is compressed in an unknown way")
   input.at[0] = at + 5
@@ -104,8 +104,8 @@ def grpcTake(input: GrpcInput): Array<Byte>? = {
 // Text in a header: what is not plain ASCII stands as `%` and two digits.
 def grpcQuote(text: String): String = {
   val out: Array<Byte> = Array#empty()
-  foreach(b in bytesOf(text)) if(b >= 32BY && b <= 126BY && b != 37BY) out.push(b) else {
-    out.push(37BY)
+  foreach(b in bytesOf(text)) if(b >= 32B && b <= 126B && b != 37B) out.push(b) else {
+    out.push(37B)
     foreach(digit in [int(b) / 16, int(b) % 16]) out.push(uint8(if(digit < 10) 48 + digit else 55 + digit))
   }
   rawText(out)
@@ -120,7 +120,7 @@ def grpcUnquote(text: String): String = {
   }
   mutable i = 0
   while(i < bytes.size()) {
-    if(bytes[i] == 37BY && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
+    if(bytes[i] == 37B && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
       out.push(uint8(digit(i + 1) * 16 + digit(i + 2)))
       i += 3
     } else {

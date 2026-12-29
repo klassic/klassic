@@ -101,7 +101,7 @@ def derText(bytes: Array<Byte>, item: DerItem): String = {
 
 // The whole bytes of a BIT STRING.
 def derBits(bytes: Array<Byte>, item: DerItem): Array<Byte> = {
-  if(item.tag != 3 || item.to == item.from || bytes[item.from] != 0BY) derFail()
+  if(item.tag != 3 || item.to == item.from || bytes[item.from] != 0B) derFail()
   cryptoSlice(bytes, item.from + 1, item.to)
 }
 
@@ -115,7 +115,7 @@ def derTime(bytes: Array<Byte>, item: DerItem): Long = {
     i += 1
   }
   val short = item.tag == 23
-  if(!short && item.tag != 24 || digits.size() != (if(short) 12 else 14) || bytes[item.to - 1] != 90BY) derFail()
+  if(!short && item.tag != 24 || digits.size() != (if(short) 12 else 14) || bytes[item.to - 1] != 90B) derFail()
   def pair(at: Int): Int = digits[at] * 10 + digits[at + 1]
   val at = if(short) 2 else 4
   val year = if(!short) pair(0) * 100 + pair(2) else if(pair(0) < 50) 2000 + pair(0) else 1900 + pair(0)
@@ -201,7 +201,7 @@ export def parseCertificate(der: Array<Byte>): Certificate = {
         val oid = derHex(der, fields[0])
         if(contains(seen.toList(), oid)) derFail()
         seen.push(oid)
-        val critical = fields.size() == 3 && fields[1].tag == 1 && der[fields[1].from] != 0BY
+        val critical = fields.size() == 3 && fields[1].tag == 1 && der[fields[1].from] != 0B
         val last = fields[fields.size() - 1]
         if(last.tag != 4) derFail()
         if(oid == "551d13") {
@@ -209,7 +209,7 @@ export def parseCertificate(der: Array<Byte>): Certificate = {
           mutable c = 0
           while(c < constraints.size()) {
             val item = constraints[c]
-            if(item.tag == 1) { isAuthority = der[item.from] != 0BY }
+            if(item.tag == 1) { isAuthority = der[item.from] != 0B }
             else if(item.tag == 2 && item.to == item.from + 1 && int(der[item.from]) < 128) { pathLength = int(der[item.from]) }
             else derFail()
             c += 1

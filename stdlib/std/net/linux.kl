@@ -226,7 +226,7 @@ def netSystemLookup(host: String): List<NetAddress> = {
   val name = toLowerCase(if(whole) String#byteSlice(host, 0, String#byteLength(host) - 1) else host)
   val known = netFromHosts(name)
   if(!isEmpty(known)) return known
-  if(name == "localhost") return [NetAddress { bytes = Array#fromList([127BY, 0BY, 0BY, 1BY]) }]
+  if(name == "localhost") return [NetAddress { bytes = Array#fromList([127B, 0B, 0B, 1B]) }]
   val servers: Array<NetAddress> = Array#empty()
   mutable endings: List<String> = []
   mutable dots = 1
@@ -248,7 +248,7 @@ def netSystemLookup(host: String): List<NetAddress> = {
       }
     }
   }
-  if(servers.size() == 0) { servers.push(NetAddress { bytes = Array#fromList([127BY, 0BY, 0BY, 1BY]) }) }
+  if(servers.size() == 0) { servers.push(NetAddress { bytes = Array#fromList([127B, 0B, 0B, 1B]) }) }
   // A name with few dots is first taken as one of this network.
   val names: Array<String> = Array#empty()
   val direct = whole || size(split(name, ".")) > dots

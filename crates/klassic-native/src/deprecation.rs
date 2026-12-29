@@ -1,4 +1,4 @@
-//! `@deprecated` warnings.
+//! Warnings for the old byte suffix and uses of `@deprecated` definitions.
 //!
 //! A `def` (top level or inside an `extension`) may carry
 //! `@deprecated("message")`. Every use of it in the user's own program is
@@ -18,9 +18,9 @@ use std::borrow::Cow;
 use klassic_span::collections::{HashMap, HashSet};
 
 use klassic_span::{Diagnostic, Severity, SourceFile, Span};
-use klassic_syntax::{DefDetails, Expr, StringPart, parse_source};
+use klassic_syntax::{DefDetails, Expr, StringPart, deprecated_byte_suffixes, parse_source};
 
-use crate::{ParsedModule, stdlib_module_source};
+use crate::{ParsedModule, UserSourceView, stdlib_module_source};
 
 #[derive(Default)]
 struct Deprecations {
@@ -91,13 +91,20 @@ pub(crate) fn parsed_module<'a>(path: &str, modules: &'a [ParsedModule]) -> Opti
     parsed.ok().map(Cow::Owned)
 }
 
-/// Warnings for every use of a deprecated def in the user's region
-/// (`span.start >= prelude_offset`) of `expr`.
+/// Warnings about deprecations in the user's region of `expr`.
 pub(crate) fn deprecation_warnings(
     expr: &Expr,
-    prelude_offset: usize,
+    view: &UserSourceView,
     modules: &[ParsedModule],
 ) -> Vec<Diagnostic> {
+    let prelude_offset = view.prelude_byte_offset;
+    let mut warnings: Vec<_> = deprecated_byte_suffixes(&view.source)
+        .into_iter()
+        .map(|suffix| {
+            let span = Span::new(prelude_offset + suffix.start, prelude_offset + suffix.end);
+            warning(span, "BY", "use `B` for a `UInt8` literal")
+        })
+        .collect();
     let mut table = Deprecations::default();
     let (free, methods) = declared(expr, false);
     table.free.extend(free);
@@ -138,7 +145,7 @@ pub(crate) fn deprecation_warnings(
     }
 
     if table.free.is_empty() && table.qualified.is_empty() && table.methods.is_empty() {
-        return Vec::new();
+        return warnings;
     }
 
     // A user binding with the same name shadows a deprecated free def.
@@ -153,7 +160,6 @@ pub(crate) fn deprecation_warnings(
         .map(|(alias, _)| alias.clone())
         .collect();
 
-    let mut warnings = Vec::new();
     for item in user_items {
         scan(item, &table, &aliases, &mut warnings);
     }

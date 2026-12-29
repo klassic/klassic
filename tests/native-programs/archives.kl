@@ -27,7 +27,7 @@ val entries = [
   archiveFile("run.sh", "#!/bin/sh\n", 981173106000L, "rwxr-xr-x"),
   archiveFile("empty", "", 0L),
   archiveFile(long, "x", 1234567890000L),
-  archiveFile("raw", rawText(Array#fromList([0BY, 255BY, 128BY])), 1234567890000L),
+  archiveFile("raw", rawText(Array#fromList([0B, 255B, 128B])), 1234567890000L),
   link
 ]
 
@@ -73,11 +73,11 @@ failure(() => size(unpackZip(zipped, 400)))
 failure(() => size(unpackZip(packed)))
 failure(() => size(unpackTar(zipped)))
 val broken = packZip([archiveFile("a", "plain")])
-broken[40] = 0BY
+broken[40] = 0B
 failure(() => size(unpackZip(broken)))
-packed[520] = 0BY
+packed[520] = 0B
 failure(() => size(unpackTar(packed)))
-val cut: Array<Byte> = Array#new(1100, 0BY)
+val cut: Array<Byte> = Array#new(1100, 0B)
 foreach(i in range(0, 1100)) cut[i] = packed[i]
 cut[520] = packTar(entries)[520]
 failure(() => size(unpackTar(cut)))

@@ -67,7 +67,7 @@ export {
   record SqliteRow { names: Array<String>; values: Array<SqliteValue> }
 }
 
-val sqliteZero: String = rawText(Array#fromList([0BY]))
+val sqliteZero: String = rawText(Array#fromList([0B]))
 
 def sqliteFail(what: String): 'a = __fail("SQLite: " + what)
 

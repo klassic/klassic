@@ -806,7 +806,7 @@ fn web_socket_clients_and_servers_understand_each_other() {
            s.send(repeat(\"x\", n))\n\
            println(lengthOf(s.receiveText()))\n\
          }}\n\
-         s.sendBytes(Array#fromList([0BY, 255BY]))\n\
+         s.sendBytes(Array#fromList([0B, 255B]))\n\
          println(s.receive())\n\
          s.send(repeat(\"x\", 100001))\n\
          println(s.receive())\n\
