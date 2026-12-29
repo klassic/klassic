@@ -4325,6 +4325,23 @@ def guiChanged(id: Int, kind: Int, place: Long): Unit = {
   } else guiRaise(id, aMain)
 }
 
+extern "libgdk-3.so.0" def guiSourceDevice(event: Long): Long = "gdk_event_get_source_device"
+extern "libgdk-3.so.0" def guiDeviceSource(device: Long): Int = "gdk_device_get_source"
+extern "libgdk-3.so.0" def guiEventAxis(event: Long, axis: Int, into: Long): Int = "gdk_event_get_axis"
+
+def guiTabletAxis(event: Long, axis: Int): Double? = if(guiEventAxis(event, axis, guiScratch) != 0) guiFloatAt(guiScratch) else null
+
+def guiGtkPoint(event: Long, id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, mods: Int): Unit = {
+  val source = if(guiHasPointer(id)) guiSourceDevice(event) else 0L
+  val kind = if(source != 0L) guiDeviceSource(source) else 0
+  if(kind == 1 || kind == 2 || kind == 5) {
+    // GTK 3 promotes one contact to the button/motion stream.
+    val device = if(kind == 1) "pen" else if(kind == 2) "eraser" else "touch"
+    val pressure = if(guiEventAxis(event, 3, guiScratch) != 0) guiFloatAt(guiScratch) else guiContactPressure(action)
+    guiPointer(id, action, x, y, button, clicks, 0, mods, device, 1, pressure, guiTabletAxis(event, 4), guiTabletAxis(event, 5))
+  } else guiMouse(id, action, x, y, button, clicks, 0, mods)
+}
+
 def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
   // The place is in the same words of every event of the mouse.
   val x = guiNearest(guiFloatAt(event + 24L))
@@ -4353,13 +4370,13 @@ def guiMouseSignal(id: Int, kind: Int, what: Int, event: Long): Int = {
       if(guiHasMouse(id)) {
         if(what == sPress) {
           // GDK_BUTTON_PRESS, GDK_2BUTTON_PRESS and GDK_3BUTTON_PRESS
-          guiMouse(id, "press", x, y, guiButtonName(guiInt32(event + 52L)), guiInt32(event) - 3, 0, guiMods(guiInt32(event + 48L)))
+          guiGtkPoint(event, id, "press", x, y, guiButtonName(guiInt32(event + 52L)), guiInt32(event) - 3, guiMods(guiInt32(event + 48L)))
         } else if(what == sRelease) {
-          guiMouse(id, "release", x, y, guiButtonName(guiInt32(event + 52L)), 1, 0, guiMods(guiInt32(event + 48L)))
+          guiGtkPoint(event, id, "release", x, y, guiButtonName(guiInt32(event + 52L)), 1, guiMods(guiInt32(event + 48L)))
         } else if(what == sMotion) {
           val state = guiInt32(event + 48L)
           val held = if(state / 256 % 2 == 1) "left" else if(state / 512 % 2 == 1) "middle" else if(state / 1024 % 2 == 1) "right" else ""
-          guiMouse(id, if(held == "") "move" else "drag", x, y, held, 0, 0, guiMods(state))
+          guiGtkPoint(event, id, if(held == "") "move" else "drag", x, y, held, 0, guiMods(state))
         } else if(what == sWheel) {
           // GDK_SCROLL_UP, GDK_SCROLL_DOWN, and GDK_SCROLL_SMOOTH with a step
           val direction = guiInt32(event + 44L)

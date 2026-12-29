@@ -10,6 +10,8 @@ extern "user32.dll" def currentFocus(): Long = "GetFocus"
 extern "user32.dll" def sendEdit(hwnd: Long, code: Int, first: Long, second: Long): Long = "SendMessageW"
 extern "user32.dll" def moveChild(hwnd: Long, x: Int, y: Int, width: Int, height: Int, repaint: Int): Int = "MoveWindow"
 
+extern "user32.dll" def messageMark(value: Long): Long = "SetMessageExtraInfo"
+
 def steps(): Unit = { step(false); step(false) }
 def attach(handle: Long): Long = {
   val edit = makeEdit(0, "EDIT", "", 0x50000000, 0, 0, 80, 20, handle, 0L, 0L, 0L)
@@ -53,6 +55,24 @@ val original = lastWidth
 setWindowSize(win, 790, 520)
 steps()
 assert(lastWidth != original && lastWidth == nativeCanvas(a).width)
+
+// A compatibility mouse message must not start a second stroke. Losing
+// capture cancels the first one exactly once. A normal release may be outside.
+val strokes: Array<String> = Array#empty()
+onPointer(a, (e) => if(e.action != "move" && e.action != "leave") { strokes.push(e.action) })
+val prior = messageMark(4283520769L)
+sendEdit(ha, 513, 1L, 0L)
+sendEdit(ha, 514, 0L, 0L)
+messageMark(prior)
+sendEdit(ha, 513, 1L, 0L)
+releaseCapture()
+sendEdit(ha, 533, 0L, 0L)
+sendEdit(ha, 513, 1L, 0L)
+sendEdit(ha, 514, 0L, -1L)
+steps()
+assert(strokes.size() == 4)
+assert(strokes[0] == "press" && strokes[1] == "cancel")
+assert(strokes[2] == "press" && strokes[3] == "release")
 
 // A foreign HWND may have no mark or the same mark as a genuine widget.
 foreach(mark in [0L, getStyle(ha, -21)]) {

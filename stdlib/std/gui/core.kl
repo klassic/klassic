@@ -529,7 +529,12 @@ def guiRaise(id: Int, act: Int): Unit = if(guiMuted == 0 && guiInts[id][pAlive] 
   // are one for the program, and so is what is selected after them.
   mutable at = guiRaisedIds.size() - 1
   mutable told = false
-  if((act == aMain || act == aSelect) && guiEdits(id)) {
+  if(act == aNativeSize) {
+    while(at >= guiRaisedAt && !told) {
+      told = guiRaisedIds[at] == id && guiRaisedActs[at] == act
+      at -= 1
+    }
+  } else if((act == aMain || act == aSelect) && guiEdits(id)) {
     while(at >= guiRaisedAt && !told && guiRaisedIds[at] == id && (guiRaisedActs[at] == aMain || guiRaisedActs[at] == aSelect)) {
       told = guiRaisedActs[at] == act
       at -= 1
@@ -587,7 +592,7 @@ def guiDeliver(): Unit = {
       }
       guiRunHandler(if(act == aMain && guiEdits(id)) (() => if(guiObeys(id)) handler()) else handler)
     } else if(act == aMouse) {
-      guiNextMouse()
+      guiNextPointer()
       ()
     } else if(act == aKey) {
       guiNextKey()

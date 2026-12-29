@@ -17,13 +17,17 @@ export {
   // how many notches it turned, below 0 towards the user.
   record MouseEvent { action: String; x: Int; y: Int; button: String; clicks: Int; wheel: Int; shift: Boolean; ctrl: Boolean; alt: Boolean }
 
+  // Pressure is in [0, 1], tilt on each axis in [-1, 1] when available.
+  record PointerEvent { action: String; x: Int; y: Int; button: String; clicks: Int; wheel: Int; shift: Boolean; ctrl: Boolean; alt: Boolean; device: String; pointerId: Int; pressure: Double; tiltX: Double?; tiltY: Double? }
+
   // A key pressed on a canvas: its name as in a shortcut, and what it types.
   record KeyEvent { key: String; text: String; shift: Boolean; ctrl: Boolean; alt: Boolean }
 }
 
 val guiShapes: Array<Array<guiShape>> = Array#empty()
 val guiUnpainted: Array<Int> = Array#empty()
-val guiMice: Array<MouseEvent> = Array#empty()
+val guiContacts: Array<(Int, PointerEvent)> = Array#empty()
+val guiMice: Array<PointerEvent> = Array#empty()
 val guiKeys: Array<KeyEvent> = Array#empty()
 mutable guiMouseAt = 0
 mutable guiKeyAt = 0
@@ -506,11 +510,45 @@ export def image(parent: Widget, path: String, width: Int = 0, height: Int = 0):
 
 // ---- the mouse and the keys on a canvas
 
-def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
-  // Of moves that wait, only the last one counts.
+def guiClearContacts(id: Int): Unit = guiDiscard(guiContacts, (contact) => contact._1 == id)
+
+def guiContact(id: Int, pointer: Int): Int = {
+  mutable at = guiContacts.size() - 1
+  while(at >= 0 && (guiContacts[at]._1 != id || guiContacts[at]._2.pointerId != pointer)) {
+    at -= 1
+  }
+  at
+}
+
+def guiCancelContact(id: Int, pointer: Int): Unit = {
+  val at = guiContact(id, pointer)
+  if(at >= 0) {
+    val last = guiContacts[at]._2
+    guiPointer(id, "cancel", last.x, last.y, last.button, 0, 0, 0, last.device, pointer, 0.0, null, null)
+  }
+}
+
+def guiContactPressure(action: String): Double = if(action == "press" || action == "drag") 1.0 else 0.0
+
+def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int): Unit =
+  guiPointer(id, action, x, y, button, clicks, wheel, mods, "mouse", 0, guiContactPressure(action), null, null)
+
+def guiPointer(id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, wheel: Int, mods: Int, device: String, pointerId: Int, force: Double, tiltX: Double?, tiltY: Double?): Unit = if(guiMuted == 0 && guiAlive(id)) {
+  val pressure = if(guiContactPressure(action) == 0.0 || force < 0.0) 0.0 else if(force > 1.0) 1.0 else force
+  val event = PointerEvent { action; x; y; button; clicks; wheel; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1; device; pointerId; pressure; tiltX; tiltY }
+  if(guiHasPointer(id)) {
+    val at = guiContact(id, pointerId)
+    if(action == "press" || (action == "drag" && at >= 0)) {
+      if(at >= 0) guiContacts[at] = (id, event) else guiContacts.push((id, event))
+    } else if(at >= 0 && (action == "release" || action == "cancel")) {
+      guiContacts[at] = guiContacts[guiContacts.size() - 1]
+      guiContacts.pop()
+      ()
+    }
+  }
+  // Only the last mouse motion counts. Keep every pressure sample.
   val last = guiMice.size() - 1
-  val event = MouseEvent { action; x; y; button; clicks; wheel; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 }
-  val merged = last >= guiMouseAt && (action == "move" || action == "drag") && guiMice[last].action == action && guiRaisedIds.size() > 0 && guiRaisedIds[guiRaisedIds.size() - 1] == id && guiRaisedActs[guiRaisedActs.size() - 1] == aMouse
+  val merged = device == "mouse" && last >= guiMouseAt && (action == "move" || action == "drag") && guiMice[last].device == "mouse" && guiMice[last].action == action && guiRaisedIds.size() > 0 && guiRaisedIds[guiRaisedIds.size() - 1] == id && guiRaisedActs[guiRaisedActs.size() - 1] == aMouse
   if(merged) {
     guiMice[last] = event
   } else {
@@ -520,6 +558,11 @@ def guiMouse(id: Int, action: String, x: Int, y: Int, button: String, clicks: In
 }
 
 def guiNextMouse(): MouseEvent = {
+  val e = guiNextPointer()
+  MouseEvent { action = e.action; x = e.x; y = e.y; button = e.button; clicks = e.clicks; wheel = e.wheel; shift = e.shift; ctrl = e.ctrl; alt = e.alt }
+}
+
+def guiNextPointer(): PointerEvent = {
   val event = guiMice[guiMouseAt]
   guiMouseAt += 1
   if(guiMouseAt == guiMice.size()) {
@@ -549,7 +592,8 @@ def guiNextKey(): KeyEvent = {
 }
 
 // Whether someone listens to the mouse, or to the keys, on canvas `id`.
-def guiHasMouse(id: Int): Boolean = guiInts[id][pLow] == 1
+def guiHasPointer(id: Int): Boolean = guiInts[id][pLow] == 2
+def guiHasMouse(id: Int): Boolean = guiInts[id][pLow] == 1 || guiHasPointer(id)
 def guiHasKeys(id: Int): Boolean = guiInts[id][pHigh] == 1
 
 export {
@@ -557,8 +601,16 @@ export {
   // keeps the mouse there: a drag goes on outside.
   def onMouse(canvas: Widget, handler: (MouseEvent) => Unit): Unit = {
     val id = guiCanvasOf(canvas)
+    guiClearContacts(id)
     guiOn(id, aMouse, () => handler(guiNextMouse()))
     guiInts[id][pLow] = 1
+  }
+
+  // A single input stream per canvas. Replaces the mouse handler, and vice versa.
+  def onPointer(canvas: Widget, handler: (PointerEvent) => Unit): Unit = {
+    val id = guiCanvasOf(canvas)
+    guiOn(id, aMouse, () => handler(guiNextPointer()))
+    guiInts[id][pLow] = 2
   }
 
   // Call `handler` with each key pressed on a canvas, which takes the keyboard
@@ -582,6 +634,15 @@ export def pressAt(canvas: Widget, x: Int, y: Int): Unit = {
   if(guiHasMouse(id)) {
     guiMouse(id, "press", x, y, "left", 1, 0, 0)
     guiMouse(id, "release", x, y, "left", 1, 0, 0)
+  }
+}
+
+// Replay a pointer sample through the same queue as the platform.
+export def pointerAt(canvas: Widget, event: PointerEvent): Unit = {
+  val id = guiCanvasOf(canvas)
+  if(guiHasPointer(id)) {
+    val mods = guiOne(event.shift) + 2 * guiOne(event.ctrl) + 4 * guiOne(event.alt)
+    guiPointer(id, event.action, event.x, event.y, event.button, event.clicks, event.wheel, mods, event.device, event.pointerId, event.pressure, event.tiltX, event.tiltY)
   }
 }
 

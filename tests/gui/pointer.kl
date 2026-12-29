@@ -1,0 +1,38 @@
+import std.gui
+
+val win = window("Pointer", 320, 240)
+val area = canvas(win, 160, 120)
+val gone = canvas(win, 160, 120)
+val events: Array<PointerEvent> = Array#empty()
+mutable legacy = 0
+onMouse(area, (event) => { legacy += 1 })
+onPointer(area, (event) => { events.push(event) })
+onPointer(gone, (event) => { events.push(event) })
+pressAt(gone, 20, 20)
+remove(gone)
+dragAt(area, 5, 10, 200, 130)
+def sample(action: String, force: Double): Unit = pointerAt(area, PointerEvent {
+  action; x = 10; y = 5; button = "left"; clicks = 1; wheel = 0
+  shift = true; ctrl = false; alt = true; device = "pen"; pointerId = 7
+  pressure = force; tiltX = -0.5; tiltY = null
+})
+sample("press", 0.25)
+sample("drag", 0.5)
+sample("drag", 1.25)
+sample("cancel", 0.5)
+step(false)
+assert(legacy == 0 && events.size() == 7)
+assert(events[0].device == "mouse" && events[0].pointerId == 0 && events[0].tiltX == null)
+assert(events[0].action == "press" && events[0].pressure == 1.0)
+assert(events[1].action == "drag" && events[1].x == 200 && events[1].pressure == 1.0)
+assert(events[2].action == "release" && events[2].y == 130 && events[2].pressure == 0.0)
+assert(events[3].device == "pen" && events[3].pointerId == 7 && events[3].pressure == 0.25)
+assert(events[4].tiltX == -0.5 && events[4].tiltY == null && events[4].pressure == 0.5)
+assert(events[5].shift && !events[5].ctrl && events[5].alt && events[5].pressure == 1.0)
+assert(events[6].action == "cancel" && events[6].pressure == 0.0)
+onMouse(area, (event) => { legacy += 1 })
+pressAt(area, 5, 5)
+step(false)
+assert(legacy == 2 && events.size() == 7)
+close(win)
+println("ok")

@@ -1120,7 +1120,10 @@ def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiMuted == 0 && guiAl
 export def dropFiles(window: Widget, paths: List<String>): Unit = guiFilesFell(guiCheckKind(window, guiWindowKind, "a window"), paths)
 
 def guiForget(id: Int): Unit = {
-  if(guiIsCanvas(guiKind(id))) guiClosingCanvas(id)
+  if(guiIsCanvas(guiKind(id))) {
+    guiClearContacts(id)
+    guiClosingCanvas(id)
+  }
   val kids = Array#fromList(Array#toList(guiKids[id]))
   mutable at = 0
   while(at < kids.size()) {

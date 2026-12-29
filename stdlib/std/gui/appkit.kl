@@ -4082,6 +4082,17 @@ def guiActed(id: Int, kind: Int): Unit = {
 def guiButtonName(number: Long): String = if(number == 0L) "left" else if(number == 2L) "middle" else if(number == 1L) "right" else ""
 
 // The mouse on a view that this library paints.
+extern "/usr/lib/libobjc.A.dylib" def guiTabletPressure(event: Long, name: Long): Float = "objc_msgSend"
+
+def guiAppKitPoint(event: Long, id: Int, action: String, x: Int, y: Int, button: String, clicks: Int, mods: Int): Unit = {
+  // NSTabletPointEventSubtype carries tablet data inside the mouse event.
+  if(guiHasPointer(id) && guiGet(event, "subtype") == 1L) {
+    val tilt = sendForSpot(event, selector("tilt"))
+    val pressure = double(guiTabletPressure(event, selector("pressure")))
+    guiPointer(id, action, x, y, button, clicks, 0, mods, "pen", int(guiGet(event, "deviceID")), pressure, tilt.x, tilt.y)
+  } else guiMouse(id, action, x, y, button, clicks, 0, mods)
+}
+
 def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
   val kind = guiKind(id)
   val what = guiSigned(guiGet(event, "type"))
@@ -4116,10 +4127,10 @@ def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
     }
     if(guiHasMouse(id)) {
       val mods = guiMods(guiGet(event, "modifierFlags"))
-      if(what == 1 || what == 3 || what == 25) guiMouse(id, "press", x, y, guiButtonName(guiGet(event, "buttonNumber")), int(guiGet(event, "clickCount")), 0, mods)
-      else if(what == 2 || what == 4 || what == 26) guiMouse(id, "release", x, y, guiButtonName(guiGet(event, "buttonNumber")), 1, 0, mods)
-      else if(what == 5) guiMouse(id, "move", x, y, "", 0, 0, mods)
-      else if(what == 6 || what == 7 || what == 27) guiMouse(id, "drag", x, y, guiButtonName(guiGet(event, "buttonNumber")), 0, 0, mods)
+      if(what == 1 || what == 3 || what == 25) guiAppKitPoint(event, id, "press", x, y, guiButtonName(guiGet(event, "buttonNumber")), int(guiGet(event, "clickCount")), mods)
+      else if(what == 2 || what == 4 || what == 26) guiAppKitPoint(event, id, "release", x, y, guiButtonName(guiGet(event, "buttonNumber")), 1, mods)
+      else if(what == 5) guiAppKitPoint(event, id, "move", x, y, "", 0, mods)
+      else if(what == 6 || what == 7 || what == 27) guiAppKitPoint(event, id, "drag", x, y, guiButtonName(guiGet(event, "buttonNumber")), 0, mods)
       else if(what == 9) guiMouse(id, "leave", -1, -1, "", 0, 0, 0)
       else if(what == 22) guiWheel(id, view, event, x, y, mods)
     }

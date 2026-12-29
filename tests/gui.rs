@@ -93,6 +93,7 @@ fn widgets_answer_the_same_on_every_system() {
         #[cfg(windows)]
         "gdi_windows",
         "disposal",
+        "pointer",
         #[cfg(windows)]
         "native_host_windows",
         "charts",

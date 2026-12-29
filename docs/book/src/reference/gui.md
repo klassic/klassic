@@ -591,6 +591,23 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
+### Drawing with a pen
+
+Register `onPointer(area, (event) => ...)` to get a `PointerEvent` with the same
+fields plus `device` (`"mouse"`, `"pen"`, `"eraser"` or `"touch"`), `pointerId`,
+`pressure`, `tiltX` and `tiltY`. Track a stroke by ID from `"press"` through
+`"drag"` to `"release"`. Discard an interrupted stroke on `"cancel"`. A mouse
+uses ID 0 and pressure 1 during a press or drag. Pressure runs from 0 to 1
+and falls to 0 on release or cancellation. Tilt ranges from -1 to 1 on each
+axis, or is `null` when unavailable.
+
+Windows reads pen and touch messages and reports capture loss even outside the
+canvas. GTK reads the device and axes of its primary button and motion events
+(ID 1 for a tablet or touch). AppKit reads tablet data embedded in mouse events.
+A driver that supplies only mouse input gets the mouse defaults. The last of
+`onPointer`, `onMouse` and `onPress` registered on a canvas handles the stream.
+Use `pointerAt(area, event)` to replay a sample in a test.
+
 ## Embedding a native child on Windows
 
 On the GUI thread, call `nativeCanvas(area)` on a plain canvas to borrow

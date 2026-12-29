@@ -276,6 +276,10 @@ mutable guiRuler = 0L
 // dark (its version 1809).
 mutable guiAdjustForDpi = 0L
 mutable guiDpiOfWindow = 0L
+mutable guiPointerInfo = 0L
+mutable guiPenInfo = 0L
+extern "" def guiReadPointer(function: Long, pointer: Int, into: Long): Int
+extern "user32.dll" def guiMessageExtra(): Long = "GetMessageExtraInfo"
 mutable guiAllowDark = 0L
 mutable guiAppMode = 0L
 mutable guiFlushMenus = 0L
@@ -397,6 +401,8 @@ def backendStart(): Unit = {
   val themes = getModuleHandleByName("uxtheme.dll")
   guiAdjustForDpi = getProcAddress(user, "AdjustWindowRectExForDpi")
   guiDpiOfWindow = getProcAddress(user, "GetDpiForWindow")
+  guiPointerInfo = getProcAddress(user, "GetPointerInfo")
+  guiPenInfo = getProcAddress(user, "GetPointerPenInfo")
   guiVersion = guiBuild()
   if(guiVersion >= 18362) {
     // They have numbers only: AllowDarkModeForWindow, SetPreferredAppMode and
@@ -6067,6 +6073,44 @@ def guiScrollSays(id: Int, window: Long, message: Int, first: Long, second: Long
 
 def guiMouseMods(): Int = guiModsNow()
 
+// WM_POINTERDOWN implicitly captures the contact until UP or capture loss.
+// Consume the whole pen/touch stream here, leaving mouse promotion to Windows
+// for legacy onMouse handlers and devices that do not report pointer data.
+def guiWindowsPointer(id: Int, window: Long, message: Int, pointer: Int): Boolean = {
+  val before = guiStackTop
+  val info = guiRoom(128L)
+  val kind = if(guiReadPointer(guiPointerInfo, pointer, info) != 0) guiInt32(info) else 0
+  val handled = kind == 3 || kind == 2
+  if(handled) {
+    val pen = kind == 3 && guiPenInfo != 0L && guiReadPointer(guiPenInfo, pointer, info) != 0
+    // On Win64 POINTER_PEN_INFO starts with a 96-byte POINTER_INFO.
+    val flags = guiInt32(info + 12L)
+    val point = info + 32L
+    mapWindowPoints(0L, window, point, 1)
+    val x = guiInt32(point) * 96 / guiDpi
+    val y = guiInt32(point + 4L) * 96 / guiDpi
+    val mask = if(pen) guiInt32(info + 100L) else 0
+    val device = if(kind == 2) "touch" else if(pen && (guiInt32(info + 96L) & 6) != 0) "eraser" else "pen"
+    val action = if(message == 582) "press" else if(message == 583) "release" else if(message == 586) "leave" else if((flags & 4) != 0) "drag" else "move"
+    val pressure = if((mask & 1) != 0) double(guiInt32(info + 104L)) / 1024.0 else guiContactPressure(action)
+    val tiltX: Double? = if((mask & 4) != 0) double(guiInt32(info + 112L)) / 90.0 else null
+    val tiltY: Double? = if((mask & 8) != 0) double(guiInt32(info + 116L)) / 90.0 else null
+    if((flags & 32768) != 0) {
+      guiCancelContact(id, pointer)
+    } else {
+      if(message == 582) {
+        guiKeysSeen = false
+        setFocus(window)
+        ()
+      }
+      val button = if(action == "move" || action == "leave") "" else if((flags & 32) != 0) "right" else "left"
+      guiPointer(id, action, x, y, button, if(message == 581 || message == 586) 0 else 1, 0, guiMouseMods(), device, pointer, pressure, tiltX, tiltY)
+    }
+  }
+  guiStackTop = before
+  handled
+}
+
 def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, second: Long): Long = {
   val numbers = guiInts[id]
   val x = guiLow(second) * 96 / guiDpi
@@ -6075,7 +6119,20 @@ def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, s
   if(message == 15) {
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintCanvas(id, dc, graphics, width, height))
   } else if(message == 20) 1L
-  else if(message == 512) {
+  else if(listens && guiHasPointer(id) && message == 588) {
+    // WM_POINTERCAPTURECHANGED has no POINTER_INFO.
+    guiCancelContact(id, int(first & 65535L))
+    0L
+  } else if(listens && guiHasPointer(id) && guiPointerInfo != 0L && ((message >= 581 && message <= 583) || message == 586) && guiWindowsPointer(id, window, message, int(first & 65535L))) {
+    0L
+  } else if(listens && guiHasPointer(id) && message == 533) {
+    // WM_CAPTURECHANGED can also interrupt a real mouse drag.
+    guiCancelContact(id, 0)
+    0L
+  } else if(listens && guiHasPointer(id) && guiPointerInfo != 0L && message >= 512 && message <= 521 && (guiMessageExtra() & 4294967040L) == 4283520768L) {
+    // MI_WP_SIGNATURE marks a compatibility copy of a pen or touch message.
+    0L
+  } else if(message == 512) {
     // WM_MOUSEMOVE, with MK_LBUTTON, MK_RBUTTON and MK_MBUTTON
     if(numbers[pHot] == 0) {
       numbers[pHot] = 1
@@ -6099,12 +6156,12 @@ def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, s
     val button = if(message <= 515) "left" else if(message <= 518) "right" else "middle"
     val what = (message - 513) % 3
     if(what == 1) {
+      if(listens) {
+        guiMouse(id, "release", x, y, button, 1, 0, guiMouseMods())
+      }
       if(getCapture() == window) {
         releaseCapture()
         ()
-      }
-      if(listens) {
-        guiMouse(id, "release", x, y, button, 1, 0, guiMouseMods())
       }
       // It makes WM_CONTEXTMENU of the right button.
       defWindowProc(window, message, first, second)
