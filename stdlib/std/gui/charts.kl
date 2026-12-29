@@ -366,7 +366,7 @@ private def guiDrawChart(id: Int): Unit = {
     if(!some || size(chart.labels) == 0) {
       val words = guiSay("No data", "データがありません")
       guiPutWords(id, (width - guiChartWide(words, false)) / 2.0, top + (height - top - 16.0) / 2.0, words, toneMuted, false)
-    } else if(chart.kind == guiRingChart) guiDrawRing(chart, width, height) else guiDrawPlot(chart, top, width, height)
+    } else if(chart.kind == guiRingChart) guiDrawRing(at, width, height) else guiDrawPlot(at, top, width, height)
   }
 }
 
@@ -429,9 +429,8 @@ private def guiTidyNumber(value: Double, step: Double): Double = {
 // Where `value` is between `from` and `to`.
 private def guiAlong(plot: GuiPlot, value: Double, from: Double, to: Double): Double = from + (to - from) * (value - plot.low) / (plot.high - plot.low)
 
-// A formatter may remove this chart or another one. Keep the chart itself
-// across the call and look up its current place before saving the plot.
-private def guiDrawPlot(chart: GuiChart, begin: Double, width: Double, height: Double): Unit = {
+private def guiDrawPlot(at: Int, begin: Double, width: Double, height: Double): Unit = {
+  val chart = guiCharts[at]
   val id = chart.id
   val top = guiDrawNames(chart, begin, width)
   val (low, highest) = guiChartRange(chart)
@@ -440,6 +439,7 @@ private def guiDrawPlot(chart: GuiChart, begin: Double, width: Double, height: D
   val step = guiChartStep(high - low, if(lies) int(width / 110.0) else int((height - top) / 44.0))
   val plot = guiPlotOf(chart, top, width, height, step, low, high)
   if(plot.right - plot.left > 20.0 && plot.bottom - plot.top > 20.0) {
+    // A formatter can remove another chart and shift this one's place.
     guiChartPlots[guiChartPlace(id)] = plot
     val write = chart.write
     val count = size(chart.labels)
@@ -697,7 +697,8 @@ private def guiRingPlace(chart: GuiChart): (Double, Double, Double) = {
   (radius + 4.0, top + (height - top) / 2.0, if(radius < 10.0) 10.0 else radius)
 }
 
-private def guiDrawRing(chart: GuiChart, width: Double, height: Double): Unit = {
+private def guiDrawRing(place: Int, width: Double, height: Double): Unit = {
+  val chart = guiCharts[place]
   val id = chart.id
   val write = chart.write
   val values = chart.values[0]
