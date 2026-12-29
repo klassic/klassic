@@ -91,6 +91,49 @@ println(n)
 /// array is still live when the Old lane traces its large set of children.
 #[test]
 fn optional_workers_join_only_a_sustained_old_mark_backlog() {
+    check_mark_backlog(None);
+}
+
+#[test]
+fn worker_limits_cap_helpers_without_stopping_collection() {
+    for limit in 1..=4 {
+        check_mark_backlog(Some(limit));
+    }
+}
+
+#[test]
+fn worker_limits_reject_invalid_counts_and_legacy_collection() {
+    for value in ["0", "5", "256", "-1", "two", ""] {
+        let flag = format!("--gc-workers={value}");
+        let stderr = build_failure_stderr("worker_range", &[&flag], "println(1)");
+        assert!(
+            stderr.contains(&flag) && stderr.contains("1 to 4"),
+            "{stderr}"
+        );
+    }
+    let stderr = build_failure_stderr(
+        "legacy_workers",
+        &["--gc=legacy", "--gc-workers=2"],
+        "println(1)",
+    );
+    assert!(stderr.contains("--gc-workers requires"), "{stderr}");
+}
+
+#[test]
+fn a_single_worker_releases_idle_pages_and_recommits_on_demand() {
+    let gc = run_stats(
+        "single_worker_uncommit",
+        &["--gc-workers=1", "--gc-uncommit-delay-ms=50", "--gc-verify"],
+        CHURN_THEN_IDLE,
+        "98317890\nidle\n",
+    );
+    assert_eq!(gc["reclaim_worker_started"], 0);
+    assert!(gc["uncommitted_pages"] > 0, "{gc:?}");
+    assert!(gc["young_recommitted_pages"] > 0, "{gc:?}");
+    assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+}
+
+fn check_mark_backlog(limit: Option<u8>) {
     let source = r#"
 enum Element { case Entry(value: Int) }
 def read(e: Element): Int = e match { case Entry(n) => n }
@@ -109,11 +152,15 @@ println(read(roots[count - 1]))
 "#;
     let input = write_source("mark_backlog", source);
     let output = temp_path("mark_backlog", if cfg!(windows) { "exe" } else { "bin" });
-    let flags = [
+    let mut flags = vec![
         "--gc-log-format=json",
         "--gc-verify",
         "--gc-hard-max=33554432",
     ];
+    let cap = limit.map(|n| format!("--gc-workers={n}"));
+    if let Some(option) = cap.as_deref() {
+        flags.push(option);
+    }
     let built = build(&flags, &input, &output);
     let _ = fs::remove_file(input);
     assert!(
@@ -130,6 +177,16 @@ println(read(roots[count - 1]))
         assert!(gc["old_marks_completed"] >= 2, "{gc:?}");
         assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
         assert!(gc["committed_bytes"] <= 32 << 20, "{gc:?}");
+        let max = limit.unwrap_or(4);
+        assert_eq!(gc["reclaim_worker_started"], u64::from(max >= 2), "{gc:?}");
+        if max < 3 {
+            assert_eq!(gc["scanner_started"], 0, "{gc:?}");
+            assert_eq!(gc["scanner_copies"], 0, "{gc:?}");
+        }
+        if max < 4 {
+            assert_eq!(gc["mark_extra_started"], 0, "{gc:?}");
+        }
+        assert!(gc["mark_extra_started"] <= gc["scanner_started"], "{gc:?}");
         [
             (gc["scanner_started"], gc["mark_scanner_fields"]),
             (gc["mark_extra_started"], gc["mark_extra_fields"]),

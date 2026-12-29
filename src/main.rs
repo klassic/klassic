@@ -189,6 +189,10 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         eprintln!("error: GC large pages require a direct Linux x86-64 generational build");
         return Err(1);
     }
+    if command.config.gc_workers.is_some() && !direct_generational_build {
+        eprintln!("error: --gc-workers requires a direct --gc=generational build");
+        return Err(1);
+    }
     if command.config.gc_heap_options.is_some() && !direct_generational_build {
         eprintln!("error: GC heap bounds and delayed uncommit require a generational build");
         return Err(1);
@@ -213,6 +217,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         gc_epoch_stress: command.config.gc_epoch_stress,
         gc_hard_max: direct_hard_max,
         gc_soft_max: direct_heap_options.soft_max,
+        gc_workers: command.config.gc_workers,
         gc_live_limit: command.config.gc_live_limit,
         gc_young_rate_limit: command.config.gc_young_rate_limit,
         gc_allocation_rate_limit: command.config.gc_allocation_rate_limit,

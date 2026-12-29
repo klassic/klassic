@@ -50,8 +50,8 @@ pub(crate) fn prepare<E: PortableAsm>(
     let hooks = WorkerHooks {
         spawn: a.create_text_label(),
         spawn_reclaimer: a.create_text_label(),
-        spawn_scanner: Some(a.create_text_label()),
-        spawn_mark_extra: Some(a.create_text_label()),
+        spawn_scanner: (options.geometry.worker_limit >= 3).then(|| a.create_text_label()),
+        spawn_mark_extra: (options.geometry.worker_limit >= 4).then(|| a.create_text_label()),
         clock: options.clock.then(|| Clock {
             spawn: a.create_text_label(),
             entry: a.create_text_label(),

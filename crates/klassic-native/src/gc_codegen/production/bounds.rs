@@ -57,6 +57,12 @@ impl HeapGeometry {
             min_heap: config.gc_min_heap,
             uncommit_delay_ns: config.gc_uncommit_delay_ns,
         })?;
+        if let Some(limit) = config.gc_workers {
+            if !(1..=4).contains(&limit) {
+                return Err(format!("--gc-workers={limit} must be between 1 and 4"));
+            }
+            geometry.worker_limit = limit;
+        }
         geometry.live_limit = config.gc_live_limit;
         geometry.young_rate_limit = config.gc_young_rate_limit;
         geometry.allocation_rate_limit = config.gc_allocation_rate_limit;

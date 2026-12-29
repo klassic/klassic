@@ -115,6 +115,7 @@ pub(crate) struct HeapGeometry {
     /// The requested hard max (the default when none was given).
     pub(super) hard_max: u64,
     pub(super) soft_max: u64,
+    pub(super) worker_limit: u8,
     pub(super) live_limit: u64,
     pub(super) young_rate_limit: u64,
     pub(super) allocation_rate_limit: u64,
@@ -258,6 +259,7 @@ impl HeapGeometry {
             old_trigger_step: (old_half / 8).min(MAX_OLD_TRIGGER / 2),
             hard_max: 0,
             soft_max: 0,
+            worker_limit: 4,
             live_limit: 0,
             young_rate_limit: 0,
             allocation_rate_limit: 0,
