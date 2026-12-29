@@ -1,0 +1,71 @@
+import std.encoding.{fromBase64, fromHex}
+import std.image
+import std.result.{attempt, isErr}
+
+// Check both sides of the GIF alpha threshold. The transparent corner
+// carries non-zero RGB to exercise lossless encoders.
+val rgba = Image { width = 2; height = 2; pixels = fromHex("c80103000e211f7f2a13a180f5ca85ff") }
+val binary = fromHex("00000000000000002a13a1fff5ca85ff")
+foreach(bytes in [encodeWebp(rgba), encodeGif(rgba), encodeTiff(rgba)]) {
+  val format = imageFormat(bytes)
+  val expected = if(format == "gif") binary else rgba.pixels
+  val img = decodeImage(bytes, most = 4)
+  assert(img.width == 2 && img.height == 2 && img.pixels == expected)
+  println("#{format} #{imageSize(bytes)}")
+  println(attempt(() => decodeImage(bytes, most = 3).width))
+  assert(isErr(attempt(() => decodeImage(bytes.slice(0, 12)))))
+}
+
+// Independent encoders (FFmpeg/libwebp and FFmpeg/TIFF). VP8L normalized
+// the RGB of the transparent corner to zero. VP8 has a separate ALPH chunk.
+val vp8l = fromBase64("UklGRj4AAABXRUJQVlA4TDIAAAAvAUAAEB8gECCs+A/wpUYgQChQ4H/GlECAcOJVqxABQcHyrgeQ6roHsgHKVGEW0f/YAQ==")
+assert(decodeImage(vp8l).pixels == fromHex("000000000e211f7f2a13a180f5ca85ff"))
+val lossy = fromBase64("UklGRloAAABXRUJQVlA4WAoAAAAQAAAAAQAAAQAAQUxQSAUAAAAAAH+A/wBWUDggLgAAAJABAJ0BKgIAAgACADQllAAC50YUgADif8HmfhNf0+l/W4pfa96KBJf1aTRygAA=")
+val photo = decodeImage(lossy)
+foreach(i in [3, 7, 11, 15]) assert(photo.pixels[i] == rgba.pixels[i])
+assert(photo.at(1, 1).red > 210 && photo.at(1, 0).red < 50)
+assert(isErr(attempt(() => decodeImage(lossy, most = 3))))
+lossy[24] = 0B
+assert(isErr(attempt(() => imageSize(lossy)))) // canvas too small
+lossy[20] = 2B
+println(attempt(() => decodeImage(lossy).width)) // animation flag
+val deflated = fromBase64("SUkqAEYAAAB4nDvByMzApyhfryW8sOHrqdb/ACTfBjsIAAgACAAIAEgAAAABAAAASAAAAAEAAABMYXZjNjMuMjQuMTAwAA8A/gAEAAEAAAAAAAAAAAEEAAEAAAACAAAAAQEEAAEAAAACAAAAAgEDAAQAAAAgAAAAAwEDAAEAAACygAAABgEDAAEAAAACAAAAEQEEAAEAAAAIAAAAFQEDAAEAAAAEAAAAFgEEAAEAAAACAAAAFwEEAAEAAAAYAAAAGgEFAAEAAAAoAAAAGwEFAAEAAAAwAAAAKAEDAAEAAAACAAAAMQECAA4AAAA4AAAAUgEDAAEAAAACAAAAAAAAAA==")
+assert(decodeImage(deflated).pixels == rgba.pixels)
+
+// The second GIF frame adds green to the right of the first red dot.
+val gif = fromBase64("R0lGODlhAgABAIAAAP8AAAD/ACwAAAAAAQABAAACAkQBACwBAAAAAQABAAACAkwBADs=")
+assert(decodeImage(gif).pixels == fromHex("ff0000ff00000000"))
+assert(isErr(attempt(() => decodeImage(gif, most = 1)))) // whole canvas, not just this frame
+gif[4] = 55B
+assert(imageFormat(gif) == "gif") // GIF87a
+gif[6] = 255B
+gif[7] = 255B
+gif[8] = 255B
+gif[9] = 255B
+println(attempt(() => decodeImage(gif).width)) // product overflows Int
+
+// Two big-endian TIFF directories. The first page is a rotated gray strip.
+val pages = fromBase64("TU0AKgAAAAgACAEAAAMAAAABAAIAAAEBAAMAAAABAAEAAAECAAMAAAABAAgAAAEDAAMAAAABAAEAAAEGAAMAAAABAAEAAAERAAQAAAABAAAAbgESAAMAAAABAAYAAAEXAAMAAAABAAIAAAAAAHEBgAAACAEAAAMAAAABAAIAAAEBAAMAAAABAAEAAAECAAMAAAABAAgAAAEDAAMAAAABAAEAAAEGAAMAAAABAAEAAAERAAQAAAABAAAA1wESAAMAAAABAAYAAAEXAAMAAAABAAIAAAAAAAACgQA=")
+val page = decodeImage(pages)
+assert(page.width == 1 && page.height == 2 && page.pixels == fromHex("010101ff808080ff"))
+println(imageSize(pages))
+
+// More opaque colors than fit alongside the transparent palette entry.
+// The indices also cross the GIF LZW code-width and sub-block boundaries.
+val gradient = newImage(17, 16)
+mutable i = 1
+while(i < 272) {
+  gradient.put(i % 17, i / 17, Pixel { red = (i % 17) * 15; green = (i / 17) * 16; blue = 0; alpha = 255 })
+  i += 1
+}
+val reduced = decodeImage(encodeGif(gradient))
+assert(reduced.at(0, 0).alpha == 0)
+assert(reduced.at(16, 15).alpha == 255 && reduced.at(16, 15).green > 210)
+assert(decodeImage(encodeWebp(gradient)).pixels == gradient.pixels)
+
+// Invalid RGBA data must fail before an encoder reads pixels.
+val bad = Image { width = 3; height = 2; pixels = rgba.pixels }
+assert(isErr(attempt(() => encodeWebp(bad))))
+assert(isErr(attempt(() => encodeGif(bad))))
+assert(isErr(attempt(() => encodeTiff(bad))))
+println("ok")

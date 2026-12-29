@@ -2216,7 +2216,7 @@ memory and is smaller than 2 GB.
 
 ## std.image
 
-Read, edit and write PNG, JPEG and BMP images.
+Read, edit and write PNG, JPEG, BMP, GIF, TIFF and WebP images.
 
 ```kl
 import std.image
@@ -2229,20 +2229,35 @@ println(imageSize(bytes))                            // (300, 200)
 println(decodeImage(encodePng(small)).at(0, 0))      // Pixel { red = 40; green = 90; blue = 160; alpha = 255 }
 ```
 
-- `readImage(path)` and `writeImage(path, image)` work with files. `decodeImage`,
-  `encodePng`, `encodeBmp` and `encodeJpeg` work with bytes. PNG keeps transparency. JPEG is smaller for
-  photos, and `quality`, 1 to 100, says how small.
-- `imageFormat(bytes)` returns `"png"`, `"jpeg"`, `"bmp"` or `""` for an unknown format.
-  The BMP reader accepts uncompressed Windows 24-bit BGR and 32-bit BGRX rows in
+- `readImage(path)` and `decodeImage(bytes)` identify the format from the file signature.
+  `imageFormat(bytes)` returns `"png"`, `"jpeg"`, `"bmp"`, `"gif"`, `"tiff"`, `"webp"`
+  or `""` for an unknown signature. `imageSize(bytes)` reads dimensions without decoding pixels.
+- `writeImage(path, image)` selects the encoder by the file extension, ignoring case.
+  Each encoder also returns bytes directly. `encodePng(image)` keeps transparency.
+  `encodeJpeg(image, quality)` produces photos with adjustable quality from 1 to 100.
+  Only JPEG (`.jpg` or `.jpeg`) uses the `quality` argument of `writeImage`.
+- `encodeWebp(image)` writes a lossless `.webp` (VP8L) with up to 16384 pixels on each
+  side and full RGBA. The reader accepts static VP8L and lossy VP8 with optional
+  alpha. Both `imageSize` and `decodeImage` reject animated WebP.
+- `encodeGif(image)` writes one `.gif` frame with at most 256 palette entries.
+  Alpha below 128 becomes transparent, and all other pixels become opaque.
+  The reader draws the first frame on the logical screen with transparent pixels
+  outside the frame. The pixel limit applies to that whole screen.
+- `encodeTiff(image)` writes one uncompressed RGBA page (`.tif` or `.tiff`).
+  The reader returns the first page in its display orientation. It accepts
+  classic TIFF strips with interleaved unsigned samples (grayscale, palette or
+  RGB, including alpha), uncompressed or compressed with PackBits, LZW or Deflate.
+  Tiled TIFF and BigTIFF are unsupported.
+- The BMP reader accepts uncompressed Windows 24-bit BGR and 32-bit BGRX rows in
   either order. A 32-bit bitmap with explicit BGRA channel masks retains its alpha.
   `encodeBmp(image)` and `writeImage("picture.bmp", image)` produce 24-bit BMP
   files with transparent areas composited over white.
 - `encodeDib(image)` produces a packed 32-bit Windows DIBV5 with straight alpha.
   `decodeDib(bytes, most)` accepts packed DIBs without the BMP file header,
   including the 24-bit and 32-bit formats used for clipboard exchange.
-- `most` limits how many pixels an image may have, 100 million unless you say otherwise.
-  Set it lower for files from outside: a small file can claim to be a very large image.
-  `imageSize(bytes)` finds the size without reading the image.
+- `readImage(path, most)` and `decodeImage(bytes, most)` check the pixel count
+  before allocating a pixel buffer. The default is 100 million. Set it lower
+  for files from outside, for example `decodeImage(bytes, most = 2000000)`.
 - `resize`, `fit`, `crop`, `turn` (by 90, 180 or 270 degrees), `mirror`, `flip` and `gray`
   answer a new image; `put` and `draw`, which puts one image on another, change the image.
 - `image.pixels` has four bytes for each pixel, red, green, blue and how opaque it is, row
