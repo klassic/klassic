@@ -26,7 +26,7 @@ static void load_clone(LoadFixture *d,const LoadFixture *s){memcpy(d,s,sizeof(*d
 }
 static void load_check(const LoadFixture *before,const LoadFixture *after,uint64_t result){
     LoadFixture e;memcpy(&e,before,sizeof(e));
-    if(result==GC_ROOT_OK){uint64_t next=atomic_load((const _Atomic uint64_t *)(before->field.heap+48+before->q.byte_offset));
+    if(result==GC_ROOT_OK){uint64_t next=atomic_load((const _Atomic uint64_t *)before->field.heap+store_word_index(48+before->q.byte_offset));
         e.entries[e.journal.top%3]=(RootChange){atomic_load(&e.cells[0].value),next,e.segment.scope,atomic_load(&e.field.ctx.adopted_phase)};
         e.journal.top++;atomic_store(&e.journal.published,e.journal.top);atomic_store(&e.cells[0].value,next);
         atomic_fetch_add(&e.field.ctx.root_revision,1);

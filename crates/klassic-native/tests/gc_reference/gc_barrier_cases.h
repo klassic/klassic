@@ -12,6 +12,13 @@ typedef struct {
     DescriptorRegistry registry;TypeDescriptor descriptor;_Atomic uint64_t slots[2];uint64_t bitmap;
     MarkRecord record;BarrierEntry satb[3],remembered[3];_Alignas(16) unsigned char heap[8192];
 } StoreFixture;
+/* Index the aligned heap in atomic words. Adding a dynamic byte offset
+ * to a char pointer loses the alignment information in Clang. */
+static inline size_t store_word_index(uint64_t offset){
+    const size_t word=sizeof(_Atomic uint64_t);
+    assert(offset%word==0 && offset<=sizeof(((StoreFixture *)0)->heap)-word);
+    return offset/word;
+}
 static const uint64_t store_pointers[]={offsetof(StoreFixture,q.scope),offsetof(StoreFixture,q.page),offsetof(StoreFixture,q.registry),
     offsetof(StoreFixture,scope.context),offsetof(StoreFixture,scope.held),offsetof(StoreFixture,ctx.satb.entries),offsetof(StoreFixture,ctx.remembered.entries),
     offsetof(StoreFixture,page.heap_base),offsetof(StoreFixture,registry.slots),offsetof(StoreFixture,descriptor.fixed_bitmap),offsetof(StoreFixture,slots)+8,offsetof(StoreFixture,heap)+32};
@@ -50,7 +57,7 @@ static void store_check(const StoreFixture *before,const StoreFixture *after,uin
     if(status==GC_STORE_OK){uint64_t mask=store_mask(before);
         if(mask&1){e.satb[e.ctx.satb.top%3]=e.q.satb;e.ctx.satb.top++;atomic_store(&e.ctx.satb.published,e.ctx.satb.top);}
         if(mask&2){e.remembered[e.ctx.remembered.top%3]=e.q.remembered;e.ctx.remembered.top++;atomic_store(&e.ctx.remembered.published,e.ctx.remembered.top);}
-        e.q.transferred=mask;atomic_store((_Atomic uint64_t *)(e.heap+48+e.q.byte_offset),e.q.desired);
+        e.q.transferred=mask;atomic_store((_Atomic uint64_t *)e.heap+store_word_index(48+e.q.byte_offset),e.q.desired);
     }
     assert(!memcmp(&e,after,sizeof(e)));
 }

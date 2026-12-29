@@ -81,7 +81,7 @@ static void gc_run_guarded_store_moves(GuardedStorer store,GuardedHealer heal_st
             atomic_store(&f.ctx.adopted_phase,set.epoch);
             SourceAccessRequest reader={(uintptr_t)&f.ctx,canonical,28,0,0};
             assert(access(&destination_cell,&reader,GC_SA_ENTER)==GC_SA_OK);
-            assert(atomic_load_explicit((_Atomic uint64_t *)(f.heap+scan.offset),memory_order_acquire)==f.q.desired);
+            assert(atomic_load_explicit((_Atomic uint64_t *)f.heap+store_word_index(scan.offset),memory_order_acquire)==f.q.desired);
             assert(access(&destination_cell,&reader,GC_SA_EXIT)==GC_SA_OK);
             scan.keep=cycle==0;assert(inventory(&pages,&work,GC_RI_ACK)==GC_RS_OK);
             assert(inventory(&pages,&work,GC_RI_CHECK)==GC_RS_EMPTY);

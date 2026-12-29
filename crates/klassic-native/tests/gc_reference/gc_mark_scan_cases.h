@@ -19,7 +19,7 @@ static void mark_scan_fixture(MarkScanFixture *f,unsigned length,unsigned capaci
     f->desc=(TypeDescriptor){.id=1,.alignment=8,.element_bytes=8,.element_bitmap=(uintptr_t)&f->bitmap,.element_bitmap_words=1};
     atomic_store(&f->descriptors[1],(uintptr_t)&f->desc);
     ObjectHeader *h=(ObjectHeader *)(f->heap+16);h->mark_record=(uintptr_t)&f->r;h->descriptor_id=1;h->payload_bytes=length*8;atomic_store(&h->state,GC_OBJECT_PUBLISHED);
-    for(unsigned i=0;i<length;i++)atomic_store((_Atomic uint64_t *)(f->heap+48+i*8),i%3?((uint64_t)(i+1)<<20)|0x1510:0);
+    for(unsigned i=0;i<length;i++)atomic_store((_Atomic uint64_t *)(f->heap+48)+i,i%3?((uint64_t)(i+1)<<20)|0x1510:0);
     memset(f->locations,0xcd,sizeof(f->locations));
     memset(f->output,0xab,sizeof(f->output));f->s=(MarkScan){(uintptr_t)&f->j,(uintptr_t)f->heap,(uintptr_t)&f->registry,(uintptr_t)f->output,capacity,55,66,77,0};
 }
