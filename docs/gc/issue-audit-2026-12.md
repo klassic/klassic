@@ -188,9 +188,19 @@ survivor cohorts the active Young page counts were 256, 450, 450, 256,
 Use the [current capability table](g01-g15-status.md) for termination,
 relocation, native calls and handle lifetimes. The old branch's actor
 tests cannot establish those properties for the current code.
-The [three-OS performance run](https://github.com/klassic/klassic/actions/runs/49041889846)
-passed on GitHub-hosted runners. The [report](latency-report.md)
-separates time stopped from time to safepoint and individual mutator
-parks. Some p99.9 park times exceeded 1 ms. The [pause audit](pause-bound-argument.md)
-records the remaining bounds to establish. No hosted smoke test or
-single-machine replay supplies the complete dedicated-host matrix.
+The [deterministic model and sanitizer jobs](https://github.com/klassic/klassic/actions/runs/52461233456)
+ran separate ASan with UBSan and TSan builds of
+`gc_atomic_emitted_code_two_threads`. TSan found conflicting accesses in
+two C test fixtures during development. The fixtures now synchronize
+those accesses. There are no suppressions. Instrumentation covers the C
+reference code. Direct machine instructions are exercised by native tests,
+including the poison, stress and verification combinations and the
+one-, two- and eight-mutator programs. The [ordering review](ordering-review-2026-12.md)
+records the publication and retirement rules.
+
+The [0.16.0 report](release-0.16.0.md) includes the three hosted systems
+and the owner's Windows and WSL2 reference machine. All 60 conditions have
+at least 10,000 stops after warmup. See the report for the much longer
+individual waits and the legacy throughput comparison. The
+[pause analysis](pause-bound-argument.md) records the remaining limits
+on a structural argument. The existing default on direct builds is unchanged.

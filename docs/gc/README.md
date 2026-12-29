@@ -11,8 +11,9 @@ The generational collector has Young and Old generations, runs managed
 code on several OS threads, marks concurrently, can reclaim Young objects
 while an Old mark is running, and can evacuate sparse Old pages while
 mutators allocate. Full collections can still occur under allocation
-pressure. None of the fifteen G01-G15 capabilities is certified complete
-yet.
+pressure. See the [capability table](g01-g15-status.md) for tests and
+limits, and the [0.16.0 measurements](release-0.16.0.md) for stop times,
+allocation stalls, memory and throughput.
 
 The original G01-G15 specification, `klassic-generational-zgc-instructions.md`,
 was removed from the tree on 2026-12-21. When a document here cites "the

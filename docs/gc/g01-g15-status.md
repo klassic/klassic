@@ -3,7 +3,7 @@
 The [December 29 issue audit](issue-audit-2026-12.md) records which
 historical branches and tests apply to the current direct collector.
 
-Date: 2026-10-23; pause-latency update 2026-12-06 (see
+Updated 2026-12-29. Earlier pause-latency update 2026-12-06 (see
 [pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); mutator threads
 and weak handles 2026-12-07. The production path is selected by
 `--gc=generational` and is the default for direct Linux x86-64, Windows x86-64,
@@ -31,19 +31,19 @@ does not count here.
 | G12 | Adaptive control, many workers | met | The director uses smoothed allocation rate, cycle duration and remaining space to start work. `collect.rs` chooses a promotion age of 1 through 4 from survivor cohorts and post-snapshot allocation. It lowers the age on overflow and requires an extra page of headroom to raise it. Without a validated cut the 50% and 75% Old occupancy thresholds apply. `young_size.rs` grows active Young space for copying and allocation demand and ignores reductions below one eighth. `--gc-workers=1..4` caps the worker pool. The scanner and extra marker join Old tracing after two consecutive cycles with at least 128 and 192 queued objects respectively, then park when idle. | `worker_limits_cap_helpers_without_stopping_collection`, `a_single_worker_releases_idle_pages_and_recommits_on_demand`, `optional_workers_join_only_a_sustained_old_mark_backlog`, `scanner_joins_a_sustained_mark_backlog_and_parks_when_idle`, `tenuring_requires_headroom_to_raise_the_threshold_after_a_burst`, `young_capacity_ignores_small_dips_and_tracks_sustained_demand`, `old_pressure_delays_promotion_across_young_cycles`, `mark_trigger_adjusts_with_headroom_and_has_bounds`, `young_flip_starts_before_exhaustion_when_prediction_is_due`, [worker and capacity measurements](issue-audit-2026-12.md#heap-pressure-and-helpers-680) | The scanner requires four visible CPUs and the fourth worker five. The OS pool is created at startup and active participation varies by backlog. Adaptive sizing stays within generation reserves. An explicit lower soft max or uncommit policy fixes the physical sizes while occupancy adjusts scheduling targets. A shared physical pool remains separate work. |
 | G13 | Native boundary | met for #681 | Linux, Windows and Mach-O mutators publish a blocked state for sleep, stdin, file reads and writes, and, when the program can spawn mutators, every program-output write: literal, integer, Double, Boolean, unit, interpolated, collection, record and enum fragments on all three direct targets, plus program-level fatal diagnostics. The bytes a blocked write hands the kernel live in rodata, fixed runtime buffers or native stack buffers; heap strings can use the chunked writer, which roots and re-reads its owner after each blocked chunk. The Linux, Windows and macOS regular-file writers can instead pin a Young or Old string for one write. A live pin defers a semispace flip outside the stop. Mach-O copies pathname arguments to native stack buffers for blocking file operations. Joining and waiting for the registry gate publish blocked states too. Internal strong handles use a shared table of RootCells scanned by the normal budgeted root cursor. Release publishes the old referent for active SATB marking. Collector-internal fatal diagnostics, the stack-overflow handler and the exit-time GC report stay raw writes because they do not run as an ordinary mutator. | `blocked_stdin_does_not_hold_up_a_collection`, `blocked_integer_output_does_not_hold_up_a_collection`, `blocked_literal_output_does_not_hold_up_a_collection`, `blocked_stderr_does_not_hold_up_a_collection`, `opening_a_fifo_by_a_managed_path_does_not_hold_up_a_collection`, `generational_prints_multi_chunk_heap_strings`, `a_thread_runs_while_the_main_program_sleeps`, `blocked_double_output_does_not_hold_up_a_collection`, `blocked_boolean_and_unit_output_does_not_hold_up_a_collection`, `blocked_heap_string_output_does_not_hold_up_a_collection`, `blocked_interpolated_output_does_not_hold_up_a_collection`, `blocked_collection_output_does_not_hold_up_a_collection`, `a_strong_handle_keeps_its_referent_across_relocation`, `heap_strings_use_scoped_pins_when_writing_a_regular_file`, `a_foreign_linux_thread_attaches_allocates_and_restores_native_tls`, `a_pinned_semispace_waits_before_stopping_mutators`, `native_callbacks_keep_their_roots_while_other_threads_collect` | Other descriptor types use the rooted native-buffer writer. Semispace flips wait for their pins to release, so they do not evacuate unpinned pages during that wait. Shutdown closes foreign admission under the registry gate before waiting for existing owners. The internal Linux x86-64 attach/detach leaves register an existing OS thread for GC runtime calls and restore its native FS base. The Windows x86-64 leaves use and clear a dedicated TLS slot, verified by `gc_windows_foreign_thread_attaches_and_clears_its_klassic_tls`. The arm64 Mach-O leaves register an existing pthread for GC runtime calls via the x28 mutator context. The native pthread probe runs on macOS arm64. The internal strong table is limited to 4096 reserved slots. |
 | G14 | Runtime weak handles | met for #681 | `production/weak.rs`: a table of generation-tagged handles that maps 4096-entry chunks on demand under the registry gate. Weak reads honor completed marks before turning a referent into a strong reference. Relocation close processes up to 128 weak entries per stop in parallel programs, holding mark bits and forwarding state between stops. Cleared entries go on a free list for constant-time allocation. The handles are a runtime-internal API: `weakRef`, `weakGet`, `weakAlive` and `Weak<a>` were removed from the language on 2026-12-08, and the table is exercised by machine-code harness tests. | `weak_lookup_honors_the_completed_mark_before_the_table_is_swept`, `young_flip_keeps_a_post_cut_referent_when_it_interrupts_weak_sweeping`, `a_large_raw_allocation_reuses_a_cleared_old_extent_without_reviving_its_weak_handle`, `weak_table_grows_across_chunks_and_reuses_a_retired_slot`, `another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle` | The directory supports up to 1024 chunks. Direct managed referents include enums, nominal records and heap strings. Reference queues, finalizers and soft/phantom strengths remain open. The evaluator retains referents. |
-| G15 | Backend parity and diagnostics | partial | The direct Linux, Windows and Mach-O paths launch GC workers and share JSON summaries and versioned Young, Old-only, and Full relocation phase records. `reclaim_worker_started` and `reclaim_worker_pages` report the second worker's startup and completed nonempty pages; `young_bind_zeroed_bytes` reports Young payload zeroed when a page is bound. `--gc-pause-samples` separately records time to safepoint, global stopped intervals and park and allocation stall intervals by mutator slot. `--gc-verify` checks headers and colored references at exit. [#799](https://github.com/klassic/klassic/pull/799) retired C/LLVM executable generation. The C reference remains for conformance tests. | `an_unexpected_rejection_keeps_the_failing_elf_for_replay`, `generational_emits_each_global_stop_sample`, `allocating_mutator_can_pause_a_busy_mutator_without_sleep`, `windows_generational_emits_a_json_summary`, `aarch64_generational_emits_a_json_summary`, `heap_verification_rejects_a_reference_to_an_aligned_object_interior`, `collections_preserve_record_and_enum_results`, `collections_preserve_stdout_and_language_error` | CI runs the deterministic model and direct poison/stress/verify checks. The historical C sanitizer jobs and the remaining section 11 matrix are documented in the [issue audit](issue-audit-2026-12.md). |
+| G15 | Backend parity and diagnostics | met for #682 | The direct Linux, Windows and Mach-O paths launch GC workers and share JSON summaries and versioned Young, Old-only, and Full relocation phase records. `reclaim_worker_started` and `reclaim_worker_pages` report the second worker's startup and completed nonempty pages; `young_bind_zeroed_bytes` reports Young payload zeroed when a page is bound. `--gc-pause-samples` separately records time to safepoint, global stopped intervals and park and allocation stall intervals by mutator slot. `--gc-verify` checks headers and colored references at exit. [#799](https://github.com/klassic/klassic/pull/799) retired C/LLVM executable generation. The C reference remains for conformance tests. | `an_unexpected_rejection_keeps_the_failing_elf_for_replay`, `generational_emits_each_global_stop_sample`, `allocating_mutator_can_pause_a_busy_mutator_without_sleep`, `windows_generational_emits_a_json_summary`, `aarch64_generational_emits_a_json_summary`, `heap_verification_rejects_a_reference_to_an_aligned_object_interior`, `collections_preserve_record_and_enum_results`, `collections_preserve_stdout_and_language_error` | The [release measurements](release-0.16.0.md) cover direct ELF, PE and Mach-O. See the [issue audit](issue-audit-2026-12.md) for the C sanitizer scope and the distinction between pause and stall tails. |
 
 ## Counts
 
-Met: 14 (G01-G14). Partial: 1 (G15). Open: 0.
+Met for the current direct targets: 15. Partial: 0. Open: 0.
+The gap column records limits of each implementation.
 
 ## Linux x86-64 acceptance
 
 The direct backend is the Linux baseline. Direct ELF, PE and Mach-O builds
 default to the generational collector. `--gc=legacy` selects the legacy
-collector, and `--gc-poison` selects it when no collector is specified.
-To require the generational collector, pass `--gc=generational` or a
-generational-only diagnostic flag.
+collector. On these targets `--gc-poison` preserves the selected collector,
+including the generational default.
 
 Run the [allocation fixture](repro/linux-mutator-acceptance.kl) through the
 normal build command and give its executable one, two or eight arguments.
@@ -254,19 +254,12 @@ with the background marker.
 
 ## What this does not claim
 
-Pause latency has been measured on one shared machine (2026-12-06,
-[pause-latency-2026-12-06.md](pause-latency-2026-12-06.md)); that is not the
-spec section 11 matrix (dedicated machine, three platforms, 10,000-sample
-percentiles, throughput and memory baselines). The mutator still pauses for
-the flip and for whatever an earlier phase,
-reclamation job or mark cycle left unfinished when the next collection
-arrives. The ticket lock remains for pauses, phase finish and the SATB slow
-paths (heap fields and frame roots). Throughput under `--gc=generational`
-was several times below the legacy collector's and is within about 10-20 %
-of it on the three larger latency workloads since 2026-12-07 (same
-document). The spec's final completion report
-(section 12) cannot be filed until every row is met with a named test and a
-measurement.
+The [0.16.0 measurements](release-0.16.0.md) use the reference development
+machine and three hosted systems. The stop-time objective applies to p99.9.
+Individual stops, time to safepoint, mutator parks and allocation stalls can
+exceed a millisecond. The [pause analysis](pause-bound-argument.md) describes
+what can still run while the program is stopped. The single-mutator control
+also records a throughput cost on macOS compared with the legacy collector.
 
 The CI workflow accepts `gc_baseline` together with `gc_performance` to build
 two revisions and alternate the same workload on a single Apple Silicon
@@ -315,16 +308,11 @@ and Windows x86-64. This exercises the C ABI. The C compiler backend was
 retired in #799. The table limits and semispace pin policy in the rows above
 still apply.
 
-## Next in order of dependency
+## Further work
 
-1. G05/G06/G07: validate encoded object starts, adopt mark and remembered
-   epochs, and track remembered-slot remapping during independent Old relocation.
-2. G03/G04/G09: represent page liveness, select a partial relocation set,
-   and let multiple workers mark and relocate independently.
-3. G02/G13/G14: reduce pause work for weak processing, grow the strong
-   handle table on demand and narrow pin exclusions to individual pages.
-4. G10/G11/G12: share page capacity across generations, add relocation and
-   allocation pacing controls, then run the section 11 matrix and audit.
+The [shared pool plan](shared-pool-plan.md) describes moving more capacity
+between generations. Other possible improvements are narrower pin exclusions
+and a lower allocation-stall tail under bursts.
 
 ## Direct executable acceptance
 
@@ -389,6 +377,6 @@ The captured stop totals were 219,298 on Linux x86-64, 78,569 on Windows
 x86-64, and 45,725 on macOS arm64. The optional buffer now holds 524,288
 stops. The same reporter passed locally under WSL2 with all 167,081 stops
 and 131,283 park samples recorded. Its stopped p99.9 was 10.4 us and the
-maximum was 60.2 us. The hosted rerun and dedicated-host qualification
-are tracked separately.
+maximum was 60.2 us. The [release report](release-0.16.0.md) gives the later hosted
+and reference-machine results.
 
