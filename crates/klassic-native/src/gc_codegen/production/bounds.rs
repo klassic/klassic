@@ -60,6 +60,9 @@ impl HeapGeometry {
         geometry.live_limit = config.gc_live_limit;
         geometry.young_rate_limit = config.gc_young_rate_limit;
         geometry.allocation_rate_limit = config.gc_allocation_rate_limit;
+        if config.gc_pause_samples {
+            geometry = geometry.with_sample_buffers()?;
+        }
         Ok(geometry)
     }
 

@@ -154,8 +154,25 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     let mut stopped = 0;
     let mut safepoint = 0;
     let mut parks = 0;
+    let mut stalls = 0;
+    let mut stall_total = 0;
+    let mut stall_max = 0;
     for event in events {
         if event.starts_with(r#"{"collector":"generational","event":"cycle","#) {
+            continue;
+        }
+        if let Some(stall) =
+            event.strip_prefix(r#"{"collector":"generational","event":"stall","mutator_slot":"#)
+        {
+            let (slot, duration) = stall
+                .strip_suffix('}')
+                .and_then(|fields| fields.split_once(r#", "stall_ns":"#))
+                .expect("allocation stall sample");
+            assert!(slot.parse::<u64>().expect("mutator slot") < 64);
+            let duration = duration.parse::<u64>().expect("stall duration");
+            stalls += 1;
+            stall_total += duration;
+            stall_max = stall_max.max(duration);
             continue;
         }
         if let Some(park) =
@@ -189,6 +206,11 @@ fn assert_pause_samples(stderr: &str) -> u64 {
     assert_eq!(summary["stopped_total_ns"], stopped);
     assert_eq!(summary["park_samples_dropped"], 0);
     assert_eq!(summary["park_samples"], parks);
+    assert_eq!(summary["stall_samples_dropped"], 0);
+    assert_eq!(summary["stall_samples"], stalls);
+    assert_eq!(summary["stalls"], stalls);
+    assert_eq!(summary["total_stall_ns"], stall_total);
+    assert_eq!(summary["max_stall_ns"], stall_max);
     assert!(count > 0);
     parks
 }
@@ -197,6 +219,7 @@ fn assert_pause_samples(stderr: &str) -> u64 {
 fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
     let log = concat!(
         r#"{"collector":"generational","event":"summary","collections":1,"pauses":1,"min_pause_ns":4000,"max_pause_ns":4000,"#,
+        r#""stall_samples_dropped":0,"stall_samples":1,"stalls":1,"total_stall_ns":15,"max_stall_ns":15,"#,
         r#""pause_samples":1,"pause_samples_dropped":0,"global_stops":1,"safepoint_total_ns":2000,"stopped_total_ns":4000,"park_samples":2,"park_samples_dropped":0}"#,
         "\n",
         r#"{"collector":"generational","event":"pause","safepoint_ns":2000, "stopped_ns":4000}"#,
@@ -204,6 +227,8 @@ fn pause_samples_count_parks_shorter_than_the_clock_resolution() {
         r#"{"collector":"generational","event":"park","mutator_slot":1, "park_ns":0}"#,
         "\n",
         r#"{"collector":"generational","event":"park","mutator_slot":2, "park_ns":5000}"#,
+        "\n",
+        r#"{"collector":"generational","event":"stall","mutator_slot":1, "stall_ns":15}"#,
         "\n",
     );
     assert_eq!(assert_pause_samples(log), 2);

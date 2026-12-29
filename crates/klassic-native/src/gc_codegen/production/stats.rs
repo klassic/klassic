@@ -59,6 +59,14 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("pages_used", RT_PAGES_USED),
         ("pretouched_bytes", RT_PRETOUCHED_BYTES),
         ("committed_bytes", uncommit::COMMITTED),
+        (
+            "heap_reserved_bytes",
+            offset_of!(Runtime, heap_reserved_bytes),
+        ),
+        (
+            "metadata_reserved_bytes",
+            offset_of!(Runtime, metadata_reserved_bytes),
+        ),
         ("reserve_bytes", reserve::BYTES),
         ("reserve_phases", reserve::PHASES),
         ("reserve_used_max", reserve::USED_MAX),
@@ -260,6 +268,11 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("max_finish_ns", RT_PAUSE_MAX_FINISH),
         ("max_quantum_ns", RT_PAUSE_MAX_QUANTUM),
         ("stalls", RT_STALL_COUNT),
+        ("stall_samples", offset_of!(Runtime, stall_sample_len)),
+        (
+            "stall_samples_dropped",
+            offset_of!(Runtime, stall_samples_dropped),
+        ),
         ("total_stall_ns", RT_STALL_TOTAL),
         ("max_stall_ns", RT_STALL_MAX),
         ("max_young_stall_ns", offset_of!(Runtime, young_stall_max)),

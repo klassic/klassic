@@ -829,7 +829,7 @@ pub fn usage() -> String {
        --gc-verify        : validate generational heap invariants\n\
        --gc-poison        : force slow field barriers in a direct generational build\n\
        --gc-epoch-stress  : start direct generational GC epochs near their 32-bit wrap (diagnostic)\n\
-       --gc-pause-samples : record individual pauses in a direct generational build\n\
+       --gc-pause-samples : record individual stops, parks and allocation stalls\n\
        --gc-hard-max=<bytes> : generational heap size; direct builds accept 33554432 (32 MiB)\n\
                           to 17179869184 (16 GiB) and default to 4 GiB\n\
        --gc-soft-max=<bytes> : start concurrent marking earlier to stay below this size\n\

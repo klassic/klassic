@@ -149,9 +149,10 @@ const fn round_up(value: u64, align: u64) -> u64 {
 }
 
 // Long hosted traces can record more than 200,000 stops in one run.
-// This buffer is mapped only when pause sampling is enabled.
+// Allocate the trace buffers only in images compiled with --gc-pause-samples.
 const PAUSE_SAMPLE_CAPACITY: u64 = 524_288;
 const PARK_SAMPLE_CAPACITY: u64 = 262_144;
+const STALL_SAMPLE_CAPACITY: u64 = 262_144;
 pub(crate) const PAUSE_SAMPLE_BYTES: u64 = 16;
 
 pub(crate) fn pause_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
@@ -168,12 +169,21 @@ pub(crate) fn park_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
     )
 }
 
+fn stall_sample_offsets(g: &HeapGeometry) -> (i32, i32) {
+    (
+        d(g.layout.stall_samples as usize),
+        d(offset_of!(Runtime, stall_sample_len)),
+    )
+}
+
 pub(crate) const PAUSE_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"pause","safepoint_ns":"#;
 pub(crate) const PAUSE_SAMPLE_STOPPED: &[u8] = br#", "stopped_ns":"#;
 pub(crate) const PARK_SAMPLE_START: &[u8] =
     br#"{"collector":"generational","event":"park","mutator_slot":"#;
 pub(crate) const PARK_SAMPLE_DURATION: &[u8] = br#", "park_ns":"#;
+const STALL_SAMPLE_START: &[u8] = br#"{"collector":"generational","event":"stall","mutator_slot":"#;
+const STALL_SAMPLE_DURATION: &[u8] = br#", "stall_ns":"#;
 pub(crate) const PAUSE_SAMPLE_END: &[u8] = b"}\n";
 const _: () = assert!(size_of::<header::ObjectHeader>() + 16 >= 32);
 
