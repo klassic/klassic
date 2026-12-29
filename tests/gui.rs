@@ -100,6 +100,10 @@ fn widgets_answer_the_same_on_every_system() {
         "gdi_windows",
         "disposal",
         "pointer",
+        #[cfg(target_os = "linux")]
+        "pointer_linux",
+        #[cfg(target_os = "macos")]
+        "pointer_macos",
         #[cfg(windows)]
         "native_host_windows",
         "charts",

@@ -4027,6 +4027,14 @@ def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == selector("catc
     else if(name == selector("windowDidResize:")) guiWindowResized(id)
     else if(name == selector("windowDidBecomeKey:")) guiShowBar(id)
     else if(name == selector("windowDidResignKey:")) {
+      // The old key window may never receive mouseUp. Walk backwards as
+      // cancelling removes a contact and swaps the last one into its slot.
+      mutable at = guiContacts.size() - 1
+      while(at >= 0) {
+        val (canvas, point) = guiContacts[at]
+        if(guiOwner(canvas) == id) guiCancelContact(canvas, point.pointerId)
+        at -= 1
+      }
       if(guiInts[id][pStyle] == 1) {
         guiRaise(id, aMain)
       }

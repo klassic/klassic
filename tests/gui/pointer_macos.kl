@@ -1,0 +1,45 @@
+// Invoke the delegate directly, independent of which window has focus in CI.
+import std.gui
+
+def resign(title: String): Unit = {
+  val pool = poolPush()
+  val windows = send(send(objcClass("NSApplication"), selector("sharedApplication")), selector("windows"))
+  mutable i = 0L
+  mutable target = 0L
+  while(i < send(windows, selector("count"))) {
+    val native = sendA(windows, selector("objectAtIndex:"), i)
+    if(sendForText(send(native, selector("title")), selector("UTF8String")) == title) {
+      target = send(native, selector("delegate"))
+    }
+    i += 1L
+  }
+  assert(target != 0L)
+  sendA(target, selector("windowDidResignKey:"), 0L)
+  poolPop(pool)
+}
+
+val win = window("AppKit pointer", 220, 160)
+val other = window("Other pointer", 220, 160)
+val area = canvas(win, 160, 100)
+val second = canvas(other, 160, 100)
+val events: Array<PointerEvent> = Array#empty()
+onPointer(area, (event) => { events.push(event) })
+onPointer(second, (event) => { events.push(event) })
+def press(area: Widget, id: Int): Unit = pointerAt(area, PointerEvent {
+  action = "press"; x = 10; y = 5; button = "left"; clicks = 1; wheel = 0
+  shift = false; ctrl = false; alt = false; device = "pen"; pointerId = id
+  pressure = 0.5; tiltX = null; tiltY = null
+})
+press(area, 7)
+press(second, 8)
+resign("AppKit pointer")
+resign("AppKit pointer")
+step(false)
+assert(events.size() == 3 && events[2].action == "cancel")
+assert(events[2].pointerId == 7 && events[2].pressure == 0.0)
+resign("Other pointer")
+step(false)
+assert(events.size() == 4 && events[3].pointerId == 8)
+close(win)
+close(other)
+println("ok")
