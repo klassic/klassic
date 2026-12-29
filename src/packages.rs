@@ -5,6 +5,9 @@
 //! repository. Building never reaches for the network: a package that has not
 //! been fetched is an error that says so.
 
+mod integrity;
+
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
@@ -83,6 +86,8 @@ pub struct Project {
     root: PathBuf,
     manifest: Manifest,
     lock: Lock,
+    /// Check each checkout once per module search, not once per import.
+    checked: RefCell<HashSet<(PathBuf, String)>>,
 }
 
 /// The program of a project.
@@ -113,6 +118,7 @@ impl Project {
             root: root.to_path_buf(),
             manifest: read_manifest(root)?,
             lock: Lock::read(root)?,
+            checked: RefCell::default(),
         }))
     }
 
@@ -149,18 +155,31 @@ impl Project {
                 let (root, dependency) = self.chosen(name, root, dependency);
                 let directory = match &dependency.origin {
                     Origin::Path(path) => existing(name, &root.join(path))?,
-                    Origin::Git { url, wanted } => self
-                        .lock
-                        .commit(url, wanted)
-                        .map(|commit| self.stored(url, commit))
-                        .filter(|directory| directory.is_dir())
-                        .ok_or_else(|| {
-                            format!("package `{name}` is not here yet; run `klassic fetch`")
-                        })?,
+                    Origin::Git { url, wanted } => self.checked_package(name, url, wanted)?,
                 };
                 package(name, directory, &dependency)
             })
             .collect()
+    }
+
+    fn checked_package(&self, name: &str, url: &str, wanted: &Wanted) -> Result<PathBuf, String> {
+        let missing = || format!("package `{name}` is not here yet; run `klassic fetch`");
+        let commit = self.lock.commit(url, wanted).ok_or_else(missing)?;
+        let directory = self.stored(url, commit);
+        let key = (directory.clone(), commit.to_owned());
+        if !self.checked.borrow().contains(&key) {
+            if !integrity::verified(&directory, commit)
+                .map_err(|error| format!("package `{name}`: {error}"))?
+            {
+                return Err(if directory.is_dir() {
+                    format!("package `{name}` has no checksum; run `klassic fetch` to verify it")
+                } else {
+                    missing()
+                });
+            }
+            self.checked.borrow_mut().insert(key);
+        }
+        Ok(directory)
     }
 
     /// What `name` means: the project's own manifest has the last word, so that
@@ -521,12 +540,18 @@ impl Resolver<'_> {
                 found.map(|(_, commit)| commit.clone())
             }),
         };
+        let report = |error: String| format!("package `{name}`: {error}");
         let commit = match commit {
-            Some(commit) if self.project.stored(url, &commit).is_dir() => commit,
+            Some(commit)
+                if integrity::verified(&self.project.stored(url, &commit), &commit)
+                    .map_err(report)? =>
+            {
+                commit
+            }
             commit => self
                 .project
                 .download(name, url, pin, commit.as_deref())
-                .map_err(|error| format!("package `{name}`: {error}"))?,
+                .map_err(report)?,
         };
         self.commits.0.insert(key, commit.clone());
         Ok(commit)
@@ -572,13 +597,8 @@ impl Project {
             if commit.is_some_and(|commit| commit != found) {
                 return Err(format!("{url} answered {found} when asked for {rev}"));
             }
-            // A half-copied package must never be taken for a whole one.
-            let place = self.stored(url, &found);
-            if !place.is_dir() {
-                fs::remove_dir_all(work.join(".git"))
-                    .and_then(|()| fs::rename(&work, &place))
-                    .map_err(report)?;
-            }
+            fs::remove_dir_all(work.join(".git")).map_err(report)?;
+            integrity::install(&work, &self.stored(url, &found), &found)?;
             Ok(found)
         });
         let _ = fs::remove_dir_all(&work);
@@ -1002,6 +1022,7 @@ fn read_manifest(root: &Path) -> Result<Manifest, String> {
 fn parse_manifest(text: &str) -> Result<Manifest, (usize, String)> {
     let mut manifest = Manifest::default();
     let mut table = "";
+    let mut tables = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for (index, line) in text.lines().enumerate() {
         let at = |message: String| (index + 1, message);
@@ -1018,6 +1039,9 @@ fn parse_manifest(text: &str) -> Result<Manifest, (usize, String)> {
                 return Err(at(
                     "expected `[package]` or `[dependencies]`, the only tables there are".into(),
                 ));
+            }
+            if !tables.insert(table) {
+                return Err(at(format!("table `[{table}]` is here twice")));
             }
             continue;
         }

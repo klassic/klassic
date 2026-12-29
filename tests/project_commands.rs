@@ -699,6 +699,238 @@ fn modules_come_from_packages() {
 }
 
 #[test]
+fn git_packages_are_checked_before_reuse() {
+    let project = Project::new(
+        "package-integrity",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n\
+                 local = { path = \"../local\" }\n",
+            ),
+            (
+                "app/main.kl",
+                "import text\nimport local\nprintln(greeting() + suffix())\n",
+            ),
+            (
+                "text/klassic.toml",
+                "[dependencies]\nbase = { git = \"../base\", version = \"1\" }\n",
+            ),
+            (
+                "text/text.kl",
+                "module text\nimport base\ndef greeting(): String = hello()\n",
+            ),
+            (
+                "base/base.kl",
+                "module base\ndef hello(): String = \"hi\"\n",
+            ),
+            (
+                "local/local.kl",
+                "module local\ndef suffix(): String = \"!\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("base"), "v1.0.0");
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    let locked = ["fetch", "--locked"];
+    let good = |args: &[&str]| {
+        let (code, out, errors) = run(args);
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{args:?}: {out}");
+        out
+    };
+    good(&["fetch"]);
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let cached = |file: &str| {
+        fs::read_dir(root.join("app/.klassic/packages"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join(file))
+            .find(|file| file.is_file())
+            .unwrap()
+    };
+    let text = cached("text.kl");
+    let base = cached("base.kl");
+    let check = ["check", "main.kl"];
+    let rejected = |name: &str| {
+        for args in [&locked, &check] {
+            let (code, _, errors) = run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(errors.contains(&format!("package `{name}`")), "{errors}");
+            assert!(errors.contains("klassic fetch"), "{errors}");
+        }
+        assert_eq!(fs::read(&lock).unwrap(), before);
+    };
+
+    // Intact caches remain usable without either repository. A path
+    // dependency, unlike a checkout, can always be changed.
+    fs::rename(root.join("base"), root.join("base-away")).unwrap();
+    fs::rename(root.join("text"), root.join("text-away")).unwrap();
+    fs::write(
+        root.join("local/local.kl"),
+        "module local\ndef suffix(): String = \"?\"\n",
+    )
+    .unwrap();
+    good(&locked);
+    assert_eq!(good(&["main.kl"]), "hi?\n");
+
+    let original = fs::read_to_string(&text).unwrap();
+    let changed = original.replace("hello()", "\"bye!\" ");
+    fs::write(&text, &changed).unwrap();
+    rejected("text");
+    assert_eq!(fs::read_to_string(&text).unwrap(), changed);
+    fs::write(&text, original).unwrap();
+
+    let original = fs::read(&base).unwrap();
+    fs::remove_file(&base).unwrap();
+    rejected("base");
+    assert!(!base.exists());
+    fs::write(&base, original).unwrap();
+
+    let extra = base.with_file_name("extra.kl");
+    fs::write(&extra, "module extra\n").unwrap();
+    rejected("base");
+    fs::remove_file(&extra).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("local/local.kl"), &extra).unwrap();
+        rejected("base");
+        fs::remove_file(&extra).unwrap();
+    }
+    good(&locked);
+    good(&check);
+}
+
+#[test]
+fn old_package_caches_are_compared_to_the_pinned_checkout() {
+    let project = Project::new(
+        "old-package-cache",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n",
+            ),
+            ("app/main.kl", "import text\nprintln(message())\n"),
+            (
+                "text/text.kl",
+                "module text\ndef message(): String = \"old\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    assert_eq!(run(&["fetch"]).0, Some(0));
+    let first = |directory: &str| {
+        fs::read_dir(root.join("app/.klassic").join(directory))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    let package = first("packages");
+    let source = package.join("text.kl");
+    let receipt = first("checksums");
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let locked = ["fetch", "--locked"];
+
+    // The checkout predates checksums. Even if the tag has moved, only
+    // the exact commit in the lock file can supply the initial checksum.
+    fs::remove_file(&receipt).unwrap();
+    fs::write(
+        root.join("text/text.kl"),
+        "module text\ndef message(): String = \"new\"\n",
+    )
+    .unwrap();
+    commit(&root.join("text"), "v1");
+    let (code, _, errors) = run(&["check", "main.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(0), "{errors}");
+    assert!(receipt.is_file());
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+
+    // A malformed checksum cannot supply evidence of an intact checkout.
+    fs::write(&receipt, "truncated").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("invalid checksum"), "{errors}");
+
+    // Never accept or replace a local edit when migrating.
+    fs::remove_file(&receipt).unwrap();
+    fs::write(&source, "local changes").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "local changes");
+    assert!(!receipt.exists());
+    fs::rename(&package, root.join("saved")).unwrap();
+    assert_eq!(run(&locked).0, Some(0));
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+    assert_eq!(fs::read(&lock).unwrap(), before);
+}
+
+#[test]
+fn repeated_manifest_tables_are_rejected_before_writing() {
+    let project = Project::new(
+        "repeated-tables",
+        &[
+            ("a/a.kl", "module a\n"),
+            ("b/b.kl", "module b\n"),
+            ("klassic.lock", "# keep this lock\n"),
+        ],
+    );
+    let file = project.path().join("klassic.toml");
+    let lock = project.path().join("klassic.lock");
+    for (table, line, manifest) in [
+        (
+            "dependencies",
+            3,
+            "[dependencies]\r\na = { path = \"a\" }\r\n[ dependencies ] # more\r\nb = { path = \"b\" }\r\n",
+        ),
+        (
+            "package",
+            4,
+            "[package]\nname = \"app\"\n[dependencies]\n[package]\nmain = \"a/a.kl\"\n",
+        ),
+    ] {
+        fs::write(&file, manifest).unwrap();
+        for args in [
+            &["fetch"][..],
+            &["add", "a", "--path", "a"],
+            &["remove", "b"],
+        ] {
+            let (code, _, errors) = project.run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(
+                errors.ends_with(&format!(
+                    "klassic.toml:{line}: table `[{table}]` is here twice\n"
+                )),
+                "{errors}"
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), manifest);
+            assert_eq!(fs::read_to_string(&lock).unwrap(), "# keep this lock\n");
+        }
+    }
+    fs::write(
+        &file,
+        "[dependencies]\r\n# keep this comment\r\nb = { path = \"b\" }\r\n",
+    )
+    .unwrap();
+    fs::remove_file(&lock).unwrap();
+    let (code, _, errors) = project.run(&["remove", "b"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[dependencies]\r\n# keep this comment\r\n"
+    );
+}
+
+#[test]
 fn mistakes_in_a_manifest_have_a_place() {
     let project = Project::new(
         "manifest",
