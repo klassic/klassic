@@ -1,66 +1,62 @@
 <div class="kl-hero">
-<div class="kl-eyebrow">
-
-The Klassic Book
-
-</div>
+<div class="kl-eyebrow">Klassic</div>
 <div class="kl-wordmark">
 
-# Forged straight into *machine code*. {#klassic}
+# From a script to a native desktop app. **One language. One compiler.** {#klassic}
 
 </div>
 <div class="kl-tagline">
 
-Klassic is a statically typed object-functional language whose compiler
-writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on
-Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or
-`link.exe` anywhere in the loop.
+Built for humans and AI agents alike.
 
 </div>
-<div class="kl-chips">
+<div class="kl-actions">
 
-- Hindley–Milner inference
-- ADTs + match
-- generational GC
-- linux · macos · windows
-- zero toolchain
+[Install Klassic](./getting-started/install.md)
+[Try the example](#script)
+[Connect an AI assistant](./getting-started/ai-assistants.md)
 
 </div>
 </div>
 
-<div class="kl-terminal">
-  <div class="kl-terminal-bar">
-    <span></span><span></span><span></span>
-    <em class="kl-terminal-title">klassic — 80×14</em>
-  </div>
-  <pre><code><span class="kl-prompt">$</span> curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
-<span class="kl-dim">installed: klassic 0.15.0 -&gt; ~/.klassic/bin</span>
-<span class="kl-prompt">$</span> cat fib.kl
-<span class="kl-out">def fib(n: Int): Int = if (n &lt; 2) n else fib(n - 1) + fib(n - 2)
-println(fib(25))</span>
-<span class="kl-prompt">$</span> klassic build fib.kl -o fib && ./fib
-<span class="kl-out">75025</span>
-<span class="kl-prompt">$</span> klassic --target x86_64-pc-windows-msvc build fib.kl -o fib.exe
-<span class="kl-prompt">$</span> file fib fib.exe
-<span class="kl-out">fib:     ELF 64-bit LSB executable, x86-64, statically linked
-fib.exe: PE32+ executable (console) x86-64, for MS Windows</span></code></pre>
+<div class="kl-why">
+
+## For every software engineer who wants to be lazy. {#why-klassic}
+
+You just wanted to turn a CSV file into a chart. Now you're comparing
+libraries, tracking down subtle differences between your laptop and CI,
+and figuring out which versions still work together.
+
+We move as much of that tedious work as we can into the language, the
+standard tools and the standard library. We do it once so you can skip
+it every time.
+
 </div>
 
-The same `build` command targets the detected host — a direct ELF64
-writer on Linux, a direct Mach-O arm64 writer (including the
-embedded ad-hoc code signature Apple Silicon requires) on macOS, a
-direct PE64 writer on Windows x86_64 — and `--target` cross-builds any
-of them from any machine, as the transcript above shows, with no
-C compiler, assembler, or linker involved. `klassic file.kl`,
-`klassic -e`, and the REPL use the same compiler and run the result
-right away.
+<div class="kl-pillars">
+
+### Native by design. {#native}
+
+One compiler turns scripts and apps into native code quickly. Its concurrent,
+generational garbage collector is designed for short pauses.
+
+### Batteries included. {#library}
+
+Read CSV, query databases and draw charts with the standard library.
+Klassic also includes a formatter, test runner and profiler.
+
+### AI-friendly by design. {#ai}
+
+The compiler gives AI agents a language guide, API search and suggested
+edits through the CLI or its built-in MCP server.
+
+</div>
 
 ## Desktop programs from one source {#desktop}
 
-This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)
-of 266 lines, recorded on each system. `std.gui` uses the widgets of
-Windows, macOS and Linux, and one machine can build the program for all
-three.
+[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)
+uses **one source file and zero third-party packages**. Watch the same app
+on each system as you edit a row, search the table and explore the charts.
 
 <div class="kl-demo" data-by-system>
   <input type="radio" name="kl-system" id="kl-windows" checked>
@@ -74,104 +70,71 @@ three.
   <video src="media/expenses-linux.mp4" poster="media/expenses-linux.webp" width="1720" height="1316" aria-label="Expenses, Linux" muted loop playsinline controls preload="none"></video>
 </div>
 
-[Desktop Programs](./getting-started/desktop-programs.md) starts with a window
-of 15 lines and shows more of them.
+## Start with a script {#script}
 
-## Why Klassic?
+Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`.
 
-<div class="kl-cards">
-<div class="kl-card">
-<div class="kl-card-glyph">
+```klassic
+import std.list
 
-type system
+val costs = [("Travel", 120.0), ("Meals", 45.0), ("Office", 35.0)]
+val total = costs.map((item) => item._2).sum()
+println("Total: #{total}")
+```
 
-</div>
+## Give it a window {#window}
 
-### Inference that works for you
+Keep the calculation and use `std.gui` to show the total and a chart.
+Replace the file with this version and run the same command.
 
-Hindley–Milner inference with generalized schemes, nominal
-algebraic data types with exhaustiveness checking, row-polymorphic
-records, and type classes — annotations are for APIs, not for
-appeasing the compiler.
+```klassic,norun
+import std.gui
+import std.list
 
-</div>
-<div class="kl-card">
-<div class="kl-card-glyph">
+val costs = [("Travel", 120.0), ("Meals", 45.0), ("Office", 35.0)]
+val total = costs.map((item) => item._2).sum()
 
-backend
+val win = window("Expenses", 480, 360)
+heading(win, "Total: #{total}")
+pieChart(win, costs).grow()
+run()
+```
 
-</div>
+Build for Windows, macOS or Linux from one machine. The compiler writes
+each executable directly, without an external C compiler or linker.
 
-### No toolchain, anywhere
+```bash
+klassic --target windows-x86_64 build --windowed expenses.kl -o Expenses.exe
+klassic --target macos-aarch64 build --windowed expenses.kl -o Expenses
+klassic --target linux-x86_64 build expenses.kl -o expenses-linux
+```
 
-The compiler emits machine code and the executable container
-itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via
-`svc #0x80` on macOS, PE64 calling
-`kernel32.dll` through a hand-built import table on
-Windows. One static file per program, no runtime to install.
+Linux desktops need GTK 3. See [Building Executables](./native/building.md#programs-with-windows)
+for app icons and macOS signing.
 
-</div>
-<div class="kl-card">
-<div class="kl-card-glyph">
+## A language that teaches itself to AI. {#assistants}
 
-memory
+Ask your assistant to extend the app using the library installed on your machine.
 
-</div>
+> When I click a slice, show the category and amount below the chart.
+> Look up the chart events in `std.gui`, then check the edited file.
 
-### A real garbage collector
+```bash
+klassic guide
+klassic doc --search "pie chart"
+klassic doc --brief std.gui
+klassic check --json expenses.kl
+klassic check --fix expenses.kl
+```
 
-Native binaries embed a generational, concurrent, moving
-collector that runs alongside parallel threads — strings, lists,
-maps, records, and enums all live on its heap.
+The compiler reports errors with source locations and suggested edits.
+`--fix` applies unambiguous corrections. [AI Assistants](./getting-started/ai-assistants.md)
+shows how to connect Codex, Claude Code, Antigravity or another MCP client.
 
-</div>
-<div class="kl-card">
-<div class="kl-card-glyph">
+## A taste of the type system {#a-taste}
 
-pattern matching
-
-</div>
-
-### Enums and match, compiled
-
-`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }`
-— construction, nested patterns, guards, and recursive functions
-over them compile natively on all three targets.
-
-</div>
-<div class="kl-card">
-<div class="kl-card-glyph">
-
-stdlib
-
-</div>
-
-### A standard library in Klassic
-
-`std.list`, `std.string`, `std.option`,
-`std.result`, `std.json`, `std.time`
-and more — written in the language itself and compiled into every
-native build.
-
-</div>
-<div class="kl-card">
-<div class="kl-card-glyph">
-
-proofs
-
-</div>
-
-### A trust surface
-
-A lightweight `axiom` / `theorem` layer
-models trust dependencies; `--warn-trust` and
-`--deny-trust` decide how much faith your build is
-allowed to take on.
-
-</div>
-</div>
-
-## A taste
+Klassic is statically typed. It infers types and checks that `match` covers every case.
+Add a variant to `Shape` and the compiler shows you which function needs updating.
 
 ```klassic
 enum Shape {
@@ -182,38 +145,12 @@ enum Shape {
 def describe(s: Shape): String = s match {
   case Circle(r) if r > 100.0 => "a big circle"
   case Circle(r)              => "a circle"
-  case Rect(w, h)             => "a " + toString(w) + "x" + toString(h) + " box"
+  case Rect(w, h)             => "a #{w}x#{h} box"
 }
 
-println(describe(Rect(3.0, 4.0)))   // a 3.0x4.0 box
-
-val ages = %["alice": 30, "bob": 27]
-println(ages.get("alice"))          // 30
-
-foreach(name in ["alice", "bob"]) {
-  println(name + " is here")
-}
+println(describe(Rect(3.0, 4.0)))
 ```
 
-## How this book is organized
-
-- 🚀 **Getting Started** — install with one command, run your first
-  `hello.kl`, and meet the typed REPL.
-- 🧭 **Language Tour** — one chapter per syntactic surface (variables,
-  functions, records, type classes, …).
-- 🍳 **Cookbook** — six runnable recipes that solve real scripting
-  tasks (filter, word count, calculator, …).
-- ⚙️ **Native Compilation** — producing standalone executables for
-  Linux, Apple Silicon, and Windows.
-- 📚 **Reference** — the comprehensive native compiler coverage and
-  architecture overview.
-
-## Status
-
-Klassic is alive and shipping features in small commits. One native code
-generator serves Linux on x86_64 and arm64, Windows on x86_64, and
-Apple Silicon macOS, and anything it cannot lower fails with a
-source-located diagnostic instead of producing wrong code. Releases ship as static
-binaries for Linux, both macOS architectures, and Windows; the
-installer verifies itself by running a Klassic program on your
-machine.
+Continue with the [language tour](./tour/variables.md), build another
+[desktop app](./getting-started/desktop-programs.md) or try a
+[recipe](./cookbook/index.md).

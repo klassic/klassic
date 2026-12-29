@@ -217,164 +217,112 @@ msgid "Architecture Overview"
 msgstr "구조 개요"
 
 #: introduction.md
-msgid "The Klassic Book"
-msgstr "Klassic 책"
+msgid "From a script to a native desktop app. **One language. One compiler.**"
+msgstr "스크립트부터 네이티브 데스크톱 앱까지. **하나의 언어, 하나의 컴파일러.**"
 
 #: introduction.md
-msgid "Forged straight into _machine code_."
-msgstr "곧바로 **기계어**로."
+msgid "Built for humans and AI agents alike."
+msgstr "사람과 AI 에이전트 모두를 위한 언어입니다."
 
 #: introduction.md
-msgid "Klassic is a statically typed object-functional language whose compiler writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or `link.exe` anywhere in the loop."
-msgstr "Klassic은 정적 타입 객체 함수형 언어입니다. 컴파일러가 실행 파일을 한 바이트씩 직접 씁니다. Linux에서는 ELF, Apple Silicon에서는 애드혹 서명된 Mach-O, Windows에서는 PE64입니다. 그 과정에 `cc`, `as`, `ld`, `codesign`, `link.exe`는 전혀 쓰이지 않습니다."
+msgid "[Install Klassic](./getting-started/install.md) [Try the example](#script) [Connect an AI assistant](./getting-started/ai-assistants.md)"
+msgstr "[Klassic 설치](./getting-started/install.md) [예제 실행](#script) [AI 도우미 연결](./getting-started/ai-assistants.md)"
 
 #: introduction.md
-msgid "Hindley–Milner inference"
-msgstr "Hindley–Milner 타입 추론"
+msgid "For every software engineer who wants to be lazy."
+msgstr "게으르고 싶은 모든 소프트웨어 엔지니어를 위해"
 
 #: introduction.md
-msgid "ADTs + match"
-msgstr "대수적 데이터 타입과 match"
+msgid "You just wanted to turn a CSV file into a chart. Now you're comparing libraries, tracking down subtle differences between your laptop and CI, and figuring out which versions still work together."
+msgstr "CSV 파일로 차트 하나를 그리려고 했을 뿐인데, 어느새 라이브러리를 비교하고 내 컴퓨터와 CI 환경의 미묘한 차이를 추적하고 어떤 버전끼리 호환되는지 알아보고 있습니다."
 
 #: introduction.md
-msgid "generational GC"
-msgstr "세대별 GC"
+msgid "We move as much of that tedious work as we can into the language, the standard tools and the standard library. We do it once so you can skip it every time."
+msgstr "이런 번거로운 일은 되도록 언어와 표준 도구, 표준 라이브러리가 맡도록 합니다. 우리가 한 번 해결하면 여러분은 매번 그만큼 일을 덜 수 있으니까요."
 
 #: introduction.md
-msgid "linux · macos · windows"
-msgstr "linux · macos · windows"
+msgid "Native by design."
+msgstr "처음부터 네이티브로"
 
 #: introduction.md
-msgid "zero toolchain"
-msgstr "외부 도구 불필요"
+msgid "One compiler turns scripts and apps into native code quickly. Its concurrent, generational garbage collector is designed for short pauses."
+msgstr "하나의 컴파일러가 스크립트와 앱을 네이티브 코드로 빠르게 컴파일합니다. 세대별 가비지 컬렉터가 프로그램과 동시에 작동해 중단 시간을 줄입니다."
 
 #: introduction.md
-msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
-msgstr "같은 `build` 명령이 현재 컴퓨터에 맞는 형식을 만듭니다. Linux에서는 ELF64를, macOS에서는 arm64 Mach-O(Apple Silicon이 요구하는 애드혹 코드 서명 포함)를, Windows x86_64에서는 PE64를 직접 씁니다. 위의 실행 예처럼 `--target`을 쓰면 어느 컴퓨터에서든 다른 환경용으로 빌드할 수 있습니다. C 컴파일러도 어셈블러도 링커도 필요 없습니다. `klassic file.kl`, `klassic -e`, REPL도 같은 컴파일러를 쓰고 결과를 바로 실행합니다."
+msgid "Batteries included."
+msgstr "기본으로 갖춘 도구들"
+
+#: introduction.md
+msgid "Read CSV, query databases and draw charts with the standard library. Klassic also includes a formatter, test runner and profiler."
+msgstr "표준 라이브러리로 CSV 파일을 읽고 데이터베이스를 조회하고 차트를 그릴 수 있습니다. 포매터, 테스트 실행기, 프로파일러도 함께 제공합니다."
+
+#: introduction.md
+msgid "AI-friendly by design."
+msgstr "AI와 함께 개발하기"
+
+#: introduction.md
+msgid "The compiler gives AI agents a language guide, API search and suggested edits through the CLI or its built-in MCP server."
+msgstr "AI 에이전트는 CLI나 내장 MCP 서버를 통해 언어 가이드를 읽고 API를 검색하고 컴파일러의 수정 제안을 받을 수 있습니다."
 
 #: introduction.md
 msgid "Desktop programs from one source"
 msgstr "하나의 소스로 만드는 데스크톱 프로그램"
 
 #: introduction.md
-msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
-msgstr "266줄짜리 [프로그램 하나](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)를 각 운영 체제에서 녹화한 것입니다. `std.gui`는 Windows, macOS, Linux가 제공하는 위젯을 사용하며, 컴퓨터 한 대로 세 운영 체제용 프로그램을 모두 빌드할 수 있습니다."
+msgid "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) uses **one source file and zero third-party packages**. Watch the same app on each system as you edit a row, search the table and explore the charts."
+msgstr "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)는 **소스 파일 하나로 작성했으며 외부 패키지를 전혀 쓰지 않습니다**. 운영체제별로 행을 편집하고 표를 검색하고 차트를 살펴보는 모습을 비교해 보세요."
 
 #: introduction.md
-msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
-msgstr "[데스크톱 프로그램](./getting-started/desktop-programs.md)에서는 15줄짜리 창에서 시작해 더 많은 프로그램을 보여 줍니다."
+msgid "Start with a script"
+msgstr "스크립트로 시작하기"
 
 #: introduction.md
-msgid "Why Klassic?"
-msgstr "왜 Klassic인가?"
+msgid "Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`."
+msgstr "아래 코드를 `expenses.kl`로 저장하고 `klassic expenses.kl`을 실행하면 `Total: 200.0`이 출력됩니다."
 
 #: introduction.md
-msgid "type system"
-msgstr "타입 시스템"
+msgid "Give it a window"
+msgstr "창 추가하기"
 
 #: introduction.md
-msgid "Inference that works for you"
-msgstr "일을 덜어 주는 타입 추론"
+msgid "Keep the calculation and use `std.gui` to show the total and a chart. Replace the file with this version and run the same command."
+msgstr "계산 부분은 그대로 두고 `std.gui`로 합계와 차트를 표시합니다. 파일을 아래 내용으로 바꾸고 같은 명령을 실행하세요."
 
 #: introduction.md
-msgid "Hindley–Milner inference with generalized schemes, nominal algebraic data types with exhaustiveness checking, row-polymorphic records, and type classes — annotations are for APIs, not for appeasing the compiler."
-msgstr "일반화를 갖춘 Hindley–Milner 추론, 빠짐없는지 검사하는 대수적 데이터 타입, 행 다형성 레코드, 타입 클래스가 있습니다. 타입 표기는 API를 위한 것이지 컴파일러의 비위를 맞추기 위한 것이 아닙니다."
+msgid "Build for Windows, macOS or Linux from one machine. The compiler writes each executable directly, without an external C compiler or linker."
+msgstr "한 대의 컴퓨터에서 Windows, macOS, Linux용 앱을 모두 빌드할 수 있습니다. 컴파일러가 직접 실행 파일을 생성하므로 외부 C 컴파일러나 링커가 필요 없습니다."
 
 #: introduction.md
-msgid "backend"
-msgstr "백엔드"
+msgid "Linux desktops need GTK 3. See [Building Executables](./native/building.md#programs-with-windows) for app icons and macOS signing."
+msgstr "Linux 데스크톱에는 GTK 3이 필요합니다. 앱 아이콘과 macOS 서명은 [실행 파일 빌드](./native/building.md#programs-with-windows)를 참고하세요."
 
 #: introduction.md
-msgid "No toolchain, anywhere"
-msgstr "어디서나 외부 도구 없이"
+msgid "A language that teaches itself to AI."
+msgstr "스스로를 AI에 가르치는 언어"
 
 #: introduction.md
-msgid "The compiler emits machine code and the executable container itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via `svc #0x80` on macOS, PE64 calling `kernel32.dll` through a hand-built import table on Windows. One static file per program, no runtime to install."
-msgstr "기계어도 실행 파일 형식도 컴파일러가 직접 만듭니다. Linux에서는 시스템 콜을 직접 부르는 ELF64, macOS에서는 `svc #0x80`을 쓰는 서명된 arm64 Mach-O, Windows에서는 직접 만든 임포트 테이블로 `kernel32.dll`을 부르는 PE64입니다. 프로그램 하나가 정적 파일 하나이며, 런타임을 설치할 필요가 없습니다."
+msgid "Ask your assistant to extend the app using the library installed on your machine."
+msgstr "컴퓨터에 설치된 라이브러리를 사용해 앱에 기능을 추가하도록 도우미에게 요청해 보세요."
 
 #: introduction.md
-msgid "memory"
-msgstr "메모리"
+msgid "When I click a slice, show the category and amount below the chart. Look up the chart events in `std.gui`, then check the edited file."
+msgstr "차트의 한 조각을 클릭하면 아래에 항목과 금액을 표시해 줘. `std.gui`에서 차트 이벤트를 찾아보고 수정한 파일을 검사해 줘."
 
 #: introduction.md
-msgid "A real garbage collector"
-msgstr "진짜 가비지 컬렉터"
+msgid "The compiler reports errors with source locations and suggested edits. `--fix` applies unambiguous corrections. [AI Assistants](./getting-started/ai-assistants.md) shows how to connect Codex, Claude Code, Antigravity or another MCP client."
+msgstr "컴파일러는 오류 위치와 수정 방법을 알려 줍니다. `--fix`는 수정 방법이 명확한 경우 자동으로 적용합니다. [AI 도우미](./getting-started/ai-assistants.md)에서 Codex, Claude Code, Antigravity 등 MCP 클라이언트를 연결하는 방법을 확인하세요."
 
 #: introduction.md
-msgid "Native binaries embed a generational, concurrent, moving collector that runs alongside parallel threads — strings, lists, maps, records, and enums all live on its heap."
-msgstr "네이티브 실행 파일에는 병렬 스레드와 함께 동작하는 세대별, 동시, 이동형 컬렉터가 들어 있습니다. 문자열, 리스트, 맵, 레코드, enum이 모두 그 힙에 놓입니다."
+msgid "A taste of the type system"
+msgstr "타입 시스템 맛보기"
 
 #: introduction.md
-msgid "pattern matching"
-msgstr "패턴 매칭"
+msgid "Klassic is statically typed. It infers types and checks that `match` covers every case. Add a variant to `Shape` and the compiler shows you which function needs updating."
+msgstr "Klassic은 정적 타입 언어로, 타입을 추론하고 `match`가 모든 경우를 처리하는지 검사합니다. `Shape`에 새 도형을 추가하면 컴파일러가 어떤 함수를 고쳐야 하는지 알려 줍니다."
 
 #: introduction.md
-msgid "Enums and match, compiled"
-msgstr "네이티브로 컴파일되는 enum과 match"
-
-#: introduction.md
-msgid "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` — construction, nested patterns, guards, and recursive functions over them compile natively on all three targets."
-msgstr "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` 같은 타입의 생성, 중첩 패턴, 가드, 재귀 함수가 세 운영 체제 모두에서 네이티브 코드로 컴파일됩니다."
-
-#: introduction.md
-msgid "stdlib"
-msgstr "표준 라이브러리"
-
-#: introduction.md
-msgid "A standard library in Klassic"
-msgstr "Klassic으로 쓴 표준 라이브러리"
-
-#: introduction.md
-msgid "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` and more — written in the language itself and compiled into every native build."
-msgstr "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` 등은 언어 자신으로 작성되어 모든 네이티브 빌드에 함께 컴파일됩니다."
-
-#: introduction.md
-msgid "proofs"
-msgstr "증명"
-
-#: introduction.md
-msgid "A trust surface"
-msgstr "무엇을 믿는지 드러내기"
-
-#: introduction.md
-msgid "A lightweight `axiom` / `theorem` layer models trust dependencies; `--warn-trust` and `--deny-trust` decide how much faith your build is allowed to take on."
-msgstr "가벼운 `axiom` / `theorem` 계층이 신뢰 관계를 나타냅니다. 빌드에서 어디까지 믿을지는 `--warn-trust`와 `--deny-trust`로 정합니다."
-
-#: introduction.md
-msgid "A taste"
-msgstr "맛보기"
-
-#: introduction.md
-msgid "How this book is organized"
-msgstr "이 책의 구성"
-
-#: introduction.md
-msgid "🚀 **Getting Started** — install with one command, run your first `hello.kl`, and meet the typed REPL."
-msgstr "🚀 **시작하기** — 명령 하나로 설치하고, 첫 `hello.kl`을 실행하고, 타입을 보여 주는 REPL을 만나 봅니다."
-
-#: introduction.md
-msgid "🧭 **Language Tour** — one chapter per syntactic surface (variables, functions, records, type classes, …)."
-msgstr "🧭 **언어 둘러보기** — 변수, 함수, 레코드, 타입 클래스 등 문법 주제마다 한 장씩 설명합니다."
-
-#: introduction.md
-msgid "🍳 **Cookbook** — six runnable recipes that solve real scripting tasks (filter, word count, calculator, …)."
-msgstr "🍳 **쿡북** — 필터, 단어 세기, 계산기 등 실제 스크립트 작업을 해결하는, 바로 실행되는 레시피 여섯 가지입니다."
-
-#: introduction.md
-msgid "⚙️ **Native Compilation** — producing standalone executables for Linux, Apple Silicon, and Windows."
-msgstr "⚙️ **네이티브 컴파일** — Linux, Apple Silicon, Windows에서 단독으로 실행되는 파일을 만듭니다."
-
-#: introduction.md
-msgid "📚 **Reference** — the comprehensive native compiler coverage and architecture overview."
-msgstr "📚 **레퍼런스** — 네이티브 컴파일러의 지원 범위와 구조 개요입니다."
-
-#: introduction.md
-msgid "Status"
-msgstr "현재 상태"
-
-#: introduction.md
-msgid "Klassic is alive and shipping features in small commits. One native code generator serves Linux on x86_64 and arm64, Windows on x86_64, and Apple Silicon macOS, and anything it cannot lower fails with a source-located diagnostic instead of producing wrong code. Releases ship as static binaries for Linux, both macOS architectures, and Windows; the installer verifies itself by running a Klassic program on your machine."
-msgstr "Klassic은 활발히 개발되고 있으며, 작은 변경을 쌓아 가며 기능을 늘리고 있습니다. 코드 생성기 하나가 x86_64와 arm64의 Linux, x86_64의 Windows, Apple Silicon의 macOS를 모두 맡습니다. 번역할 수 없는 것이 있으면 잘못된 코드를 만드는 대신 소스 위치를 표시한 진단과 함께 실패합니다. 릴리스에는 Linux, 두 아키텍처의 macOS, Windows용 정적 바이너리가 있으며, 설치 프로그램은 사용자의 컴퓨터에서 Klassic 프로그램을 실행해 스스로 확인합니다."
+msgid "Continue with the [language tour](./tour/variables.md), build another [desktop app](./getting-started/desktop-programs.md) or try a [recipe](./cookbook/index.md)."
+msgstr "[언어 둘러보기](./tour/variables.md)로 넘어가거나 다른 [데스크톱 앱](./getting-started/desktop-programs.md)을 만들거나 [예제 모음](./cookbook/index.md)에서 하나를 골라 실행해 보세요."
 
 #: getting-started/install.md
 msgid "One command (recommended)"

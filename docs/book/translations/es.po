@@ -217,164 +217,112 @@ msgid "Architecture Overview"
 msgstr "Visión general de la arquitectura"
 
 #: introduction.md
-msgid "The Klassic Book"
-msgstr "El libro de Klassic"
+msgid "From a script to a native desktop app. **One language. One compiler.**"
+msgstr "De un script a una aplicación de escritorio nativa. **Un lenguaje. Un compilador.**"
 
 #: introduction.md
-msgid "Forged straight into _machine code_."
-msgstr "Forjado directamente en _código máquina_."
+msgid "Built for humans and AI agents alike."
+msgstr "Para personas y agentes de IA por igual."
 
 #: introduction.md
-msgid "Klassic is a statically typed object-functional language whose compiler writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or `link.exe` anywhere in the loop."
-msgstr "Klassic es un lenguaje funcional y de objetos con tipos estáticos, cuyo compilador escribe los ejecutables byte a byte (ELF en Linux, Mach-O con firma ad hoc en Apple Silicon, PE64 en Windows) sin que intervengan `cc`, `as`, `ld`, `codesign` ni `link.exe`."
+msgid "[Install Klassic](./getting-started/install.md) [Try the example](#script) [Connect an AI assistant](./getting-started/ai-assistants.md)"
+msgstr "[Instala Klassic](./getting-started/install.md) [Prueba el ejemplo](#script) [Conecta un asistente de IA](./getting-started/ai-assistants.md)"
 
 #: introduction.md
-msgid "Hindley–Milner inference"
-msgstr "inferencia Hindley–Milner"
+msgid "For every software engineer who wants to be lazy."
+msgstr "Para quienes programan y quieren permitirse ser un poco perezosos."
 
 #: introduction.md
-msgid "ADTs + match"
-msgstr "ADT + match"
+msgid "You just wanted to turn a CSV file into a chart. Now you're comparing libraries, tracking down subtle differences between your laptop and CI, and figuring out which versions still work together."
+msgstr "Solo querías convertir un CSV en un gráfico. Ahora estás comparando bibliotecas, rastreando diferencias sutiles entre tu portátil y el entorno de integración continua y averiguando qué versiones siguen siendo compatibles."
 
 #: introduction.md
-msgid "generational GC"
-msgstr "GC generacional"
+msgid "We move as much of that tedious work as we can into the language, the standard tools and the standard library. We do it once so you can skip it every time."
+msgstr "Dejamos todo el trabajo tedioso que podemos en manos del lenguaje, las herramientas estándar y la biblioteca estándar. Lo hacemos una vez para que tú puedas ahorrártelo siempre."
 
 #: introduction.md
-msgid "linux · macos · windows"
-msgstr "linux · macos · windows"
+msgid "Native by design."
+msgstr "Nativo por diseño."
 
 #: introduction.md
-msgid "zero toolchain"
-msgstr "sin herramientas externas"
+msgid "One compiler turns scripts and apps into native code quickly. Its concurrent, generational garbage collector is designed for short pauses."
+msgstr "Un mismo compilador convierte rápidamente scripts y aplicaciones en código nativo. El recolector de basura generacional trabaja en paralelo con el programa para acortar las pausas."
 
 #: introduction.md
-msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
-msgstr "El mismo comando `build` genera el formato del equipo detectado: escribe directamente ELF64 en Linux, Mach-O arm64 en macOS (con la firma de código ad hoc que exige Apple Silicon) y PE64 en Windows x86_64. Con `--target` puedes compilar para cualquiera de ellos desde cualquier máquina, como muestra la sesión de arriba, sin compilador de C, ensamblador ni enlazador. `klassic file.kl`, `klassic -e` y el REPL usan el mismo compilador y ejecutan el resultado al momento."
+msgid "Batteries included."
+msgstr "Todo lo necesario."
+
+#: introduction.md
+msgid "Read CSV, query databases and draw charts with the standard library. Klassic also includes a formatter, test runner and profiler."
+msgstr "Lee archivos CSV, consulta bases de datos y dibuja gráficos con la biblioteca estándar. Klassic incluye herramientas de formato, pruebas y análisis de rendimiento."
+
+#: introduction.md
+msgid "AI-friendly by design."
+msgstr "Pensado para la IA."
+
+#: introduction.md
+msgid "The compiler gives AI agents a language guide, API search and suggested edits through the CLI or its built-in MCP server."
+msgstr "Por la línea de comandos o el servidor MCP integrado, los agentes de IA acceden a la guía del lenguaje, buscan API y reciben correcciones del compilador."
 
 #: introduction.md
 msgid "Desktop programs from one source"
 msgstr "Programas de escritorio desde un solo código fuente"
 
 #: introduction.md
-msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
-msgstr "Este es [un solo programa](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) de 266 líneas, grabado en cada sistema. `std.gui` usa los controles de Windows, macOS y Linux, y una sola máquina puede compilar el programa para los tres."
+msgid "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) uses **one source file and zero third-party packages**. Watch the same app on each system as you edit a row, search the table and explore the charts."
+msgstr "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) usa **un solo archivo fuente y ningún paquete de terceros**. Compara cómo se edita una fila, se busca en la tabla y se exploran los gráficos en cada sistema."
 
 #: introduction.md
-msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
-msgstr "[Programas de escritorio](./getting-started/desktop-programs.md) empieza con una ventana de 15 líneas y muestra otros más."
+msgid "Start with a script"
+msgstr "Empieza con un script"
 
 #: introduction.md
-msgid "Why Klassic?"
-msgstr "¿Por qué Klassic?"
+msgid "Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`."
+msgstr "Guarda el código en `expenses.kl` y ejecuta `klassic expenses.kl`. Verás `Total: 200.0`."
 
 #: introduction.md
-msgid "type system"
-msgstr "sistema de tipos"
+msgid "Give it a window"
+msgstr "Añade una ventana"
 
 #: introduction.md
-msgid "Inference that works for you"
-msgstr "Una inferencia que trabaja para ti"
+msgid "Keep the calculation and use `std.gui` to show the total and a chart. Replace the file with this version and run the same command."
+msgstr "Conserva el cálculo y usa `std.gui` para mostrar el total y un gráfico. Sustituye el contenido del archivo por esta versión y ejecuta el mismo comando."
 
 #: introduction.md
-msgid "Hindley–Milner inference with generalized schemes, nominal algebraic data types with exhaustiveness checking, row-polymorphic records, and type classes — annotations are for APIs, not for appeasing the compiler."
-msgstr "Inferencia Hindley–Milner con generalización, tipos de datos algebraicos con comprobación de exhaustividad, registros con polimorfismo de filas y clases de tipos. Las anotaciones son para las API, no para contentar al compilador."
+msgid "Build for Windows, macOS or Linux from one machine. The compiler writes each executable directly, without an external C compiler or linker."
+msgstr "Desde una sola máquina puedes compilar para Windows, macOS o Linux. El compilador genera cada ejecutable directamente, sin compilador de C ni enlazador externos."
 
 #: introduction.md
-msgid "backend"
-msgstr "backend"
+msgid "Linux desktops need GTK 3. See [Building Executables](./native/building.md#programs-with-windows) for app icons and macOS signing."
+msgstr "En Linux, el escritorio necesita GTK 3. Consulta [Generar ejecutables](./native/building.md#programs-with-windows) para ver cómo añadir iconos y firmar aplicaciones en macOS."
 
 #: introduction.md
-msgid "No toolchain, anywhere"
-msgstr "Sin herramientas externas, en ninguna parte"
+msgid "A language that teaches itself to AI."
+msgstr "Un lenguaje que se enseña a sí mismo a la IA."
 
 #: introduction.md
-msgid "The compiler emits machine code and the executable container itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via `svc #0x80` on macOS, PE64 calling `kernel32.dll` through a hand-built import table on Windows. One static file per program, no runtime to install."
-msgstr "El compilador genera el código máquina y también el propio formato del ejecutable: ELF64 con llamadas directas al sistema en Linux, Mach-O arm64 firmado con `svc #0x80` en macOS y PE64 que llama a `kernel32.dll` mediante una tabla de importación propia en Windows. Un archivo estático por programa, sin runtime que instalar."
+msgid "Ask your assistant to extend the app using the library installed on your machine."
+msgstr "Pídele a tu asistente que amplíe la aplicación con la biblioteca instalada en tu equipo."
 
 #: introduction.md
-msgid "memory"
-msgstr "memoria"
+msgid "When I click a slice, show the category and amount below the chart. Look up the chart events in `std.gui`, then check the edited file."
+msgstr "Cuando haga clic en un sector, muestra la categoría y el importe debajo del gráfico. Busca los eventos de gráficos en `std.gui` y comprueba el archivo tras editarlo."
 
 #: introduction.md
-msgid "A real garbage collector"
-msgstr "Un recolector de basura de verdad"
+msgid "The compiler reports errors with source locations and suggested edits. `--fix` applies unambiguous corrections. [AI Assistants](./getting-started/ai-assistants.md) shows how to connect Codex, Claude Code, Antigravity or another MCP client."
+msgstr "El compilador indica dónde están los errores y sugiere correcciones. `--fix` aplica las que son inequívocas. En [Asistentes de IA](./getting-started/ai-assistants.md) verás cómo conectar Codex, Claude Code, Antigravity u otro cliente MCP."
 
 #: introduction.md
-msgid "Native binaries embed a generational, concurrent, moving collector that runs alongside parallel threads — strings, lists, maps, records, and enums all live on its heap."
-msgstr "Los ejecutables nativos incluyen un recolector generacional, concurrente y con desplazamiento de objetos que trabaja junto a hilos paralelos. Cadenas, listas, mapas, registros y enums viven en su montículo."
+msgid "A taste of the type system"
+msgstr "Una muestra del sistema de tipos"
 
 #: introduction.md
-msgid "pattern matching"
-msgstr "coincidencia de patrones"
+msgid "Klassic is statically typed. It infers types and checks that `match` covers every case. Add a variant to `Shape` and the compiler shows you which function needs updating."
+msgstr "Klassic tiene tipado estático. Infiere los tipos y comprueba que `match` cubra todos los casos. Añade una variante a `Shape` y el compilador te indicará qué función debes actualizar."
 
 #: introduction.md
-msgid "Enums and match, compiled"
-msgstr "Enums y match, compilados"
-
-#: introduction.md
-msgid "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` — construction, nested patterns, guards, and recursive functions over them compile natively on all three targets."
-msgstr "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }`: la construcción, los patrones anidados, las guardas y las funciones recursivas sobre ellos se compilan a código nativo en los tres sistemas."
-
-#: introduction.md
-msgid "stdlib"
-msgstr "biblioteca estándar"
-
-#: introduction.md
-msgid "A standard library in Klassic"
-msgstr "Una biblioteca estándar en Klassic"
-
-#: introduction.md
-msgid "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` and more — written in the language itself and compiled into every native build."
-msgstr "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` y más, escritos en el propio lenguaje y compilados en cada ejecutable nativo."
-
-#: introduction.md
-msgid "proofs"
-msgstr "demostraciones"
-
-#: introduction.md
-msgid "A trust surface"
-msgstr "La confianza, a la vista"
-
-#: introduction.md
-msgid "A lightweight `axiom` / `theorem` layer models trust dependencies; `--warn-trust` and `--deny-trust` decide how much faith your build is allowed to take on."
-msgstr "Una capa ligera de `axiom` / `theorem` modela en qué se confía; `--warn-trust` y `--deny-trust` deciden cuánta fe puede admitir tu compilación."
-
-#: introduction.md
-msgid "A taste"
-msgstr "Una muestra"
-
-#: introduction.md
-msgid "How this book is organized"
-msgstr "Cómo está organizado este libro"
-
-#: introduction.md
-msgid "🚀 **Getting Started** — install with one command, run your first `hello.kl`, and meet the typed REPL."
-msgstr "🚀 **Primeros pasos**: instala con un solo comando, ejecuta tu primer `hello.kl` y conoce el REPL con tipos."
-
-#: introduction.md
-msgid "🧭 **Language Tour** — one chapter per syntactic surface (variables, functions, records, type classes, …)."
-msgstr "🧭 **Recorrido por el lenguaje**: un capítulo por cada parte de la sintaxis (variables, funciones, registros, clases de tipos…)."
-
-#: introduction.md
-msgid "🍳 **Cookbook** — six runnable recipes that solve real scripting tasks (filter, word count, calculator, …)."
-msgstr "🍳 **Recetario**: seis recetas ejecutables que resuelven tareas reales de scripting (filtro, contar palabras, calculadora…)."
-
-#: introduction.md
-msgid "⚙️ **Native Compilation** — producing standalone executables for Linux, Apple Silicon, and Windows."
-msgstr "⚙️ **Compilación nativa**: cómo producir ejecutables autónomos para Linux, Apple Silicon y Windows."
-
-#: introduction.md
-msgid "📚 **Reference** — the comprehensive native compiler coverage and architecture overview."
-msgstr "📚 **Referencia**: el alcance completo del compilador nativo y una visión general de la arquitectura."
-
-#: introduction.md
-msgid "Status"
-msgstr "Estado"
-
-#: introduction.md
-msgid "Klassic is alive and shipping features in small commits. One native code generator serves Linux on x86_64 and arm64, Windows on x86_64, and Apple Silicon macOS, and anything it cannot lower fails with a source-located diagnostic instead of producing wrong code. Releases ship as static binaries for Linux, both macOS architectures, and Windows; the installer verifies itself by running a Klassic program on your machine."
-msgstr "Klassic está vivo y crece con pequeños commits. Un único generador de código nativo sirve a Linux en x86_64 y arm64, a Windows en x86_64 y a macOS en Apple Silicon; lo que no puede traducir falla con un diagnóstico que señala el lugar en el código fuente, en vez de producir código incorrecto. Las versiones se publican como binarios estáticos para Linux, ambas arquitecturas de macOS y Windows; el instalador se verifica ejecutando un programa Klassic en tu máquina."
+msgid "Continue with the [language tour](./tour/variables.md), build another [desktop app](./getting-started/desktop-programs.md) or try a [recipe](./cookbook/index.md)."
+msgstr "Continúa con el [recorrido por el lenguaje](./tour/variables.md), crea otra [aplicación de escritorio](./getting-started/desktop-programs.md) o prueba una [receta](./cookbook/index.md)."
 
 #: getting-started/install.md
 msgid "One command (recommended)"

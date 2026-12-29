@@ -217,164 +217,112 @@ msgid "Architecture Overview"
 msgstr "全体の構造"
 
 #: introduction.md
-msgid "The Klassic Book"
-msgstr "Klassic の本"
+msgid "From a script to a native desktop app. **One language. One compiler.**"
+msgstr "スクリプトから、ネイティブなデスクトップアプリへ。**ひとつの言語、ひとつのコンパイラで。**"
 
 #: introduction.md
-msgid "Forged straight into _machine code_."
-msgstr "まっすぐ**機械語**へ。"
+msgid "Built for humans and AI agents alike."
+msgstr "人にも AI エージェントにも、使いやすく。"
 
 #: introduction.md
-msgid "Klassic is a statically typed object-functional language whose compiler writes executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O on Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`, `codesign`, or `link.exe` anywhere in the loop."
-msgstr "Klassic は静的型付きのオブジェクト関数型言語です。コンパイラは実行ファイルを 1 バイトずつ自分で書き出します。Linux では ELF、Apple Silicon ではアドホック署名済みの Mach-O、Windows では PE64 です。途中で `cc`、`as`、`ld`、`codesign`、`link.exe` を使うことはありません。"
+msgid "[Install Klassic](./getting-started/install.md) [Try the example](#script) [Connect an AI assistant](./getting-started/ai-assistants.md)"
+msgstr "[Klassic をインストール](./getting-started/install.md) [サンプルを試す](#script) [AI アシスタントと連携する](./getting-started/ai-assistants.md)"
 
 #: introduction.md
-msgid "Hindley–Milner inference"
-msgstr "Hindley–Milner 型推論"
+msgid "For every software engineer who wants to be lazy."
+msgstr "怠けたい全てのソフトウェアエンジニアのために"
 
 #: introduction.md
-msgid "ADTs + match"
-msgstr "代数的データ型と match"
+msgid "You just wanted to turn a CSV file into a chart. Now you're comparing libraries, tracking down subtle differences between your laptop and CI, and figuring out which versions still work together."
+msgstr "CSV をグラフにしたかっただけなのに、いつの間にかライブラリを選び、手元と CI の微妙な環境の違いを調べ、互換性のあるバージョンの組み合わせを探している。"
 
 #: introduction.md
-msgid "generational GC"
-msgstr "世代別 GC"
+msgid "We move as much of that tedious work as we can into the language, the standard tools and the standard library. We do it once so you can skip it every time."
+msgstr "そんな面倒は、できるだけ言語と標準ツール、標準ライブラリに引き受けさせます。私たちが一度がんばれば、使う人は何度でも怠けられるからです。"
 
 #: introduction.md
-msgid "linux · macos · windows"
-msgstr "linux · macos · windows"
+msgid "Native by design."
+msgstr "ネイティブ実行を前提に"
 
 #: introduction.md
-msgid "zero toolchain"
-msgstr "外部ツール不要"
+msgid "One compiler turns scripts and apps into native code quickly. Its concurrent, generational garbage collector is designed for short pauses."
+msgstr "スクリプトもアプリも、ひとつのコンパイラで素早くネイティブコードに変換します。世代別 GC はプログラムと並行して動き、停止時間を短く抑える設計です。"
 
 #: introduction.md
-msgid "The same `build` command targets the detected host — a direct ELF64 writer on Linux, a direct Mach-O arm64 writer (including the embedded ad-hoc code signature Apple Silicon requires) on macOS, a direct PE64 writer on Windows x86_64 — and `--target` cross-builds any of them from any machine, as the transcript above shows, with no C compiler, assembler, or linker involved. `klassic file.kl`, `klassic -e`, and the REPL use the same compiler and run the result right away."
-msgstr "`build` コマンドは、動かしているマシンに合わせて書き出す形式を選びます。Linux では ELF64、macOS では arm64 の Mach-O (Apple Silicon が求めるアドホック署名も埋め込みます)、Windows x86_64 では PE64 を直接書きます。上の実行例のように `--target` を付ければ、どのマシンからでも、ほかのどの環境向けにもビルドできます。C コンパイラもアセンブラもリンカも要りません。`klassic file.kl`、`klassic -e`、REPL も同じコンパイラを使い、できたものをすぐに実行します。"
+msgid "Batteries included."
+msgstr "必要な道具を標準搭載"
+
+#: introduction.md
+msgid "Read CSV, query databases and draw charts with the standard library. Klassic also includes a formatter, test runner and profiler."
+msgstr "CSV の読み込みも、データベースへの問い合わせも、グラフの描画も標準ライブラリでできます。整形、テスト、性能測定のツールも付属します。"
+
+#: introduction.md
+msgid "AI-friendly by design."
+msgstr "AI と一緒に開発"
+
+#: introduction.md
+msgid "The compiler gives AI agents a language guide, API search and suggested edits through the CLI or its built-in MCP server."
+msgstr "AI エージェントは CLI や内蔵の MCP サーバーを通じて、言語ガイドを読み、API を検索し、コンパイラから修正案を受け取れます。"
 
 #: introduction.md
 msgid "Desktop programs from one source"
 msgstr "1 つのソースからデスクトッププログラムを"
 
 #: introduction.md
-msgid "This is [one program](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) of 266 lines, recorded on each system. `std.gui` uses the widgets of Windows, macOS and Linux, and one machine can build the program for all three."
-msgstr "266 行の[1 つのプログラム](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl)を、それぞれの OS で録画したものです。`std.gui` は Windows、macOS、Linux のそれぞれが持つ部品を使います。3 つの OS 向けのビルドは、1 台のマシンでできます。"
+msgid "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) uses **one source file and zero third-party packages**. Watch the same app on each system as you edit a row, search the table and explore the charts."
+msgstr "[Expenses](https://github.com/klassic/klassic/blob/main/examples/gui_expenses.kl) は**ソースファイル 1 つ、外部パッケージはゼロ**の経費管理アプリです。行の編集や表の検索、グラフの操作を、OS ごとの動画で見比べてみてください。"
 
 #: introduction.md
-msgid "[Desktop Programs](./getting-started/desktop-programs.md) starts with a window of 15 lines and shows more of them."
-msgstr "[デスクトッププログラム](./getting-started/desktop-programs.md)では、15 行のウィンドウから始めて、ほかのプログラムも紹介します。"
+msgid "Start with a script"
+msgstr "スクリプトから始める"
 
 #: introduction.md
-msgid "Why Klassic?"
-msgstr "なぜ Klassic か"
+msgid "Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`."
+msgstr "次のコードを `expenses.kl` に保存して `klassic expenses.kl` を実行すると、`Total: 200.0` と表示されます。"
 
 #: introduction.md
-msgid "type system"
-msgstr "型システム"
+msgid "Give it a window"
+msgstr "ウィンドウを付ける"
 
 #: introduction.md
-msgid "Inference that works for you"
-msgstr "役に立つ型推論"
+msgid "Keep the calculation and use `std.gui` to show the total and a chart. Replace the file with this version and run the same command."
+msgstr "計算部分はそのままに、`std.gui` で合計とグラフを表示します。ファイルを次の内容に置き換え、同じコマンドを実行してください。"
 
 #: introduction.md
-msgid "Hindley–Milner inference with generalized schemes, nominal algebraic data types with exhaustiveness checking, row-polymorphic records, and type classes — annotations are for APIs, not for appeasing the compiler."
-msgstr "一般化を伴う Hindley–Milner 型推論、網羅性を検査する代数的データ型、行多相のレコード、型クラスを備えています。型注釈は API のために書くもので、コンパイラの機嫌を取るためのものではありません。"
+msgid "Build for Windows, macOS or Linux from one machine. The compiler writes each executable directly, without an external C compiler or linker."
+msgstr "1 台のマシンで Windows、macOS、Linux 向けにビルドできます。コンパイラが実行ファイルを直接書き出すので、外部の C コンパイラもリンカも要りません。"
 
 #: introduction.md
-msgid "backend"
-msgstr "バックエンド"
+msgid "Linux desktops need GTK 3. See [Building Executables](./native/building.md#programs-with-windows) for app icons and macOS signing."
+msgstr "Linux では GTK 3 が必要です。アプリのアイコンや macOS での署名については、[実行ファイルの作成](./native/building.md#programs-with-windows)をご覧ください。"
 
 #: introduction.md
-msgid "No toolchain, anywhere"
-msgstr "どこでも外部ツールいらず"
+msgid "A language that teaches itself to AI."
+msgstr "AI に自らを教える言語"
 
 #: introduction.md
-msgid "The compiler emits machine code and the executable container itself: ELF64 via direct syscalls on Linux, signed Mach-O arm64 via `svc #0x80` on macOS, PE64 calling `kernel32.dll` through a hand-built import table on Windows. One static file per program, no runtime to install."
-msgstr "機械語も、それを入れる実行ファイルの形式も、コンパイラが自分で書きます。Linux ではシステムコールを直接呼ぶ ELF64、macOS では `svc #0x80` を使う署名済みの arm64 Mach-O、Windows では自作のインポートテーブルを通して `kernel32.dll` を呼ぶ PE64 です。1 つのプログラムが 1 つの静的なファイルになり、ランタイムのインストールは不要です。"
+msgid "Ask your assistant to extend the app using the library installed on your machine."
+msgstr "手元にあるライブラリを使ってアプリに機能を加えるよう、アシスタントに頼んでみましょう。"
 
 #: introduction.md
-msgid "memory"
-msgstr "メモリ"
+msgid "When I click a slice, show the category and amount below the chart. Look up the chart events in `std.gui`, then check the edited file."
+msgstr "グラフの一部をクリックしたら、グラフの下に費目と金額を表示して。`std.gui` でグラフのイベントを調べて、編集後にファイルをチェックしてね。"
 
 #: introduction.md
-msgid "A real garbage collector"
-msgstr "本物のガベージコレクタ"
+msgid "The compiler reports errors with source locations and suggested edits. `--fix` applies unambiguous corrections. [AI Assistants](./getting-started/ai-assistants.md) shows how to connect Codex, Claude Code, Antigravity or another MCP client."
+msgstr "コンパイラはエラーの位置と修正案を提示します。`--fix` は修正方法が明らかな箇所を自動で直します。Codex、Claude Code、Antigravity などの MCP クライアントとの接続方法は、[AI アシスタント](./getting-started/ai-assistants.md)で紹介しています。"
 
 #: introduction.md
-msgid "Native binaries embed a generational, concurrent, moving collector that runs alongside parallel threads — strings, lists, maps, records, and enums all live on its heap."
-msgstr "ネイティブの実行ファイルには、並列に走るスレッドと同時に働く、世代別・並行・移動型のコレクタが入っています。文字列、リスト、マップ、レコード、enum は、すべてそのヒープに置かれます。"
+msgid "A taste of the type system"
+msgstr "型システムに触れてみる"
 
 #: introduction.md
-msgid "pattern matching"
-msgstr "パターンマッチ"
+msgid "Klassic is statically typed. It infers types and checks that `match` covers every case. Add a variant to `Shape` and the compiler shows you which function needs updating."
+msgstr "静的型付き言語の Klassic は、型を推論し、`match` がすべてのケースを網羅しているかを調べます。`Shape` に新しい図形を加えてみると、修正が必要な関数をコンパイラが教えてくれます。"
 
 #: introduction.md
-msgid "Enums and match, compiled"
-msgstr "enum と match をネイティブに"
-
-#: introduction.md
-msgid "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` — construction, nested patterns, guards, and recursive functions over them compile natively on all three targets."
-msgstr "`enum Tree { case Leaf(v: Int); case Branch(l: Tree, r: Tree) }` のような型の値の生成、入れ子のパターン、ガード、再帰関数が、3 つの OS のすべてでネイティブコードになります。"
-
-#: introduction.md
-msgid "stdlib"
-msgstr "標準ライブラリ"
-
-#: introduction.md
-msgid "A standard library in Klassic"
-msgstr "Klassic で書かれた標準ライブラリ"
-
-#: introduction.md
-msgid "`std.list`, `std.string`, `std.option`, `std.result`, `std.json`, `std.time` and more — written in the language itself and compiled into every native build."
-msgstr "`std.list`、`std.string`、`std.option`、`std.result`、`std.json`、`std.time` など。Klassic 自身で書かれ、どのビルドにも一緒にコンパイルされます。"
-
-#: introduction.md
-msgid "proofs"
-msgstr "証明"
-
-#: introduction.md
-msgid "A trust surface"
-msgstr "何を信頼しているかが見える"
-
-#: introduction.md
-msgid "A lightweight `axiom` / `theorem` layer models trust dependencies; `--warn-trust` and `--deny-trust` decide how much faith your build is allowed to take on."
-msgstr "軽量な `axiom` / `theorem` の層が、何が何を信頼しているかを表します。ビルドでどこまで信頼を許すかは `--warn-trust` と `--deny-trust` で決められます。"
-
-#: introduction.md
-msgid "A taste"
-msgstr "ひとくち味見"
-
-#: introduction.md
-msgid "How this book is organized"
-msgstr "この本の構成"
-
-#: introduction.md
-msgid "🚀 **Getting Started** — install with one command, run your first `hello.kl`, and meet the typed REPL."
-msgstr "🚀 **はじめの一歩** — コマンド 1 つでインストールし、最初の `hello.kl` を動かし、型を教えてくれる REPL に触れます。"
-
-#: introduction.md
-msgid "🧭 **Language Tour** — one chapter per syntactic surface (variables, functions, records, type classes, …)."
-msgstr "🧭 **言語ツアー** — 変数、関数、レコード、型クラスなど、文法のまとまりごとに 1 章ずつ説明します。"
-
-#: introduction.md
-msgid "🍳 **Cookbook** — six runnable recipes that solve real scripting tasks (filter, word count, calculator, …)."
-msgstr "🍳 **クックブック** — フィルター、単語の数え上げ、計算機など、実際のスクリプト仕事を片付ける、そのまま動く 6 つのレシピです。"
-
-#: introduction.md
-msgid "⚙️ **Native Compilation** — producing standalone executables for Linux, Apple Silicon, and Windows."
-msgstr "⚙️ **ネイティブコンパイル** — Linux、Apple Silicon、Windows で単独で動く実行ファイルのつくり方です。"
-
-#: introduction.md
-msgid "📚 **Reference** — the comprehensive native compiler coverage and architecture overview."
-msgstr "📚 **リファレンス** — ネイティブコンパイラの対応範囲と、全体の構造をまとめています。"
-
-#: introduction.md
-msgid "Status"
-msgstr "現在の状況"
-
-#: introduction.md
-msgid "Klassic is alive and shipping features in small commits. One native code generator serves Linux on x86_64 and arm64, Windows on x86_64, and Apple Silicon macOS, and anything it cannot lower fails with a source-located diagnostic instead of producing wrong code. Releases ship as static binaries for Linux, both macOS architectures, and Windows; the installer verifies itself by running a Klassic program on your machine."
-msgstr "Klassic は活発に開発されていて、細かな変更を重ねながら機能が増えています。x86_64 と arm64 の Linux、x86_64 の Windows、Apple Silicon の macOS を、1 つのコード生成器が受け持ちます。まだ翻訳できないものがあれば、誤ったコードを出すのではなく、ソース上の位置を示したエラーになります。リリースには Linux、macOS の両アーキテクチャ、Windows 向けの単独で動くバイナリがあり、インストーラーはその場で Klassic のプログラムを動かして動作を確かめます。"
+msgid "Continue with the [language tour](./tour/variables.md), build another [desktop app](./getting-started/desktop-programs.md) or try a [recipe](./cookbook/index.md)."
+msgstr "続いて[言語ツアー](./tour/variables.md)に進むか、別の[デスクトップアプリ](./getting-started/desktop-programs.md)を作ったり、[レシピ](./cookbook/index.md)を試したりしてみましょう。"
 
 #: getting-started/install.md
 msgid "One command (recommended)"

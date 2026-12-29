@@ -1,69 +1,107 @@
 # Klassic
 
-A statically typed object-functional language whose compiler writes
-native executables byte by byte — ELF on Linux, ad-hoc-signed Mach-O
-on Apple Silicon, PE64 on Windows — with no `cc`, `as`, `ld`,
-`codesign`, or `link.exe` anywhere in the loop.
+## From a script to a native desktop app. One language. One compiler.
 
-```bash
-$ cat fib.kl
-def fib(n: Int): Int = if (n < 2) n else fib(n - 1) + fib(n - 2)
-println(fib(25))
+**Built for humans and AI agents alike.**
 
-$ klassic build fib.kl -o fib && ./fib
-75025
+Klassic is a statically typed, object-functional language for Windows, macOS
+and Linux. Try an idea in the typed REPL, save it as a script, then give it
+a window and build an app your colleagues can open with a double-click.
 
-$ klassic --target x86_64-pc-windows-msvc build fib.kl -o fib.exe
-$ file fib fib.exe
-fib:     ELF 64-bit LSB executable, x86-64, statically linked
-fib.exe: PE32+ executable (console) x86-64, for MS Windows
-```
+[Install Klassic](#install) · [Try the example](#start-with-a-script) · [Set up an AI assistant](#work-with-an-ai-assistant) · [Read the Book](https://klassic.github.io/klassic/)
 
-Hindley–Milner inference, algebraic data types with exhaustive
-`match`, row-polymorphic records, type classes, a standard library
-written in Klassic itself, a generational, concurrent, moving garbage
-collector inside every native binary, managed threads, and a typed REPL.
-Every program, from a one-liner to a script, runs as native code that
-Klassic writes itself.
+## For every software engineer who wants to be lazy.
 
-📖 **[The Klassic Book](https://klassic.github.io/klassic/)** is the
-documentation: installation, a full language tour, and native compilation.
-Also in
-[日本語](https://klassic.github.io/klassic/ja/),
-[简体中文](https://klassic.github.io/klassic/zh-CN/),
-[한국어](https://klassic.github.io/klassic/ko/),
-[Español](https://klassic.github.io/klassic/es/),
-[Português](https://klassic.github.io/klassic/pt-BR/),
-[Français](https://klassic.github.io/klassic/fr/),
-[Deutsch](https://klassic.github.io/klassic/de/) and
-[Русский](https://klassic.github.io/klassic/ru/).
+*[怠けたい全てのソフトウェアエンジニアのために](https://klassic.github.io/klassic/ja/#why-klassic)*
+
+You just wanted to turn a CSV file into a chart. Now you're comparing
+libraries, tracking down subtle differences between your laptop and CI,
+and figuring out which versions still work together.
+
+We move as much of that tedious work as we can into the language, the
+standard tools and the standard library. We do it once so you can skip
+it every time.
+
+- **Native by design.** [Fast builds](docs/release-notes/v0.15.0.md#faster-builds)
+  take you from an edit to a running program. The REPL, scripts and apps all run
+  native code with a concurrent, generational garbage collector designed for short pauses.
+- **Batteries included.** Read CSV, query a database, call an HTTP API and
+  display a chart with the standard library. The same installation includes
+  a formatter, test runner, profiler and language server.
+- **AI-friendly by design.** Agents can learn the syntax, look up APIs and
+  get suggested edits directly from your installed compiler, using the CLI
+  or its built-in MCP server.
+
+[![Expenses running on Windows, with totals and a chart of spending by category](docs/book/src/media/expenses-windows.webp)](https://klassic.github.io/klassic/#desktop)
+
+[Expenses](examples/gui_expenses.kl) uses **one source file and zero third-party
+packages**. Open a CSV, search the table, edit entries and see the charts update.
+[Watch it on Windows, macOS and Linux](https://klassic.github.io/klassic/#desktop).
 
 ## Install
 
-Linux (x86_64 or arm64) or macOS:
+On Linux or macOS, run
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/klassic/klassic/main/install.sh | sh
 ```
 
-Windows (PowerShell):
+On Windows, open PowerShell and run
 
 ```powershell
 irm https://raw.githubusercontent.com/klassic/klassic/main/install.ps1 | iex
 ```
 
-(or grab the zip from the
-[releases](https://github.com/klassic/klassic/releases) by hand.)
+The installers set your `PATH`. Run `klassic vscode` to install the
+[VS Code extension](https://marketplace.visualstudio.com/items?itemName=klassic.klassic)
+and `klassic upgrade` to update the compiler.
 
-The installers set your `PATH`. After that, `klassic vscode` installs the extension
-for Visual Studio Code, which is also in the
-[Marketplace](https://marketplace.visualstudio.com/items?itemName=klassic.klassic),
-and `klassic upgrade` a newer release.
+You can also download a [release](https://github.com/klassic/klassic/releases),
+build from source with `cargo install --git https://github.com/klassic/klassic`,
+or follow the [Homebrew, Scoop and GitHub Actions instructions](https://klassic.github.io/klassic/getting-started/install.html).
 
-Also with Homebrew, Scoop and a step for GitHub Actions, see
-[Installing](https://klassic.github.io/klassic/getting-started/install.html).
+## Start with a script
 
-From source: `cargo install --git https://github.com/klassic/klassic`
+Save this as `expenses.kl` and run `klassic expenses.kl`. It prints `Total: 200.0`.
+
+```klassic
+import std.list
+
+val costs = [("Travel", 120.0), ("Meals", 45.0), ("Office", 35.0)]
+val total = costs.map((item) => item._2).sum()
+println("Total: #{total}")
+```
+
+## Give it a window
+
+Keep the calculation, import `std.gui` and replace the print statement with
+a heading and a chart. Here is the entire file.
+
+```klassic
+import std.gui
+import std.list
+
+val costs = [("Travel", 120.0), ("Meals", 45.0), ("Office", 35.0)]
+val total = costs.map((item) => item._2).sum()
+
+val win = window("Expenses", 480, 360)
+heading(win, "Total: #{total}")
+pieChart(win, costs).grow()
+run()
+```
+
+Run `klassic expenses.kl` again to open the window. To build a native app,
+choose a target from any supported host.
+
+```bash
+klassic --target windows-x86_64 build --windowed expenses.kl -o Expenses.exe
+klassic --target macos-aarch64 build --windowed expenses.kl -o Expenses
+klassic --target linux-x86_64 build expenses.kl -o expenses-linux
+```
+
+Klassic writes the executable itself, without a C compiler, assembler or
+external linker. Linux desktops need GTK 3. For macOS distribution, see the
+[signing and notarization notes](https://klassic.github.io/klassic/native/building.html#programs-with-windows).
 
 | Host | `klassic build` | Cross-builds |
 | --- | --- | --- |
@@ -73,7 +111,34 @@ From source: `cargo install --git https://github.com/klassic/klassic`
 
 `klassic targets` prints the live matrix.
 
-## A taste
+## Work with an AI assistant
+
+**A language that teaches itself to AI.** The same `klassic` that compiles your
+program supplies the language guide, library signatures and diagnostics.
+Try asking your assistant to extend the example.
+
+> When I click a slice, show the category and amount below the chart.
+> Look up the chart events in `std.gui`, then check the edited file.
+
+An agent can use the [built-in MCP server](https://klassic.github.io/klassic/getting-started/ai-assistants.html)
+with `klassic mcp` or call the CLI directly.
+
+```bash
+klassic guide                     # learn the language in one page
+klassic doc --search "pie chart"  # find pieChart and its argument types
+klassic doc --brief std.gui       # look up onChartPress
+klassic check --json expenses.kl  # get diagnostics and suggested edits
+klassic check --fix expenses.kl   # apply unambiguous fixes and check again
+```
+
+[Connect Codex, Claude Code, Antigravity or another MCP client](https://klassic.github.io/klassic/getting-started/ai-assistants.html).
+Agents without access to the compiler can read [llms.txt](https://klassic.github.io/klassic/llms.txt).
+
+## A taste of the type system
+
+Klassic uses Hindley–Milner type inference and checks that a
+`match` covers every case. Add a new shape and the compiler points out
+where you still need to handle it.
 
 ```klassic
 enum Shape {
@@ -99,9 +164,9 @@ The [language tour](https://klassic.github.io/klassic/tour/variables.html)
 walks through the whole surface — records, type classes, modules,
 cleanup clauses, and the `axiom`/`theorem` trust surface.
 
-## Desktop programs
+## More desktop widgets
 
-`std.gui` opens windows with the widgets of Windows, macOS and Linux (GTK 3):
+Build a dashboard with native controls from `std.gui`.
 
 ```klassic
 import std.gui
@@ -162,20 +227,19 @@ klassic --warn-trust proofs.kl     # report trusted proofs
 klassic --gc=legacy build program.kl -o out   # opt out of the generational GC
 ```
 
-## AI assistants
+## The Klassic Book
 
-A plugin gives assistants the compiler's own guide, library reference, checks and
-fixes. In Claude Code:
+[English](https://klassic.github.io/klassic/) ·
+[日本語](https://klassic.github.io/klassic/ja/) ·
+[简体中文](https://klassic.github.io/klassic/zh-CN/) ·
+[한국어](https://klassic.github.io/klassic/ko/) ·
+[Español](https://klassic.github.io/klassic/es/) ·
+[Português](https://klassic.github.io/klassic/pt-BR/) ·
+[Français](https://klassic.github.io/klassic/fr/) ·
+[Deutsch](https://klassic.github.io/klassic/de/) ·
+[Русский](https://klassic.github.io/klassic/ru/)
 
-```text
-/plugin install klassic --marketplace klassic/klassic
-```
-
-[AI Assistants](https://klassic.github.io/klassic/getting-started/ai-assistants.html)
-has the lines for Codex, Antigravity and every other client of the Model Context
-Protocol.
-
-## Going deeper
+### Going deeper
 
 - [Native compilation](https://klassic.github.io/klassic/native/building.html)
   and the exhaustive [coverage matrix](docs/native-coverage.md)
@@ -186,7 +250,7 @@ Protocol.
 
 ## Development
 
-Rust workspace; the usual Cargo workflow is the whole build:
+The compiler is a Rust workspace. To build and test it locally, run
 
 ```bash
 cargo build
@@ -195,9 +259,8 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 ```
 
-Crates live under `crates/` (`klassic-syntax`, `klassic-types`,
-`klassic-native`, …); sample programs under
-`test-programs/`; the book source under `docs/book/`.
+The compiler crates live under `crates/`, sample programs under
+`test-programs/` and the Book under `docs/book/`.
 
 ## License
 
