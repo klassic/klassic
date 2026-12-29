@@ -110,7 +110,6 @@ private def guiMakeChart(parent: Widget, kind: Int, labels: List<String>, series
   val chart = canvas(parent, if(kind == guiRingChart) 360 else 440, if(kind == guiRingChart) 200 else 260)
   val id = guiCheck(chart)
   val (names, values) = guiSeriesOf(series)
-  guiDropCharts()
   guiCharts.push(GuiChart { id; kind; stacked; labels; names; values; write = (value) => guiPlainNumber(value); title = ""; colors = []; hot = -1 })
   guiChartPlots.push(guiNoPlot)
   guiInts[id][pSpan] = 2
@@ -121,17 +120,12 @@ private def guiMakeChart(parent: Widget, kind: Int, labels: List<String>, series
   chart
 }
 
-// Forget the charts that are gone.
-private def guiDropCharts(): Unit = {
-  mutable at = guiCharts.size() - 1
-  while(at >= 0) {
-    if(!guiAlive(guiCharts[at].id)) {
-      guiCharts[at] = guiCharts[guiCharts.size() - 1]
-      guiChartPlots[at] = guiChartPlots[guiCharts.size() - 1]
-      guiCharts.pop()
-      guiChartPlots.pop()
-    }
-    at -= 1
+// Release the series and formatter together with their plot.
+private def guiForgetChart(id: Int): Unit = {
+  val at = guiChartPlace(id)
+  if(at >= 0) {
+    guiTakeAt(guiCharts, at)
+    guiTakeAt(guiChartPlots, at)
   }
 }
 
@@ -216,6 +210,7 @@ private def guiChartSays(id: Int): Unit = {
         if(place < size(numbers)) {
           val write = chart.write
           parts.push((if(name == "") "" else name + " ") + write(numbers[place]))
+          if(!guiAlive(id)) return ()
         }
         of += 1
       }
@@ -412,6 +407,7 @@ private def guiPlotOf(chart: GuiChart, top: Double, width: Double, height: Doubl
     mutable value = least
     while(value <= most + step / 2.0) {
       val wide = guiChartWide(write(guiTidyNumber(value, step)), false)
+      if(!guiAlive(chart.id)) return guiNoPlot
       if(wide > left) { left = wide }
       value += step
     }
@@ -443,7 +439,8 @@ private def guiDrawPlot(at: Int, begin: Double, width: Double, height: Double): 
   val step = guiChartStep(high - low, if(lies) int(width / 110.0) else int((height - top) / 44.0))
   val plot = guiPlotOf(chart, top, width, height, step, low, high)
   if(plot.right - plot.left > 20.0 && plot.bottom - plot.top > 20.0) {
-    guiChartPlots[at] = plot
+    // A formatter can remove another chart and shift this one's place.
+    guiChartPlots[guiChartPlace(id)] = plot
     val write = chart.write
     val count = size(chart.labels)
     val band = (if(lies) plot.bottom - plot.top else plot.right - plot.left) / double(count)
@@ -458,6 +455,7 @@ private def guiDrawPlot(at: Int, begin: Double, width: Double, height: Double): 
       val number = guiTidyNumber(value, step)
       val rgb = guiToneOf(if(number == 0.0) toneBorder else toneLine)
       val words = write(number)
+      if(!guiAlive(id)) return ()
       if(lies) {
         val x = guiFloor(guiAlong(plot, value, plot.left, plot.right))
         guiPutBox(id, x, plot.top, 1.0, plot.bottom - plot.top, rgb)
@@ -651,6 +649,7 @@ private def guiDrawNote(chart: GuiChart, plot: GuiPlot, band: Double, width: Dou
     if(chart.hot < size(values)) {
       names.push(guiChartCut(name, 160.0))
       numbers.push(write(values[chart.hot]))
+      if(!guiAlive(id)) return ()
       colors.push(guiChartColor(chart, of))
       val row = 16.0 + guiChartWide(names[names.size() - 1], false) + (if(name == "") 0.0 else 16.0) + guiChartWide(numbers[numbers.size() - 1], true)
       if(row > wide) { wide = row }
@@ -727,6 +726,7 @@ private def guiDrawRing(place: Int, width: Double, height: Double): Unit = {
   }
   // In the middle the whole, or the slice under the mouse
   val shown = write(if(chart.hot >= 0) values[chart.hot] else total)
+  if(!guiAlive(id)) return ()
   mutable letters = 15
   while(letters > 8 && double(backendTextWidth(shown, letters, true)) > radius * 1.14) {
     letters -= 1
@@ -748,7 +748,7 @@ private def guiDrawRing(place: Int, width: Double, height: Double): Unit = {
     // The shares stand close to the names, not at the far edge.
     val room = if(widest + 90.0 < width - left) widest + 90.0 else width - left
     val first = y - double(count) / 2.0 * line
-    guiChartPlots[place] = GuiPlot { left = left - 8.0; top = first; right = left + room + 8.0; bottom = first + double(count) * line; low = 0.0; high = 1.0 }
+    guiChartPlots[guiChartPlace(id)] = GuiPlot { left = left - 8.0; top = first; right = left + room + 8.0; bottom = first + double(count) * line; low = 0.0; high = 1.0 }
     mutable at = 0
     foreach(label in chart.labels) {
       val row = y + (double(at) - double(count) / 2.0) * line
@@ -800,9 +800,12 @@ def drawChart(canvas: Widget, chart: Widget, x: Int, y: Int, width: Int, height:
   guiInts[id][pH] = tall
   guiDark = dark
   guiChartPaper = -1
+  val current = guiChartPlace(id)
+  if(current < 0) return ()
   guiShapes[id] = shapes
-  guiChartPlots[at] = plot
-  guiCharts[at] = old
+  guiChartPlots[current] = plot
+  guiCharts[current] = old
+  if(!guiAlive(into)) return ()
   foreach(shape in drawn) {
     guiDraw(Widget { id = into }, guiShapeAt(shape, double(x), double(y)))
   }

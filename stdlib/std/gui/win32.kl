@@ -139,7 +139,8 @@ extern "gdi32.dll" def bitBlt(to: Long, x: Int, y: Int, width: Int, height: Int,
 extern "gdi32.dll" def selectObject(dc: Long, object: Long): Long = "SelectObject"
 extern "gdi32.dll" def deleteDC(dc: Long): Int = "DeleteDC"
 extern "gdi32.dll" def deleteObject(object: Long): Int = "DeleteObject"
-extern "gdi32.dll" def createSolidBrush(color: Int): Long = "CreateSolidBrush"
+extern "gdi32.dll" def stockObject(which: Int): Long = "GetStockObject"
+extern "gdi32.dll" def setBrushColor(dc: Long, color: Int): Int = "SetDCBrushColor"
 extern "gdi32.dll" def setTextColor(dc: Long, color: Int): Int = "SetTextColor"
 extern "gdi32.dll" def setBkColor(dc: Long, color: Int): Int = "SetBkColor"
 extern "gdi32.dll" def setBkMode(dc: Long, mode: Int): Int = "SetBkMode"
@@ -241,6 +242,9 @@ private val hOld = hOwn
 private val hOldMore = hOwn + 1
 // The control of a window that has the keyboard when the window has it.
 private val hLast = hOwn + 2
+// On a table, keep the editor's previous window procedure separate
+// from hKept. Only the text buffer belongs to the process heap.
+private val hOldEditor = hOwn + 2
 // The tooltips of a window, the field over an edited cell, the pictures that
 // make lines tall.
 private val hTips = hOwn + 3
@@ -248,6 +252,8 @@ private val hEditor = hOwn + 4
 private val hLines = hOwn + 5
 // The text of a field before the change that Windows tells about next.
 private val hKept = hOwn + 6
+// A table's cell editor may still use its old font after hFont changes.
+private val hEditorFont = hOwn + 7
 
 private mutable guiHeap = 0L
 // The density by which rich text areas turn points into dots.
@@ -282,8 +288,9 @@ private mutable guiKeysSeen = false
 private mutable guiThemeStale = false
 // Tables whose chosen lines have changed since they were last looked at.
 private val guiUnsettled: Array<Int> = Array#empty()
-private val guiFonts: Array<(Int, Int, Boolean, Long)> = Array#empty()
-private val guiBrushes: Array<(Int, Long)> = Array#empty()
+// Height, weight, monospaced, HFONT and the number of controls still using it.
+private val guiFonts: Array<(Int, Int, Boolean, Long, Int)> = Array#empty()
+private val guiFontLimit = 32
 private val guiPictures: Array<(String, Long)> = Array#empty()
 // The handle of each node of each tree.
 private val guiNodes: Array<Array<Long>> = Array#empty()
@@ -494,12 +501,30 @@ private def backendTheme(): Unit = {
 private def guiDots(length: Int): Int = (length * guiDpi + 48) / 96
 private def guiUndots(dots: Int): Int = (dots * 96 + guiDpi - 1) / guiDpi
 
+// Drop the oldest idle font. Only fonts held by live controls may force
+// the cache over its limit. Try again when a control lets go of one.
+private def guiDropIdleFont(): Unit = {
+  mutable at = 0
+  while(at < guiFonts.size()) {
+    val (_, _, _, font, users) = guiFonts[at]
+    if(users == 0 && deleteObject(font) != 0) {
+      while(at + 1 < guiFonts.size()) {
+        guiFonts[at] = guiFonts[at + 1]
+        at += 1
+      }
+      guiFonts.pop()
+      break
+    }
+    at += 1
+  }
+}
+
 private def guiFontOf(dots: Int, bold: Boolean, mono: Boolean = false): Long = {
   val weight = if(bold) 600 else 400
   mutable found = 0L
   mutable at = 0
   while(at < guiFonts.size() && found == 0L) {
-    val (size, strength, fixed, font) = guiFonts[at]
+    val (size, strength, fixed, font, _) = guiFonts[at]
     if(size == dots && strength == weight && mono == fixed) {
       found = font
     }
@@ -510,7 +535,10 @@ private def guiFontOf(dots: Int, bold: Boolean, mono: Boolean = false): Long = {
     val face = if(mono) guiWide("Consolas") else guiFace
     found = createFont(0 - dots, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, if(mono) 49 else 0, face)
     if(mono) guiFree(face)
-    guiFonts.push((dots, weight, mono, found))
+    if(found != 0L) {
+      if(guiFonts.size() >= guiFontLimit) guiDropIdleFont()
+      guiFonts.push((dots, weight, mono, found, 0))
+    }
   }
   found
 }
@@ -525,24 +553,42 @@ private def guiFontFor(id: Int): Long = {
   )
 }
 
-// A COLORREF holds red in its lowest byte.
-private def guiColorRef(rgb: Int): Int = rgb % 256 * 65536 + rgb / 256 % 256 * 256 + rgb / 65536
-
-private def guiBrush(rgb: Int): Long = {
-  mutable found = 0L
+private def guiFontUsers(font: Long, change: Int): Unit = if(font != 0L) {
   mutable at = 0
-  while(at < guiBrushes.size() && found == 0L) {
-    val (color, brush) = guiBrushes[at]
-    if(color == rgb) {
-      found = brush
+  while(at < guiFonts.size()) {
+    val (size, weight, mono, handle, users) = guiFonts[at]
+    if(handle == font) {
+      guiFonts[at] = (size, weight, mono, handle, users + change)
+      if(change < 0 && guiFonts.size() > guiFontLimit) guiDropIdleFont()
+      break
     }
     at += 1
   }
-  if(found == 0L) {
-    found = createSolidBrush(guiColorRef(rgb))
-    guiBrushes.push((rgb, found))
+}
+
+private def guiControlFont(id: Int, window: Long, slot: Int): Unit = if(window != 0L) {
+  val old = guiLongs[id][slot]
+  val font = guiFontFor(id)
+  if(font != 0L) {
+    // Windows can call back into the drawing code during WM_SETFONT.
+    // Keep both fonts until the control has made the switch.
+    if(font != old) {
+      guiFontUsers(font, 1)
+      guiLongs[id][slot] = font
+    }
+    guiSend(window, 48, font, 0L)
+    if(font != old) guiFontUsers(old, -1)
   }
-  found
+}
+
+// A COLORREF holds red in its lowest byte.
+private def guiColorRef(rgb: Int): Int = rgb % 256 * 65536 + rgb / 256 % 256 * 256 + rgb / 65536
+
+// DC_BRUSH is owned by Windows. Its color belongs to the DC, so even
+// WM_CTLCOLOR can return it without keeping a brush for each color.
+private def guiBrush(dc: Long, rgb: Int): Long = {
+  setBrushColor(dc, guiColorRef(rgb))
+  stockObject(18)
 }
 
 // The width and the height of `text` in dots; with `room` above 0 as lines that
@@ -582,7 +628,7 @@ private def guiFill(dc: Long, left: Int, top: Int, right: Int, bottom: Int, rgb:
   val before = guiStackTop
   val rectangle = guiRoom(16L)
   guiSetRect(rectangle, left, top, right, bottom)
-  fillArea(dc, rectangle, guiBrush(rgb))
+  fillArea(dc, rectangle, guiBrush(dc, rgb))
   guiStackTop = before
 }
 
@@ -1318,8 +1364,7 @@ private def backendStyle(id: Int): Unit = {
         guiSend(window, 4905, 0L, guiBoth(guiDots(60), guiDots(guiStripHeight - 4)))
       }
       if(!guiIsScroll(kind)) {
-        // WM_SETFONT
-        guiSend(window, 48, guiFontFor(id), 0L)
+        guiControlFont(id, window, hFont)
       }
       if(guiIsTextArea(kind)) {
         guiLeaveRoom(window)
@@ -3273,8 +3318,8 @@ private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   guiLongs[id][hEditor] = field
   guiInts[id][pCellLine] = line
   guiInts[id][pCellColumn] = column
-  guiLongs[id][hOwn + 6] = guiTakeOver(field, id, guiEditPart)
-  guiSend(field, 48, guiFontFor(id), 0L)
+  guiLongs[id][hOldEditor] = guiTakeOver(field, id, guiEditPart)
+  guiControlFont(id, field, hEditorFont)
   guiReframe(field)
   // EM_SETSEL: all of it; SW_SHOW
   guiSend(field, 177, 0L, -1L)
@@ -3289,6 +3334,8 @@ private def guiCloseEditor(id: Int, keep: Boolean): Unit = {
   if(field != 0L) {
     // Destroying it takes the keyboard from it, which comes here again.
     guiLongs[id][hEditor] = 0L
+    val font = guiLongs[id][hEditorFont]
+    guiLongs[id][hEditorFont] = 0L
     val text = guiWindowText(field)
     val line = guiInts[id][pCellLine]
     val column = guiInts[id][pCellColumn]
@@ -3296,7 +3343,8 @@ private def guiCloseEditor(id: Int, keep: Boolean): Unit = {
     if(focused) {
       setFocus(guiHandle(id))
     }
-    destroyWindow(field)
+    if(destroyWindow(field) != 0) guiFontUsers(font, -1)
+    guiLongs[id][hOldEditor] = 0L
     if(keep) {
       guiEdited(id, line, column, text)
     }
@@ -4953,7 +5001,16 @@ private def backendForget(id: Int): Unit = {
       }
     }
     guiEndNotice(id)
-    destroyWindow(handle)
+    // DestroyWindow does not own the two icons set through WM_SETICON.
+    // Reset them while the handle can still return the old icons.
+    if(guiMakesWindowIcon && kind == guiWindowKind && guiTexts[id][tIcon] != "") {
+      guiTexts[id][tIcon] = ""
+      backendWindowIcon(id)
+    }
+    if(destroyWindow(handle) != 0) {
+      guiFontUsers(guiLongs[id][hFont], -1)
+      guiLongs[id][hFont] = 0L
+    }
     if(guiLongs[id][hLines] != 0L) {
       imageListDestroy(guiLongs[id][hLines])
       ()
@@ -5528,7 +5585,7 @@ private def guiHolderSays(id: Int, window: Long, message: Int, first: Long, seco
 private def guiColored(id: Int, dc: Long, ground: Int): Long = {
   setTextColor(dc, guiColorRef(guiInk(id)))
   setBkColor(dc, guiColorRef(ground))
-  guiBrush(ground)
+  guiBrush(dc, ground)
 }
 
 // The menu at a place on the screen, for the widget there that has no window.
@@ -6684,7 +6741,7 @@ private def guiDropListSays(id: Int, window: Long, message: Int, first: Long, se
 
 // The field over a cell
 private def guiEditorSays(id: Int, window: Long, message: Int, first: Long, second: Long): Long = {
-  val old = guiLongs[id][hOwn + 6]
+  val old = guiLongs[id][hOldEditor]
   if(message == 131) {
     val (_, high) = guiTextSize("Ag", guiFontFor(id), 0)
     val top = guiInt32(second + 4L)

@@ -71,8 +71,13 @@ private def guiForgetSift(id: Int): Unit = if(guiIsSifted(id)) {
   guiLeftBranches[id] = Array#empty()
   guiWereOpen[id] = Array#empty()
   guiPassed[id] = Array#empty()
+  guiGroupNames[id] = Array#empty()
+  guiGroupSizes[id] = Array#empty()
   guiGroupOf[id] = Array#empty()
+  guiFolded[id] = Array#empty()
   guiSummers[id] = Array#empty()
+  guiSums[id] = []
+  guiSumPlaces[id] = []
   guiTakeOut(guiSummed, id)
 }
 

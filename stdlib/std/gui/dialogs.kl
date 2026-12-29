@@ -296,14 +296,20 @@ def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = g
 
 // A field that loses the keyboard shows its time in full, or the last one again
 // if something else is written there.
-private def guiSettleTime(id: Int): Unit = foreach((picker, note) in guiTimeNotes) {
-  if(picker == id) {
+private def guiSettleTime(id: Int): Unit = {
+  mutable at = 0
+  while(at < guiTimeNotes.size() && guiTimeNotes[at]._1 != id) {
+    at += 1
+  }
+  if(at < guiTimeNotes.size()) {
+    val (_, note) = guiTimeNotes[at]
     val written = backendText(id)
     val now = guiReadTime(written)
     if(now != "" || written == "") {
       note(now)
     }
-    if(written != guiTexts[id][tPath]) {
+    // The handler may have removed the picker or closed its window.
+    if(guiAlive(id) && written != guiTexts[id][tPath]) {
       setText(Widget { id }, guiTexts[id][tPath])
     }
   }

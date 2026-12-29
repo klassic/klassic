@@ -55,6 +55,9 @@ private def guiMoveOf(from: Int, into: Int): Int = {
 
 // A widget is gone.
 private def guiForgetMoves(id: Int): Unit = {
+  if(guiFallen.size() > 0) {
+    guiDiscard(guiFallen, (drop) => guiMoves[drop._1]._1 == id || guiMoves[drop._1]._2 == id)
+  }
   mutable at = guiMoves.size() - 1
   while(at >= 0) {
     if(guiMoves[at]._1 == id || guiMoves[at]._2 == id) {

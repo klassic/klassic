@@ -55,16 +55,6 @@ private def guiFigureChanged(id: Int): Unit = {
 
 private def guiNewFigure(parent: Widget, what: Int, text: String, value: Int, items: List<String>, most: Int = 0, size: Int = 0): Int = {
   guiMakesFigures = true
-  mutable at = guiFigures.size() - 1
-  while(at >= 0) {
-    // Those that are gone
-    if(!guiAlive(guiFigures[at].id)) {
-      guiFigures[at] = guiFigures[guiFigures.size() - 1]
-      guiFigures.pop()
-      ()
-    }
-    at -= 1
-  }
   val id = guiCheck(canvas(parent, 20, 20))
   guiFigures.push(GuiFigure { id; what; most; size; items = Array#fromList(items); numbers = Array#empty(); ends = Array#empty(); state = Array#fromList([-1, 0, -1, -1]) })
   guiTexts[id][tText] = text

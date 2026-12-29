@@ -30,12 +30,24 @@ private val dRing = 10
 private val dBack = 11
 
 private val guiAllDocs: Array<GuiDocuments> = Array#empty()
+// The shortcuts belong to the window, even while it has no documents.
+private val guiDocWindows: Array<Int> = Array#empty()
 
 private def guiIsDocs(id: Int): Boolean = guiMakesDocs && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiDocsStyle
 private def guiIsDocPage(id: Int): Boolean = guiMakesDocs && guiKind(id) == guiColumnKind && guiInts[id][pStyle] == guiDocPageStyle
 
 private def guiDocsAt(id: Int): GuiDocuments = guiAllDocs[guiInts[id][pLow]]
 private def guiDocsOfPage(page: Int): GuiDocuments = guiDocsAt(guiInts[guiInts[page][pParent]][pParent])
+
+private def guiForgetDocuments(id: Int): Unit = {
+  mutable at = guiInts[id][pLow]
+  guiTakeAt(guiAllDocs, at)
+  // The other strips keep their order for Ctrl+Tab.
+  while(at < guiAllDocs.size()) {
+    guiInts[guiAllDocs[at].id][pLow] = at
+    at += 1
+  }
+}
 
 private def guiDocsIn(widget: Widget): GuiDocuments = {
   val id = guiCheck(widget)
@@ -99,19 +111,14 @@ def documents(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
     guiDocsKey(docs, event.key)
     guiShowDocs(docs)
   })
-  guiDocsKeys(guiOwner(id), docs)
+  guiDocsKeys(guiOwner(id))
   Widget { id }
 }
 
 // Ctrl+Tab and the like, once for a window, whatever holds pages there.
-private def guiDocsKeys(window: Int, made: GuiDocuments): Unit = {
-  mutable known = false
-  foreach(docs in guiAllDocs) {
-    if(docs.id != made.id && guiInts[docs.id][pOwner] == window) {
-      known = true
-    }
-  }
-  if(!known) {
+private def guiDocsKeys(window: Int): Unit = {
+  if(!guiContains(guiDocWindows, window)) {
+    guiDocWindows.push(window)
     foreach((keys, by) in [("Ctrl+Tab", 1), ("Ctrl+Shift+Tab", -1), ("Ctrl+PageDown", 1), ("Ctrl+PageUp", -1)]) {
       shortcut(Widget { id = window }, keys, () => guiDocsTurn(window, by))
     }

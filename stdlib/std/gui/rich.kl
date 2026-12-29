@@ -532,24 +532,19 @@ def selectedStyle(area: Widget): TextStyle = {
 def onLink(area: Widget, handler: (String) => Unit): Unit = guiHearLinks(guiCheckRich(area), handler)
 
 // The links that were clicked on and not told of yet.
-private val guiFollowed: Array<String> = Array#empty()
+private val guiFollowed: Array<(Int, String)> = Array#empty()
 
 private def guiHearLinks(id: Int, handler: (String) => Unit): Unit = guiOn(id, aLink, () => {
-  val link = guiFollowed[0]
-  mutable at = 1
-  while(at < guiFollowed.size()) {
-    guiFollowed[at - 1] = guiFollowed[at]
-    at += 1
-  }
-  guiFollowed.pop()
+  val link = guiFollowed[0]._2
+  guiTakeAt(guiFollowed, 0)
   handler(link)
 })
 
 // The link that the character at `place` belongs to, or "".
 private def guiLinkAt(id: Int, place: Int): String = if(place < 0) "" else guiLooks[guiMost(guiStyleAt(guiRichOf(id).wanted, place), 0)].link
 
-private def guiFollow(id: Int, link: String): Unit = if(link != "" && guiMuted == 0 && guiInts[id][pEnabled] == 1) {
-  guiFollowed.push(link)
+private def guiFollow(id: Int, link: String): Unit = if(link != "" && guiMuted == 0 && guiAlive(id) && guiInts[id][pEnabled] == 1) {
+  guiFollowed.push((id, link))
   guiRaise(id, aLink)
 }
 

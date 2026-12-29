@@ -1,0 +1,31 @@
+// Exercise both sizes of a custom window icon without showing a window.
+import std.gui
+
+extern "kernel32.dll" def processHandle(): Long = "GetCurrentProcess"
+extern "user32.dll" def resourceCount(process: Long, kind: Int): Int = "GetGuiResources"
+
+def cycle(reset: Boolean): Unit = {
+  val win = window("Icons", 200, 140)
+  setIcon(win, "play")
+  setIcon(win, "pause")
+  if(reset) setIcon(win, "")
+  close(win)
+  close(win)
+  step(false)
+}
+
+cycle(true)
+cycle(false)
+val process = processHandle()
+val gdi = resourceCount(process, 0)
+val user = resourceCount(process, 1)
+assert(gdi > 0 && user > 0)
+mutable i = 0
+while(i < 24) {
+  cycle(i % 2 == 0)
+  i += 1
+}
+assert(openWindows() == 0)
+assert(resourceCount(process, 0) <= gdi + 2)
+assert(resourceCount(process, 1) <= user + 2)
+println("ok")

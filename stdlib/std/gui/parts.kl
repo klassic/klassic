@@ -1,5 +1,35 @@
 // ---- parts put together from others
 
+// A stale Widget and a pending system notification must still find the same
+// (dead) id. Leave its fixed slots addressable, but let go of their contents.
+private def guiForgetContent(id: Int): Unit = {
+  mutable at = 0
+  while(at < guiTextCount) {
+    guiTexts[id][at] = ""
+    at += 1
+  }
+  guiKids[id] = Array#empty()
+  if(guiIsCanvas(guiKind(id))) {
+    if(id < guiShapes.size()) guiShapes[id] = Array#empty()
+    guiTakeOut(guiUnpainted, id)
+    if(guiMakesChart) guiForgetChart(id)
+    if(guiMakesFigures) guiDiscard(guiFigures, (figure) => figure.id == id)
+    if(guiMakesBoard) guiDiscard(guiBoards, (board) => board.id == id)
+  }
+  if(guiKind(id) == guiWindowKind) {
+    guiDiscard(guiDropped, (drop) => drop._1 == id)
+    if(guiKeepsWindow) guiDiscard(guiPlaced, (place) => place.window == id)
+    if(guiMakesDocs) guiTakeOut(guiDocWindows, id)
+  }
+  if(guiIsDocs(id)) guiForgetDocuments(id)
+  if(guiMakesTimes && guiKind(id) == guiTextFieldKind) guiDiscard(guiTimeNotes, (note) => note._1 == id)
+  if(guiIsRich(id)) guiDiscard(guiFollowed, (link) => link._1 == id)
+  if(guiMakesCalendar) guiDiscard(guiCalendars, (calendar) => calendar.id == id)
+  if(guiDateLimits.size() > 0) guiDiscard(guiDateLimits, (limit) => limit._1 == id)
+  if(guiMakesTags) guiDiscard(guiTagFields, (tags) => tags.box == id)
+  if(guiMakesSchedule) guiDiscard(guiSchedules, (week) => week.box == id)
+}
+
 private def guiCanTurn(id: Int): Boolean = guiMakesSide && guiKind(id) == guiRowKind && guiInts[id][pStyle] == guiSideStyle
 // The list of titles beside such pages, and one of the pages
 private def guiIsSide(id: Int): Boolean = guiMakesSide && guiIsList(guiKind(id)) && guiInts[id][pStyle] == guiSideStyle
