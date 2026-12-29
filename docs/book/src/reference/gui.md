@@ -542,7 +542,9 @@ that has ended while the user does something else. macOS shows it only for an
 
 `onFilesDropped(window, (paths) => ...)` hears of files that the user drags from
 the desktop or another program onto a window. `clipboard()` and
-`setClipboard(text)` read and write what is copied.
+`setClipboard(text)` read and write what is copied. On Windows, if another
+program has the clipboard open, both retry briefly. If it stays busy,
+`clipboard()` returns `""` and `setClipboard(text)` leaves the clipboard alone.
 
 `openLink("https://...")` shows a page in the user's browser, or begins a mail for
 a `mailto:` address. `openDocument(path)` opens a file or a folder in the program

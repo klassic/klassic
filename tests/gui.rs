@@ -83,6 +83,8 @@ fn widgets_answer_the_same_on_every_system() {
         "tray",
         "rich",
         "rows",
+        #[cfg(windows)]
+        "clipboard_windows",
         "limits",
         "paragraphs",
         "pictures",
@@ -160,7 +162,12 @@ fn widgets_answer_the_same_on_every_system() {
         let expected = fs::read_to_string(repository(&format!("tests/gui/{program}.out")))
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
-        let output = Command::new(executable)
+        let mut command = Command::new(executable);
+        if program == "clipboard_windows" {
+            // It runs a second copy as the competing clipboard user.
+            command.arg(executable);
+        }
+        let output = command
             .env("XDG_CONFIG_HOME", &settings)
             .env("APPDATA", &settings)
             .output()

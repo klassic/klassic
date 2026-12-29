@@ -1,0 +1,50 @@
+// Open the clipboard in another process with a different window handle.
+// Opening alone leaves its contents and ownership unchanged.
+import std.gui
+import std.process.{startProcess}
+
+extern "user32.dll" def desktop(): Long = "GetDesktopWindow"
+extern "user32.dll" def holdClipboard(window: Long): Int = "OpenClipboard"
+extern "user32.dll" def releaseClipboard(): Int = "CloseClipboard"
+
+val mode = head(CommandLine#args())
+if(mode == "brief" || mode == "long") {
+  mutable tries = 0
+  while(holdClipboard(desktop()) == 0) {
+    assert(tries < 40)
+    sleep(5)
+    tries += 1
+  }
+  println("ready")
+  sleep(if(mode == "brief") 12 else 500)
+  assert(releaseClipboard() != 0)
+  Process#exit(0)
+}
+
+// Even an implementation that never gives up will return when the
+// holder releases the clipboard, and fail the long-hold assertions.
+def contended(brief: Boolean, action: () => Unit): Unit = {
+  val holder = startProcess(mode, [if(brief) "brief" else "long"])
+  {
+    assert(holder.readLine() == Some("ready"))
+    action()
+    if(!brief) assert(holder.isRunning())
+  } cleanup {
+    holder.close()
+    assert(holder.wait() == 0)
+  }
+}
+
+val before = clipboard()
+val sample = "first\nsecond"
+{
+  contended(true, () => setClipboard(sample))
+  contended(true, () => assert(clipboard() == sample))
+  contended(false, () => assert(clipboard() == ""))
+  contended(false, () => setClipboard("unavailable"))
+  assert(clipboard() == sample)
+} cleanup {
+  val current = clipboard()
+  if(current == sample || current == "unavailable") setClipboard(before)
+}
+println("ok")

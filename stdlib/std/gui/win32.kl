@@ -16,6 +16,7 @@ extern "kernel32.dll" def multiByteToWideChar(codePage: Int, flags: Int, text: L
 extern "kernel32.dll" def wideCharToMultiByte(codePage: Int, flags: Int, wide: Long, length: Int, text: Long, space: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
 extern "kernel32.dll" def getUserDefaultUILanguage(): UInt16 = "GetUserDefaultUILanguage"
 extern "kernel32.dll" def globalAlloc(flags: Int, bytes: Long): Long = "GlobalAlloc"
+extern "kernel32.dll" def globalFree(block: Long): Long = "GlobalFree"
 extern "kernel32.dll" def globalLock(block: Long): Long = "GlobalLock"
 extern "kernel32.dll" def globalUnlock(block: Long): Int = "GlobalUnlock"
 extern "advapi32.dll" def regGetValue(root: Long, path: Long, name: Long, flags: Int, kind: Long, data: Long, size: Long): Int = "RegGetValueW"
@@ -6950,36 +6951,68 @@ private def guiPathOf(item: Long): String = {
   path
 }
 
-// CF_UNICODETEXT
-private def backendClipboard(): String = if(openClipboard(0L) == 0) "" else {
-  val block = getClipboardData(13)
-  val text = if(block == 0L) "" else {
-    val words = guiNarrow(globalLock(block))
-    globalUnlock(block)
-    replaceAll(words, "\r\n", "\n")
+// A clipboard viewer may briefly hold it just after a copy. Keep the common
+// case immediate and bound the wait on the thread that runs the windows.
+private def guiOpenClipboard(owner: Long): Boolean = {
+  mutable retries = 6
+  while(openClipboard(owner) == 0) {
+    if(retries == 0) return false
+    retries -= 1
+    sleep(5)
   }
-  closeClipboard()
-  text
+  true
 }
 
-private def backendSetClipboard(text: String): Unit = if(openClipboard(0L) != 0) {
-  emptyClipboard()
-  val wide = guiWide(guiWindowsLines(text))
-  mutable end = 0L
-  while(__peekByte(wide + end) + __peekByte(wide + end + 1L) != 0) {
-    end += 2L
+// CF_UNICODETEXT
+private def backendClipboard(): String = if(!guiOpenClipboard(getActiveWindow())) "" else {
+  val block = getClipboardData(13)
+  val at = if(block == 0L) 0L else globalLock(block)
+  val text = if(at == 0L) "" else {
+    val words = guiNarrow(at)
+    globalUnlock(block)
+    words
   }
-  // GMEM_MOVEABLE; the clipboard owns the block afterwards
-  val block = globalAlloc(2, end + 2L)
-  val at = globalLock(block)
-  mutable i = 0L
-  while(i < end + 2L) {
-    __pokeByte(at + i, __peekByte(wide + i))
-    i += 1L
-  }
-  globalUnlock(block)
-  guiFree(wide)
-  setClipboardData(13, block)
   closeClipboard()
+  replaceAll(text, "\r\n", "\n")
+}
+
+// EmptyClipboard needs an owner, even before the program shows a window.
+// In that case use a message-only STATIC window (HWND_MESSAGE).
+private def guiClipboardOwner(): Long = {
+  val name = guiWide("STATIC")
+  val window = createWindow(0, name, 0L, 0, 0, 0, 0, 0, -3L, 0L, guiProgram, 0L)
+  guiFree(name)
+  window
+}
+
+private def backendSetClipboard(text: String): Unit = {
+  // Prepare GMEM_MOVEABLE before taking the clipboard or clearing its text.
+  val wide = guiWide(guiWindowsLines(text))
+  val bytes = (long(wideLength(wide)) + 1L) * 2L
+  val block = globalAlloc(2, bytes)
+  val at = if(block == 0L) 0L else globalLock(block)
+  if(at != 0L) {
+    copyMemory(at, wide, bytes)
+    globalUnlock(block)
+    ()
+  }
+  guiFree(wide)
+  if(block == 0L) return ()
+  val active = getActiveWindow()
+  val owner = if(active == 0L) guiClipboardOwner() else active
+  val sent = if(at != 0L && owner != 0L && guiOpenClipboard(owner)) {
+    val copied = emptyClipboard() != 0 && setClipboardData(13, block) != 0L
+    closeClipboard()
+    copied
+  } else false
+  // Only a successful SetClipboardData transfers the block to Windows.
+  if(!sent) {
+    globalFree(block)
+    ()
+  }
+  if(active == 0L && owner != 0L) {
+    destroyWindow(owner)
+    ()
+  }
   ()
 }

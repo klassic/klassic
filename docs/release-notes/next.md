@@ -8,6 +8,8 @@
 - When all thread slots are in use, nested parallel operations finish on
   the available threads. An explicit `thread` call can handle the limit
   with `attempt`. An unhandled error still ends the program.
+- On Windows, `clipboard()` and `setClipboard(text)` now retry briefly
+  when another application has the clipboard open.
 - Numeric string checks and conversions now agree about whitespace in literals
   and at run time. Only ASCII space and codes 9 through 13 are ignored.
 - Typed CSV input reports malformed quotes. CSV output uses the first row's
