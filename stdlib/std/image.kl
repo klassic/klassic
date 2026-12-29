@@ -2,9 +2,11 @@ module std.image
 
 import std.bytes.{bytesOf, rawText}
 import std.compress.{huffmanLengths, unzlib, zlib}
+import std.encoding.{fromHex}
 import std.hash.{crc32}
+import std.math.{clamp, max, min}
 
-// Pictures in memory: reading and writing PNG, JPEG and BMP files, and changing the size.
+// Pictures in memory: reading and writing PNG, JPEG, BMP, GIF, TIFF and WebP files, and changing the size.
 //
 //   import std.image
 //
@@ -56,6 +58,8 @@ def imageByte(n: Int): Byte = uint8(if(n < 0) 0 else if(n > 255) 255 else n)
 
 def imageShort(bytes: Array<Byte>, at: Int): Int = (int(bytes[at]) << 8) | int(bytes[at + 1])
 
+def imageLittleShort(bytes: Array<Byte>, at: Int): Int = int(bytes[at]) | (int(bytes[at + 1]) << 8)
+
 def imageLong(bytes: Array<Byte>, at: Int): Long = (long(imageShort(bytes, at)) << 16) | long(imageShort(bytes, at + 2))
 
 def imagePutShort(out: Array<Byte>, n: Int): Unit = {
@@ -70,11 +74,15 @@ def imagePutLong(out: Array<Byte>, n: Long): Unit = {
 
 // ---------- any format -----------------------------------------------------------------------
 
-// What the bytes of a file begin like: "png", "jpeg", "bmp", or "" for anything else.
+// What the bytes of a file begin like: "png", "jpeg", "bmp", "gif", "tiff", "webp", or "" for anything else.
 export def imageFormat(bytes: Array<Byte>): String =
   if(bytes.size() > 7 && imageLong(bytes, 0) == 2303741511L && imageLong(bytes, 4) == 218765834L) "png"
   else if(bytes.size() > 2 && bytes[0] == 255B && bytes[1] == 216B && bytes[2] == 255B) "jpeg"
   else if(bytes.size() >= 2 && bytes[0] == 66B && bytes[1] == 77B) "bmp"
+  else if(bytes.size() >= 6 && imageLong(bytes, 0) == 1195984440L &&
+    (imageShort(bytes, 4) == 14177 || imageShort(bytes, 4) == 14689)) "gif"
+  else if(bytes.size() >= 4 && (imageLong(bytes, 0) == 1229531648L || imageLong(bytes, 0) == 1296891946L)) "tiff"
+  else if(bytes.size() >= 12 && wordAt(bytes, 0) == 1179011410 && wordAt(bytes, 8) == 1346520407) "webp"
   else ""
 
 // The width and height of the image in a file, found without reading all of it.
@@ -87,17 +95,25 @@ export def imageSize(bytes: Array<Byte>): (Int, Int) = {
   else if(format == "bmp") {
     val rows = bmpHead(bytes, 14)
     (rows.width, rows.height)
-  } else imageFail("is not a PNG, JPEG or BMP file")
+  } else if(format == "webp") {
+    val frame = webpHead(bytes)
+    (frame.width, frame.height)
+  } else if(format == "gif") gifSize(bytes)
+  else if(format == "tiff") tiffSize(bytes)
+  else imageFail("is not a PNG, JPEG, BMP, GIF, TIFF or WebP file")
 }
 
-// The image in a PNG, JPEG or BMP file. One with more than `most` pixels is refused, before any
-// memory is taken for it. A photo that a camera noted as turned comes out upright.
+// Decode a still image, the first GIF frame or the first TIFF page. Refuse images larger
+// than `most` pixels before allocating the pixel buffer. A rotated photo comes out upright.
 export def decodeImage(bytes: Array<Byte>, most: Int = 100000000): Image = {
   val format = imageFormat(bytes)
   if(format == "png") pngDecode(bytes, most)
   else if(format == "jpeg") jpegDecode(bytes, most)
   else if(format == "bmp") bmpDecode(bytes, 14, most)
-  else imageFail("is not a PNG, JPEG or BMP file")
+  else if(format == "webp") webpDecode(bytes, most)
+  else if(format == "gif") gifDecode(bytes, most)
+  else if(format == "tiff") tiffDecode(bytes, most)
+  else imageFail("is not a PNG, JPEG, BMP, GIF, TIFF or WebP file")
 }
 
 def imageMost(width: Int, height: Int, most: Int): Unit =
@@ -105,22 +121,23 @@ def imageMost(width: Int, height: Int, most: Int): Unit =
 
 export def readImage(path: String, most: Int = 100000000): Image = decodeImage(bytesOf(FileInput#all(path)), most)
 
-// The ending of `path` chooses the format: .png, .bmp, .jpg or .jpeg. `quality`, 1 to 100, is only
-// for JPEG.
+// The ending of `path` chooses the format: .png, .bmp, .jpg, .jpeg, .gif, .tif, .tiff or .webp.
+// `quality`, 1 to 100, is only for JPEG.
 export def writeImage(path: String, image: Image, quality: Int = 85): Unit = {
   val name = toLowerCase(path)
   val bytes = if(endsWith(name, ".png")) encodePng(image)
+    else if(endsWith(name, ".gif")) encodeGif(image)
+    else if(endsWith(name, ".webp")) encodeWebp(image)
+    else if(endsWith(name, ".tif") || endsWith(name, ".tiff")) encodeTiff(image)
     else if(endsWith(name, ".bmp")) encodeBmp(image)
     else if(endsWith(name, ".jpg") || endsWith(name, ".jpeg")) encodeJpeg(image, quality)
-    else __fail("an image file ends in .png, .bmp, .jpg or .jpeg, not like \"#{path}\"")
+    else __fail("an image file ends in .png, .bmp, .jpg, .jpeg, .gif, .tif, .tiff or .webp, not like \"#{path}\"")
   FileOutput#write(path, rawText(bytes))
 }
 
 // ---------- Windows bitmaps ------------------------------------------------------------------
 
-def bmpShort(bytes: Array<Byte>, at: Int): Int = int(bytes[at]) | (int(bytes[at + 1]) << 8)
-
-def bmpLong(bytes: Array<Byte>, at: Int): Long = long(bmpShort(bytes, at)) | (long(bmpShort(bytes, at + 2)) << 16)
+def bmpLong(bytes: Array<Byte>, at: Int): Long = long(imageLittleShort(bytes, at)) | (long(imageLittleShort(bytes, at + 2)) << 16)
 
 def bmpPut(bytes: Array<Byte>, at: Int, value: Long): Unit = {
   bytes[at] = uint8(value & 255L)
@@ -144,10 +161,10 @@ def bmpHead(bytes: Array<Byte>, base: Int): BitmapRows = {
   val down = rows >= 2147483648L
   val height = if(down) 4294967296L - rows else rows
   if(width == 0L || width > 2147483647L || height == 0L || height > 2147483647L) imageFail("has invalid BMP dimensions")
-  val bits = bmpShort(bytes, base + 14)
+  val bits = imageLittleShort(bytes, base + 14)
   val mode = bmpLong(bytes, base + 16)
   val masks = bits == 32 && (mode == 3L || mode == 6L)
-  if(bmpShort(bytes, base + 12) != 1 || (bits != 24 && bits != 32) || (mode != 0L && !masks)) {
+  if(imageLittleShort(bytes, base + 12) != 1 || (bits != 24 && bits != 32) || (mode != 0L && !masks)) {
     imageFail("needs an uncompressed 24-bit or 32-bit BMP")
   }
   // With a 40-byte header the channel masks immediately follow it. V4/V5

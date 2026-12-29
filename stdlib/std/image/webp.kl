@@ -1,0 +1,705 @@
+// Adapted for std.image from KPaint by Kota Mizushima.
+// https://github.com/klassic/kpaint/blob/a6bf2dc/src/webp.kl
+
+// Static WebP (VP8 / VP8L). Codec interoperates through RIFF bytes only.
+// Bitstream reference: https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
+
+def invalidWebp(): Unit = imageFail("has invalid WebP data")
+
+def wordAt(bytes: Array<Byte>, offset: Int): Int =
+  int(bytes[offset]) | (int(bytes[offset + 1]) << 8) | (int(bytes[offset + 2]) << 16) | (int(bytes[offset + 3]) << 24)
+
+def putWord(bytes: Array<Byte>, offset: Int, v: Int): Unit = {
+  bytes[offset] = uint8(v & 255)
+  bytes[offset + 1] = uint8((v >> 8) & 255)
+  bytes[offset + 2] = uint8((v >> 16) & 255)
+  bytes[offset + 3] = uint8((v >> 24) & 255)
+}
+
+record VpInput { data: Array<Byte>; end: Int; state: Array<Int> }
+record VpOutput { data: Array<Byte>; state: Array<Int> }
+
+def readBits(r: VpInput, n: Int): Int = {
+  val s = r.state
+  while(s[2] < n) {
+    if(s[0] >= r.end) invalidWebp()
+    s[1] = s[1] | (int(r.data[s[0]]) << s[2])
+    s[0] = s[0] + 1
+    s[2] = s[2] + 8
+  }
+  val v = s[1] & ((1 << n) - 1)
+  s[1] = s[1] >> n
+  s[2] = s[2] - n
+  v
+}
+
+def writeBits(w: VpOutput, value: Int, n: Int): Unit = {
+  val s = w.state
+  s[0] = s[0] | (value << s[1])
+  s[1] = s[1] + n
+  while(s[1] >= 8) {
+    w.data.push(uint8(s[0] & 255))
+    s[0] = s[0] >> 8
+    s[1] = s[1] - 8
+  }
+}
+
+def reverseCode(code: Int, bits: Int): Int = {
+  mutable result = 0
+  mutable i = 0
+  while(i < bits) {
+    result = (result << 1) | ((code >> i) & 1)
+    i += 1
+  }
+  result
+}
+
+// Canonical start code for each bit length. Only complete trees and
+// the one-symbol exception are legal in a lossless stream.
+def firstCodes(lengths: Array<Int>): Array<Int> = {
+  val counts = Array#new(16, 0)
+  mutable used = 0
+  foreach(n in lengths) {
+    if(n != 0) {
+      counts[n] = counts[n] + 1
+      used += 1
+    }
+  }
+  val first = Array#new(16, 0)
+  mutable i = 1
+  while(i < 16) {
+    first[i] = (first[i - 1] + counts[i - 1]) << 1
+    if(first[i] + counts[i] > (1 << i)) invalidWebp()
+    i += 1
+  }
+  if(first[15] + counts[15] != 32768 && !(used == 1 && counts[1] == 1)) invalidWebp()
+  first
+}
+
+val lengthOrder = Array#fromList([17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+
+record VpCodes { lengths: Array<Int>; values: Array<Int> }
+
+def encoder(lengths: Array<Int>): VpCodes = {
+  val next = firstCodes(lengths)
+  val values = Array#new(lengths.size(), 0)
+  mutable i = 0
+  while(i < lengths.size()) {
+    val n = lengths[i]
+    if(n > 0) {
+      values[i] = reverseCode(next[n], n)
+      next[n] = next[n] + 1
+    }
+    i += 1
+  }
+  VpCodes { lengths; values }
+}
+
+def emit(w: VpOutput, c: VpCodes, symbol: Int): Unit = writeBits(w, c.values[symbol], c.lengths[symbol])
+
+def encodeTree(w: VpOutput, freq: Array<Int>): VpCodes = {
+  mutable unique = 0
+  mutable last = 0
+  mutable i = 0
+  while(i < freq.size()) {
+    if(freq[i] > 0) {
+      unique += 1
+      last = i
+    }
+    i += 1
+  }
+  if(unique <= 1 && last < 256) {
+    writeBits(w, 5, 3)
+    writeBits(w, last, 8)
+    val zeros = Array#new(freq.size(), 0)
+    return VpCodes { lengths = zeros; values = zeros }
+  }
+  val lengths = huffmanLengths(freq, 15)
+  val hist = Array#new(19, 0)
+  foreach(n in lengths) hist[n] = hist[n] + 1
+  val inner = encoder(huffmanLengths(hist, 7))
+  mutable count = 19
+  while(count > 4 && inner.lengths[lengthOrder[count - 1]] == 0) count -= 1
+  writeBits(w, 0, 1)
+  writeBits(w, count - 4, 4)
+  i = 0
+  while(i < count) {
+    writeBits(w, inner.lengths[lengthOrder[i]], 3)
+    i += 1
+  }
+  writeBits(w, 0, 1)
+  foreach(n in lengths) emit(w, inner, n)
+  encoder(lengths)
+}
+
+def packPixels(image: Image): Array<Int> = {
+  val p = image.pixels
+  val pixels = Array#new(image.width * image.height, 0)
+  mutable i = 0
+  while(i < pixels.size()) {
+    val j = 4 * i
+    pixels[i] = (int(p[j + 3]) << 24) | (int(p[j]) << 16) | (int(p[j + 1]) << 8) | int(p[j + 2])
+    i += 1
+  }
+  pixels
+}
+
+def lengthCode(length: Int): Int = {
+  if(length <= 4) return length - 1
+  mutable high = length - 1
+  mutable n = 0
+  while(high >= 4) {
+    high = high >> 1
+    n += 1
+  }
+  n * 2 + high
+}
+
+def runLength(p: Array<Int>, i: Int, delta: Int): Int = {
+  if(i < delta || p[i] != p[i - delta]) return 0
+  val end = min(p.size(), i + 4096)
+  mutable j = i + 1
+  while(j < end && p[j] == p[j - delta]) j += 1
+  j - i
+}
+
+// Static lossless WebP, including the RGB channels of transparent pixels.
+export def encodeWebp(image: Image): Array<Byte> = {
+  imageChecked(image)
+  val width = image.width
+  val height = image.height
+  if(width > 16384 || height > 16384) imageFail("exceeds the lossless WebP limit of 16384 pixels on each side")
+  val pixels = packPixels(image)
+  val w = VpOutput { data = bytesOf("RIFF....WEBPVP8L..../"); state = Array#new(2, 0) }
+  mutable alpha = 0
+  val freq = Array#fromList([Array#new(280, 0), Array#new(256, 0), Array#new(256, 0), Array#new(256, 0), Array#new(40, 0)])
+  val trees: Array<VpCodes> = Array#empty()
+  // Count frequencies, then emit the symbols without buffering a token stream.
+  mutable pass = 0
+  while(pass < 2) {
+    if(pass == 1) {
+      val flags = (width - 1) | ((height - 1) << 14) | (alpha << 28)
+      w.data.push(0B)
+      w.data.push(0B)
+      w.data.push(0B)
+      w.data.push(0B)
+      putWord(w.data, 21, flags)
+      writeBits(w, 0, 3)
+      foreach(f in freq) trees.push(encodeTree(w, f))
+    }
+    mutable i = 0
+    while(i < pixels.size()) {
+      val row = runLength(pixels, i, width)
+      val left = runLength(pixels, i, 1)
+      val len = max(row, left)
+      if(len >= 3) {
+        val distance = if(row >= left) 0 else 1
+        val code = lengthCode(len)
+        if(pass == 0) {
+          freq[0][256 + code] = freq[0][256 + code] + 1
+          freq[4][distance] = freq[4][distance] + 1
+        } else {
+          emit(w, trees[0], 256 + code)
+          if(code >= 4) {
+            val n = (code - 2) >> 1
+            writeBits(w, (len - 1) & ((1 << n) - 1), n)
+          }
+          emit(w, trees[4], distance)
+        }
+        i += len
+      } else {
+        val p = pixels[i]
+        val g = (p >> 8) & 255
+        val r = (p >> 16) & 255
+        val b = p & 255
+        val a = (p >> 24) & 255
+        if(pass == 0) {
+          if(a != 255) alpha = 1
+          freq[0][g] = freq[0][g] + 1
+          freq[1][r] = freq[1][r] + 1
+          freq[2][b] = freq[2][b] + 1
+          freq[3][a] = freq[3][a] + 1
+        } else {
+          emit(w, trees[0], g)
+          emit(w, trees[1], r)
+          emit(w, trees[2], b)
+          emit(w, trees[3], a)
+        }
+        i += 1
+      }
+    }
+    pass += 1
+  }
+  if(w.state[1] > 0) w.data.push(uint8(w.state[0]))
+  putWord(w.data, 16, w.data.size() - 20)
+  if(w.data.size() % 2 == 1) w.data.push(0B)
+  putWord(w.data, 4, w.data.size() - 8)
+  w.data
+}
+
+// Small prefix table for common symbols. Longer codes fall back to a
+// compact binary trie with negative leaf indexes.
+record VpTree { single: Int; fast: Array<Int>; trie: Array<Int> }
+
+def prefixTree(lengths: Array<Int>): VpTree = {
+  val next = firstCodes(lengths)
+  mutable used = 0
+  mutable last = 0
+  mutable i = 0
+  while(i < lengths.size()) {
+    if(lengths[i] > 0) {
+      last = i
+      used += 1
+    }
+    i += 1
+  }
+  if(used == 1) return VpTree { single = last; fast = Array#empty(); trie = Array#empty() }
+  val fast = Array#new(256, 0)
+  val trie = Array#new(used * 2, 0)
+  mutable free = 2
+  i = 0
+  while(i < lengths.size()) {
+    val n = lengths[i]
+    if(n > 0) {
+      val code = next[n]
+      next[n] = code + 1
+      if(n <= 8) {
+        mutable index = reverseCode(code, n)
+        while(index < 256) {
+          fast[index] = (i << 4) | n
+          index += 1 << n
+        }
+      }
+      mutable node = 0
+      mutable j = n - 1
+      while(j > 0) {
+        val edge = node + ((code >> j) & 1)
+        if(trie[edge] == 0) {
+          trie[edge] = free
+          free += 2
+        }
+        node = trie[edge]
+        j -= 1
+      }
+      trie[node + (code & 1)] = -1 - i
+    }
+    i += 1
+  }
+  VpTree { single = -1; fast; trie }
+}
+
+def symbol(r: VpInput, t: VpTree): Int = {
+  if(t.single >= 0) return t.single
+  val s = r.state
+  if(s[2] < 8 && s[0] < r.end) {
+    s[1] = s[1] | (int(r.data[s[0]]) << s[2])
+    s[0] = s[0] + 1
+    s[2] = s[2] + 8
+  }
+  val entry = t.fast[s[1] & 255]
+  if(entry != 0) {
+    val n = entry & 15
+    if(s[2] < n) invalidWebp()
+    s[1] = s[1] >> n
+    s[2] = s[2] - n
+    return entry >> 4
+  }
+  mutable node = 0
+  while(node >= 0) node = t.trie[node + readBits(r, 1)]
+  -1 - node
+}
+
+def decodeTree(r: VpInput, size: Int): VpTree = {
+  val lengths = Array#new(size, 0)
+  if(readBits(r, 1) == 1) {
+    val two = readBits(r, 1)
+    val first = readBits(r, 1 + 7 * readBits(r, 1))
+    if(first >= size) invalidWebp()
+    lengths[first] = 1
+    if(two == 1) {
+      val second = readBits(r, 8)
+      if(second >= size) invalidWebp()
+      lengths[second] = 1
+    }
+  } else {
+    val count = readBits(r, 4) + 4
+    val inner = Array#new(19, 0)
+    mutable i = 0
+    while(i < count) {
+      inner[lengthOrder[i]] = readBits(r, 3)
+      i += 1
+    }
+    val table = prefixTree(inner)
+    mutable remaining = size
+    if(readBits(r, 1) == 1) {
+      remaining = 2 + readBits(r, 2 + 2 * readBits(r, 3))
+      if(remaining > size) invalidWebp()
+    }
+    i = 0
+    mutable last = 8
+    while(i < size && remaining > 0) {
+      val code = symbol(r, table)
+      remaining -= 1
+      if(code < 16) {
+        if(code > 0) last = code
+        lengths[i] = code
+        i += 1
+      } else {
+        val n = if(code == 16) 3 + readBits(r, 2) else if(code == 17) 3 + readBits(r, 3) else 11 + readBits(r, 7)
+        val end = i + n
+        if(end > size) invalidWebp()
+        if(code == 16) {
+          while(i < end) {
+            lengths[i] = last
+            i += 1
+          }
+        } else i = end
+      }
+    }
+  }
+  prefixTree(lengths)
+}
+
+def expandCode(r: VpInput, code: Int): Int = {
+  if(code < 4) return code + 1
+  val n = (code - 2) >> 1
+  ((2 + (code & 1)) << n) + 1 + readBits(r, n)
+}
+
+def blockCount(n: Int, bits: Int): Int = (n + (1 << bits) - 1) >> bits
+
+// The first 120 distance codes visit a neighbourhood in increasing squared
+// distance, breaking ties vertically first, then favouring the left side.
+def distances(width: Int): Array<Int> = {
+  val table: Array<Int> = Array#empty()
+  mutable radius = 1
+  while(radius <= 113) {
+    mutable y = 7
+    while(y >= 0) {
+      mutable x = 0
+      while(x <= 8) {
+        if(x * x + y * y == radius) {
+          table.push(y * width + x)
+          if(y != 0 && x != 0 && x < 8) table.push(max(1, y * width - x))
+        }
+        x += 1
+      }
+      y -= 1
+    }
+    radius += 1
+  }
+  table
+}
+
+def entropyImage(r: VpInput, w: Int, h: Int, mainImage: Boolean): Array<Int> = {
+  mutable cacheBits = 0
+  mutable cacheSize = 0
+  if(readBits(r, 1) != 0) {
+    cacheBits = readBits(r, 4)
+    if(cacheBits < 1 || cacheBits > 11) invalidWebp()
+    cacheSize = 1 << cacheBits
+  }
+  val cache = Array#new(cacheSize, 0)
+  mutable groupBits = 0
+  mutable groupWidth = 0
+  mutable groups = 1
+  mutable map: Array<Int> = Array#empty()
+  if(mainImage && readBits(r, 1) != 0) {
+    groupBits = readBits(r, 3) + 2
+    groupWidth = blockCount(w, groupBits)
+    map = entropyImage(r, groupWidth, blockCount(h, groupBits), false)
+    mutable i = 0
+    while(i < map.size()) {
+      map[i] = (map[i] >> 8) & 65535
+      groups = max(groups, map[i] + 1)
+      i += 1
+    }
+    if(groups > 4096) imageFail("uses too many WebP Huffman tables")
+  }
+  val tables: Array<VpTree> = Array#empty()
+  while(tables.size() < 5 * groups) {
+    tables.push(decodeTree(r, 280 + cacheSize))
+    tables.push(decodeTree(r, 256))
+    tables.push(decodeTree(r, 256))
+    tables.push(decodeTree(r, 256))
+    tables.push(decodeTree(r, 40))
+  }
+  val pixels = Array#new(w * h, 0)
+  val offsets = distances(w)
+  mutable pos = 0
+  while(pos < pixels.size()) {
+    val start = pos
+    val t = if(groupBits == 0) 0 else map[((pos / w) >> groupBits) * groupWidth + ((pos % w) >> groupBits)] * 5
+    val g = symbol(r, tables[t])
+    if(g < 256) {
+      val red = symbol(r, tables[t + 1])
+      val blue = symbol(r, tables[t + 2])
+      val a = symbol(r, tables[t + 3])
+      pixels[pos] = (a << 24) | (red << 16) | (g << 8) | blue
+      pos += 1
+    } else if(g < 280) {
+      val n = expandCode(r, g - 256)
+      val d = expandCode(r, symbol(r, tables[t + 4]))
+      val delta = if(d <= 120) offsets[d - 1] else d - 120
+      if(delta > pos || n > pixels.size() - pos) invalidWebp()
+      while(pos < start + n) {
+        pixels[pos] = pixels[pos - delta]
+        pos += 1
+      }
+    } else {
+      pixels[pos] = cache[g - 280]
+      pos += 1
+    }
+    if(cacheBits > 0) {
+      mutable i = start
+      while(i < pos) {
+        val product = (long(pixels[i]) * 506832829L) & 4294967295L
+        val index = int(product >> (32 - cacheBits))
+        cache[index] = pixels[i]
+        i += 1
+      }
+    }
+  }
+  pixels
+}
+
+record VpTransform { kind: Int; width: Int; bits: Int; data: Array<Int> }
+
+def channel(p: Int, n: Int): Int = (p >> n) & 255
+def signedChannel(p: Int, n: Int): Int = ((channel(p, n) + 128) & 255) - 128
+
+def addChannels(a: Int, b: Int): Int = {
+  val low = ((a & 16711935) + (b & 16711935)) & 16711935
+  val high = (((a >> 8) & 16711935) + ((b >> 8) & 16711935)) & 16711935
+  low | (high << 8)
+}
+
+def undoColor(p: Int, c: Int): Int = {
+  val green = signedChannel(p, 8)
+  val red = (channel(p, 16) + ((signedChannel(c, 0) * green) >> 5)) & 255
+  val blue = (channel(p, 0) + ((signedChannel(c, 8) * green) >> 5) + ((signedChannel(c, 16) * signedChannel(red, 0)) >> 5)) & 255
+  (p & -16711936) | (red << 16) | blue
+}
+
+def predictChannel(mode: Int, l: Int, t: Int, tl: Int, tr: Int): Int = {
+  if(mode == 5) ((l + tr) / 2 + t) / 2
+  else if(mode == 6) (l + tl) / 2
+  else if(mode == 7) (l + t) / 2
+  else if(mode == 8) (tl + t) / 2
+  else if(mode == 9) (t + tr) / 2
+  else if(mode == 10) ((l + tl) / 2 + (t + tr) / 2) / 2
+  else if(mode == 12) clamp(l + t - tl, 0, 255)
+  else {
+    val mid = (l + t) / 2
+    clamp(mid + (mid - tl) / 2, 0, 255)
+  }
+}
+
+def predicted(p: Array<Int>, i: Int, w: Int, mode: Int): Int = {
+  if(i == 0) return -16777216
+  if(i < w) return p[i - 1]
+  if(i % w == 0) return p[i - w]
+  if(mode == 0 || mode > 13) return -16777216
+  val left = p[i - 1]
+  val top = p[i - w]
+  val tl = p[i - w - 1]
+  val tr = p[i - w + 1]
+  if(mode == 1) return left
+  if(mode == 2) return top
+  if(mode == 3) return tr
+  if(mode == 4) return tl
+  mutable bits = 0
+  mutable value = 0
+  while(bits < 32) {
+    val a = channel(left, bits)
+    val b = channel(top, bits)
+    val c = channel(tl, bits)
+    if(mode == 11) value += abs(b - c) - abs(a - c)
+    else value = value | (predictChannel(mode, a, b, c, channel(tr, bits)) << bits)
+    bits += 8
+  }
+  if(mode == 11) (if(value < 0) left else top) else value
+}
+
+def expandPalette(p: Array<Int>, t: VpTransform, h: Int): Array<Int> = {
+  val w = t.width
+  val stride = blockCount(w, t.bits)
+  val colors = t.data
+  val bits = 8 >> t.bits
+  val mask = (1 << bits) - 1
+  val bundle = (1 << t.bits) - 1
+  mutable i = 1
+  while(i < colors.size()) {
+    colors[i] = addChannels(colors[i], colors[i - 1])
+    i += 1
+  }
+  val out = Array#new(w * h, 0)
+  i = 0
+  while(i < out.size()) {
+    val x = i % w
+    val g = channel(p[(i / w) * stride + (x >> t.bits)], 8)
+    val index = (g >> ((x & bundle) * bits)) & mask
+    if(index < colors.size()) out[i] = colors[index]
+    i += 1
+  }
+  out
+}
+
+def undoTransform(p: Array<Int>, t: VpTransform, h: Int): Array<Int> = {
+  if(t.kind == 3) return expandPalette(p, t, h)
+  val stride = blockCount(t.width, t.bits)
+  mutable i = 0
+  while(i < p.size()) {
+    if(t.kind == 2) {
+      val green = channel(p[i], 8)
+      p[i] = addChannels(p[i], (green << 16) | green)
+    } else {
+      val x = i % t.width
+      val y = i / t.width
+      val c = t.data[(y >> t.bits) * stride + (x >> t.bits)]
+      if(t.kind == 0) p[i] = addChannels(p[i], predicted(p, i, t.width, channel(c, 8) & 15))
+      else p[i] = undoColor(p[i], c)
+    }
+    i += 1
+  }
+  p
+}
+
+def losslessPixels(r: VpInput, width: Int, height: Int): Image = {
+  val transforms: Array<VpTransform> = Array#empty()
+  val seen = Array#new(4, false)
+  mutable w = width
+  while(readBits(r, 1) != 0) {
+    val kind = readBits(r, 2)
+    if(seen[kind]) invalidWebp()
+    seen[kind] = true
+    mutable bits = 0
+    mutable data: Array<Int> = Array#empty()
+    if(kind < 2) {
+      bits = readBits(r, 3) + 2
+      data = entropyImage(r, blockCount(w, bits), blockCount(height, bits), false)
+    } else if(kind == 3) {
+      val n = readBits(r, 8) + 1
+      data = entropyImage(r, n, 1, false)
+      bits = if(n <= 2) 3 else if(n <= 4) 2 else if(n <= 16) 1 else 0
+    }
+    transforms.push(VpTransform { kind; width = w; bits; data })
+    if(kind == 3) w = blockCount(w, bits)
+  }
+  mutable p = entropyImage(r, w, height, true)
+  while(transforms.size() > 0) p = undoTransform(p, transforms.pop(), height)
+  val pixels = imageRoom(width, height)
+  mutable i = 0
+  while(i < p.size()) {
+    val v = p[i]
+    pixels[i * 4] = uint8(channel(v, 16))
+    pixels[i * 4 + 1] = uint8(channel(v, 8))
+    pixels[i * 4 + 2] = uint8(channel(v, 0))
+    pixels[i * 4 + 3] = uint8(channel(v, 24))
+    i += 1
+  }
+  Image { width; height; pixels }
+}
+
+// VP8 with an ALPH chunk. Its compressed form is a lossless image
+// stream without a frame header, with residuals in the green channel.
+// https://developers.google.com/speed/webp/docs/riff_container
+def alphaPlane(image: Image, bytes: Array<Byte>, at: Int, end: Int): Image = {
+  if(at >= end) invalidWebp()
+  val flags = int(bytes[at])
+  val compression = flags & 3
+  val filter = (flags >> 2) & 3
+  val w = image.width
+  val h = image.height
+  val n = w * h
+  if(compression > 1 || (compression == 0 && end - at - 1 != n)) invalidWebp()
+  val data = if(compression == 0) bytes else
+    losslessPixels(VpInput { data = bytes; end; state = Array#fromList([at + 1, 0, 0]) }, w, h).pixels
+  val dest = image.pixels
+  mutable i = 0
+  while(i < n) {
+    val j = i * 4 + 3
+    val residual = int(if(compression == 0) data[at + 1 + i] else data[j - 2])
+    mutable predict = 0
+    if(filter != 0 && i > 0) {
+      if(i < w) predict = int(dest[j - 4])
+      else if(i % w == 0) predict = int(dest[j - w * 4])
+      else if(filter == 1) predict = int(dest[j - 4])
+      else if(filter == 2) predict = int(dest[j - w * 4])
+      else predict = clamp(int(dest[j - 4]) + int(dest[j - w * 4]) - int(dest[j - w * 4 - 4]), 0, 255)
+    }
+    dest[j] = uint8((predict + residual) & 255)
+    i += 1
+  }
+  image
+}
+
+// Read the container once. Size probes need only the frame header, never
+// the entropy tables or the optional alpha plane. Check the actual frame
+// dimensions even when an extended header supplies a canvas size.
+record WebpFrame {
+  start: Int; end: Int; width: Int; height: Int; lossless: Boolean
+  alphaAt: Int; alphaEnd: Int
+}
+
+def webpHead(bytes: Array<Byte>): WebpFrame = {
+  val length = wordAt(bytes, 4)
+  if(length < 17 || length > bytes.size() - 8) invalidWebp()
+  val end = length + 8
+  mutable alphaAt = 0
+  mutable alphaEnd = 0
+  mutable canvasWidth = 0
+  mutable canvasHeight = 0
+  mutable at = 12
+  while(at <= end - 8) {
+    val kind = wordAt(bytes, at)
+    val count = wordAt(bytes, at + 4)
+    at += 8
+    if(count < 0 || count > end - at || (count & 1) > end - at - count) invalidWebp()
+    if(kind == 1480085590) { // VP8X
+      if(canvasWidth != 0 || count != 10) invalidWebp()
+      if((int(bytes[at]) & 2) != 0) imageFail("is an animated WebP, which is not supported")
+      canvasWidth = le24(bytes, at + 4) + 1
+      canvasHeight = le24(bytes, at + 7) + 1
+    } else if(kind == 1296649793 || kind == 1179471425) { // ANIM or ANMF
+      imageFail("is an animated WebP, which is not supported")
+    } else if(kind == 1213221953) { // ALPH
+      if(alphaAt != 0 || count < 1) invalidWebp()
+      alphaAt = at
+      alphaEnd = at + count
+    } else if(kind == 540561494 || kind == 1278758998) { // VP8 or VP8L
+      val lossless = kind == 1278758998
+      mutable width = 0
+      mutable height = 0
+      if(lossless) {
+        if(count < 5 || alphaAt != 0 || bytes[at] != 47B || (int(bytes[at + 4]) & 224) != 0) invalidWebp()
+        val bits = wordAt(bytes, at + 1)
+        width = (bits & 16383) + 1
+        height = ((bits >> 14) & 16383) + 1
+      } else {
+        if(count < 10 || le24(bytes, at + 3) != 2752925) badVp8()
+        val tag = le24(bytes, at)
+        if((tag & 1) != 0 || (tag & 14) > 6 || (tag & 16) == 0) badVp8()
+        width = imageLittleShort(bytes, at + 6) & 16383
+        height = imageLittleShort(bytes, at + 8) & 16383
+        if(width == 0 || height == 0) badVp8()
+      }
+      if(canvasWidth != 0 && (width != canvasWidth || height != canvasHeight)) invalidWebp()
+      return WebpFrame { start = at; end = at + count; width; height; lossless; alphaAt; alphaEnd }
+    }
+    at += count + (count & 1)
+  }
+  imageFail("contains no static WebP frame")
+}
+
+def webpDecode(bytes: Array<Byte>, most: Int): Image = {
+  val f = webpHead(bytes)
+  imageMost(f.width, f.height, most)
+  if(f.lossless) {
+    val input = VpInput { data = bytes; end = f.end; state = Array#fromList([f.start + 5, 0, 0]) }
+    losslessPixels(input, f.width, f.height)
+  } else {
+    val image = decodeVp8(bytes, f)
+    if(f.alphaAt != 0) alphaPlane(image, bytes, f.alphaAt, f.alphaEnd) else image
+  }
+}

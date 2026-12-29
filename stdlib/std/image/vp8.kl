@@ -1,0 +1,630 @@
+// Adapted for std.image from KPaint by Kota Mizushima.
+// https://github.com/klassic/kpaint/blob/a6bf2dc/src/vp8.kl
+
+// Static VP8 key frames. Format, fixed probability tables and dequantization
+// constants: RFC 6386 §§7–15, https://www.rfc-editor.org/rfc/rfc6386
+// Probabilities use packed hex in [above][left][node] and
+// [plane][coefficient band][context][node] order respectively.
+
+val subProbs = fromHex(
+  "e7783059737178987098b3407eaa762e465faf458f505552489b67383a0aabdabd110d9890470a26abd590221a721a11a32c" +
+  "c3150aad791850c31a3e2c4055aa2e371388a021ce473f14087272d00c09e251280b60b6541d102486b7598962656aa59448" +
+  "bb64829d6f204b504266a7634a3e28ea80293509b2f18d1a086b684f0c1bd9ff5711074a2b1a9249a631179d412669a03334" +
+  "1f73805744472c72330fba172f290e6eb6b71511c2422d1966c5bd171216585893962a2e2dc4cd2b61b775552623b33d2735" +
+  "c8571a152be8ab3822336872661d5d4d6b36201a3301512b1f271c55ab3aa55a6240221674ce17222ba64944196a1640ab24" +
+  "e1722213156684bc104c7c3e124e5f5539323033c165239fd76f592e6f3c941facdbe415126f70714d55b3ff267872282a01" +
+  "c4f5d10a196d6450082b9a01331a47582b1d8ca6d5252b9a3d3f1e9b432d4401d18e4e4e10ff8022c5ab29280566d3b70401" +
+  "dd333211a8d1c01719527d622a58685575af525f543559806471652d4b4f7b2f338051ab013911054766393529317315020a" +
+  "66ffa6170626210d7939491a0155290a438a4d6e5a2f72651d100a558065c41a39120a6666d522142b75140f24a38044011a" +
+  "8a1f24ab1ba6262ce543573aa952731a3bb33f3b5ab43ba65d499a282815748fd12227af392e161880013611252f0f10b722" +
+  "df312db72e1121b706620f20b7412049731c801780cd2803097333c01206df572509733b4d40152f68372cda09363582e240" +
+  "5a46cd2829171a39363970b8052926a6d51e221a8598740a20864b200c33c0ffa02b33271335dd1a722049ff1f0941ea020f" +
+  "017649581f2343665537ba553815176f3bcd2d25c03726467c4966012262663d472522351ff3c0453c472649771cde25442d" +
+  "8022012f0bf5ab3e1113469255373e464b0f090940ffb87710252b259a64a355a0013f095c881c4020c95556061c0540ff19" +
+  "f8013808118489ff3774803a0f145287391a7928a4321f899a851923da33672c83837b1f069e5628408794e02db780161a11" +
+  "83f09a0e01d1530c0d36c0ff442f1c2d10155b40de0701c53815279b3c8a1766d5551a555580802092ab120b073f90ab0404" +
+  "f6231b0a92aeab0c1a80be502363b4507e362d557e2f57b033291420654b808b769274805538290fb0ec5525093e9224131e" +
+  "abff611b14471e117776ff11128a65263c8a37462b1a8e8a2d3d3edb0151bc4020291475978e1415a370130c3dc380300418")
+val changes = fromHex(
+  "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb0f6ffffffffffffffffffdff1fcffffff" +
+  "fffffffffff9fdfdfffffffffffffffffff4fcffffffffffffffffeafefefffffffffffffffffdffffffffffffffffffffff" +
+  "f6feffffffffffffffffeffdfefffffffffffffffffefffefffffffffffffffffff8fefffffffffffffffffbfffeffffffff" +
+  "fffffffffffffffffffffffffffffffffdfefffffffffffffffffbfefefffffffffffffffffefffefffffffffffffffffffe" +
+  "fdfffefffffffffffffafffefffefffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" +
+  "ffffffffffffffffffffffffffffd9ffffffffffffffffffffe1fcf1fdfffffeffffffffeafaf1fafdfffdfefffffffffeff" +
+  "ffffffffffffffffdffefeffffffffffffffffeefdfefefffffffffffffffff8fefffffffffffffffff9feffffffffffffff" +
+  "fffffffffffffffffffffffffffffdfffffffffffffffffff7fefffffffffffffffffffffffffffffffffffffffffffdfeff" +
+  "fffffffffffffffcfffffffffffffffffffffffffffffffffffffffffffffefefffffffffffffffffdffffffffffffffffff" +
+  "fffffffffffffffffffffffffffefdfffffffffffffffffafffffffffffffffffffffeffffffffffffffffffffffffffffff" +
+  "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffbafbfaffffffffffffffffeafbf4feffffffffffffff" +
+  "fbfbf3fdfefffefffffffffffdfeffffffffffffffffecfdfefffffffffffffffffbfdfdfefefffffffffffffffefeffffff" +
+  "fffffffffffefefefffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffefefffffffffffffffffffe" +
+  "fffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffff" +
+  "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" +
+  "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8ffffffffffffff" +
+  "fffffffafefcfefffffffffffffff8fef9fdfffffffffffffffffdfdfffffffffffffffff6fdfdfffffffffffffffffcfefb" +
+  "fefefffffffffffffffefcfffffffffffffffff8fefdfffffffffffffffffdfffefefffffffffffffffffbfeffffffffffff" +
+  "fffff5fbfefffffffffffffffffdfdfefffffffffffffffffffbfdfffffffffffffffffcfdfefffffffffffffffffffeffff" +
+  "fffffffffffffffffcfffffffffffffffffff9fffefffffffffffffffffffffefffffffffffffffffffffdffffffffffffff" +
+  "fffafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffff" +
+  "ffffffffffff")
+def defaultProbs(): Array<Byte> = fromHex(
+  "808080808080808080808080808080808080808080808080808080808080808080fd88feffe4db8080808080bd81f2ffe3d5" +
+  "ffdb8080806a7ee3fcd6d1ffff8080800162f8ffece2ffff808080b585eefeddeaff9a8080804e86caf7c6b4ffdb80808001" +
+  "b9f9fff3ff8080808080b896f7ffece080808080804d6ed8ffece680808080800165fbfff1ff8080808080aa8bf1fcecd1ff" +
+  "ff8080802574c4f3e4ffffff80808001ccfefff5ff8080808080cfa0faffee8080808080806667e7ffd3ab80808080800198" +
+  "fcfff0ff8080808080b187f3ffeae180808080805081d3ffc2e080808080800101ff8080808080808080f601ff8080808080" +
+  "808080ff80808080808080808080c623eddfc1bba2a0919b3e832dc6ddacb0dc9dfcdd01442f92d095a7dda2ffdf800195f1" +
+  "ffdde0ffff808080b88deafddedcffc78080805163b5f2b0bef9caffff800181e8fdd6c5f2c4ffff806379d2fac9c6ffca80" +
+  "8080175ba3f2aabbf7d2ffff8001c8f6ffeaff80808080806db2f1ffe7f5ffff8080802c82c9fdcdc0ffff8080800184effb" +
+  "dbd1ffa58080805e88e1fbdabeffff8080801664aef5baa1ffc780808001b6f9ffe8eb80808080807c8ff1ffe3ea80808080" +
+  "80234db5fbc1d3ffcd808080019df7ffece7ffff808080798debffe1e3ffff8080802d63bcfbc3d9ffe08080800101fbffd5" +
+  "ff8080808080cb01f8ffff8080808080808901b1ffe0ff8080808080fd09f8fbcfd0ffc0808080af0de0f3c1b9f9c6ffff80" +
+  "4911abdda1b3eca7ffea80015ff7fdd4b7ffff808080ef5af4fad3d1ffff8080809b4dc3f8bcc3ffff8080800118effbdadb" +
+  "ffcd808080c933dbffc4ba8080808080452ebeefc9daffe480808001bffbffff808080808080dfa5f9ffd5ff80808080808d" +
+  "7cf8ffff8080808080800110f8ffff808080808080be24e6ffecff80808080809501ff808080808080808001e2ff80808080" +
+  "80808080f7c0ff8080808080808080f080ff80808080808080800186fcffff808080808080d53efaffff808080808080375d" +
+  "ff8080808080808080808080808080808080808080808080808080808080808080808080808080808080ca18d5ebbabfdca0" +
+  "f0afff7e26b6e8a9b8e4aeffbb803d2e8adb97b2f0aaffd8800170e6fac7bff79fffff80a66de4fcd3d7ffae808080274da2" +
+  "e8acb4f5b2ffff800134dcf6c6c7f9dcffff807c4abff3b7c1faddffff80184782db9aaaf3b6ffff8001b6e1f9dbf0ffe080" +
+  "80809596e2fcd8cdffab8080801c6caaf2b7c2fedfffff800151e6fccccbffc08080807b66d1f7bcc4ffe9808080145f99f3" +
+  "a4adffcb80808001def8ffd8d58080808080a8aff6fcebcdffff8080802f74d7ffd3d4ffff8080800179ecfdd4d6ffff8080" +
+  "808d54d5fcc9caffdb8080802a50a0f0a2b9ffcd8080800101ff8080808080808080f401ff8080808080808080ee01ff8080" +
+  "808080808080")
+val dcQuant = Array#fromList([
+  4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17,
+  18, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 25, 25, 26, 27, 28,
+  29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43,
+  44, 45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58,
+  59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
+  75, 76, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+  91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118,
+  122, 124, 126, 128, 130, 132, 134, 136, 138, 140, 143, 145, 148, 151, 154, 157])
+val acQuant = Array#fromList([
+  4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+  20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+  52, 53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76,
+  78, 80, 82, 84, 86, 88, 90, 92, 94, 96, 98, 100, 102, 104, 106, 108,
+  110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
+  155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209,
+  213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284])
+
+record BoolStream { data: Array<Byte>; end: Int; state: Array<Int> }
+def badVp8(): Unit = imageFail("has an invalid VP8 key frame")
+def le24(b: Array<Byte>, i: Int): Int = int(b[i]) + 256 * int(b[i + 1]) + 65536 * int(b[i + 2])
+def stream(b: Array<Byte>, start: Int, end: Int): BoolStream = {
+  if(start >= end) badVp8()
+  BoolStream { data = b; end; state = Array#fromList([255, int(b[start]), start + 1, 0]) }
+}
+
+// State holds range, current value, next byte and unused bit count.
+def bit(r: BoolStream, p: Int = 128): Int = {
+  val s = r.state
+  mutable range = s[0]
+  mutable value = s[1]
+  val split = 1 + (((range - 1) * p) >> 8)
+  val one = value >= split
+  if(one) {
+    value -= split
+    range -= split
+  } else range = split
+  while(range < 128) {
+    val at = s[2]
+    if(at > r.end) badVp8()
+    val n = s[3] + 1
+    val next = if(at == r.end) 0 else ((int(r.data[at]) >> (8 - n)) & 1)
+    if(n == 8) s[2] = at + 1
+    s[3] = n & 7
+    value = 2 * value + next
+    range *= 2
+  }
+  s[0] = range
+  s[1] = value
+  if(one) 1 else 0
+}
+def bits(r: BoolStream, n: Int): Int = {
+  mutable v = 0
+  mutable i = 0
+  while(i < n) {
+    v = v * 2 + bit(r)
+    i += 1
+  }
+  v
+}
+def delta(r: BoolStream, n: Int): Int = {
+  if(bit(r) == 0) return 0
+  val magnitude = bits(r, n)
+  if(bit(r) == 0) magnitude else -magnitude
+}
+
+record VpConfig {
+  seg: Array<Int>; simple: Boolean; sharp: Int; levels: Array<Int>
+  quant: Array<Int>; probs: Array<Byte>; skip: Int; partitions: Int
+}
+
+def header(r: BoolStream): VpConfig = {
+  if(bit(r) != 0) badVp8()
+  bit(r)
+  val seg: Array<Int> = Array#empty()
+  val q = Array#new(4, 0)
+  val lf = Array#new(4, 0)
+  mutable absolute = false
+  mutable i = 0
+  if(bit(r) == 1) {
+    val map = bit(r) == 1
+    if(bit(r) == 1) {
+      absolute = bit(r) == 1
+      while(i < 4) {
+        q[i] = delta(r, 7)
+        i += 1
+      }
+      i = 0
+      while(i < 4) {
+        lf[i] = delta(r, 6)
+        i += 1
+      }
+    }
+    if(map) {
+      while(seg.size() < 3) seg.push(if(bit(r) == 1) bits(r, 8) else 255)
+    }
+  }
+  val simple = bit(r) == 1
+  val level = bits(r, 6)
+  val sharp = bits(r, 3)
+  val adjust = Array#new(8, 0)
+  if(bit(r) == 1 && bit(r) == 1) {
+    i = 0
+    while(i < 8) {
+      adjust[i] = delta(r, 6)
+      i += 1
+    }
+  }
+  val partitions = 1 << bits(r, 2)
+  val base = bits(r, 7)
+  val yDc = delta(r, 4)
+  val y2Dc = delta(r, 4)
+  val y2Ac = delta(r, 4)
+  val uvDc = delta(r, 4)
+  val uvAc = delta(r, 4)
+  val quant: Array<Int> = Array#empty()
+  val levels: Array<Int> = Array#empty()
+  i = 0
+  while(i < 4) {
+    val idx = q[i] + (if(absolute) 0 else base)
+    quant.push(dcQuant[clamp(idx + yDc, 0, 127)])
+    quant.push(acQuant[clamp(idx, 0, 127)])
+    quant.push(dcQuant[clamp(idx + y2Dc, 0, 127)] * 2)
+    quant.push(max(8, acQuant[clamp(idx + y2Ac, 0, 127)] * 155 / 100))
+    quant.push(min(132, dcQuant[clamp(idx + uvDc, 0, 127)]))
+    quant.push(acQuant[clamp(idx + uvAc, 0, 127)])
+    val strength = clamp(lf[i] + (if(absolute) 0 else level), 0, 63) + adjust[0]
+    // A zero frame-level setting disables the entire filtering pass,
+    // even if a prediction-mode delta could make the local value positive.
+    levels.push(if(level == 0) 0 else clamp(strength, 0, 63))
+    levels.push(if(level == 0) 0 else clamp(strength + adjust[4], 0, 63))
+    i += 1
+  }
+  bit(r)
+  val probs = defaultProbs()
+  i = 0
+  while(i < 1056) {
+    if(bit(r, int(changes[i])) == 1) probs[i] = uint8(bits(r, 8))
+    i += 1
+  }
+  val skip = if(bit(r) == 1) bits(r, 8) else -1
+  VpConfig { seg; simple; sharp; levels; quant; probs; skip; partitions }
+}
+
+val bands = Array#fromList([0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7])
+val zigzag = Array#fromList([0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15])
+val magnitudeBits = Array#fromList([159, 165, 145, 173, 148, 140, 176, 155, 140, 135,
+  180, 157, 141, 134, 130, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129])
+val sizes = Array#fromList([0, 1, 3, 6, 10, 15, 26])
+val bases = Array#fromList([5, 7, 11, 19, 35, 67])
+
+def node(r: BoolStream, p: Array<Byte>, idx: Int): Boolean = bit(r, int(p[idx])) == 1
+def magnitude(r: BoolStream, p: Array<Byte>, k: Int): Int = {
+  if(!node(r, p, k + 2)) return 1
+  if(!node(r, p, k + 3)) {
+    if(!node(r, p, k + 4)) return 2
+    return 3 + bit(r, int(p[k + 5]))
+  }
+  val category = if(!node(r, p, k + 6)) bit(r, int(p[k + 7]))
+    else if(!node(r, p, k + 8)) 2 + bit(r, int(p[k + 9]))
+    else 4 + bit(r, int(p[k + 10]))
+  mutable extra = 0
+  mutable i = sizes[category]
+  while(i < sizes[category + 1]) {
+    extra = 2 * extra + bit(r, magnitudeBits[i])
+    i += 1
+  }
+  bases[category] + extra
+}
+
+def coeffs(r: BoolStream, c: VpConfig, kind: Int, q: Int, context: Int, out: Array<Int>): Int = {
+  val scale = q + 2 * (if(kind == 3) 0 else kind)
+  val p = c.probs
+  mutable ctx = context
+  mutable i = if(kind == 0) 1 else 0
+  mutable zero = false
+  mutable present = 0
+  while(i < 16) {
+    val k = ((kind * 8 + bands[i]) * 3 + ctx) * 11
+    if(!zero && !node(r, p, k)) return present
+    zero = !node(r, p, k + 1)
+    if(zero) ctx = 0
+    else {
+      val n = magnitude(r, p, k)
+      ctx = min(n, 2)
+      val v = n * c.quant[scale + (if(i == 0) 0 else 1)]
+      out[zigzag[i]] = if(bit(r) == 1) -v else v
+      present = 1
+    }
+    i += 1
+  }
+  present
+}
+
+// Both inverse transforms use column then row butterflies. VP8 rounds
+// after the second pass; WHT and DCT have distinct rounding offsets.
+def inverseBlock(t: Array<Int>, walsh: Boolean): Unit = {
+  mutable pass = 0
+  while(pass < 2) {
+    val d = if(pass == 0) 4 else 1
+    mutable j = 0
+    while(j < 4) {
+      val i = if(pass == 0) j else j * 4
+      val a = t[i]
+      val b = t[i + d]
+      val c = t[i + 2 * d]
+      val e = t[i + 3 * d]
+      if(walsh) {
+        t[i] = a + b + c + e
+        t[i + d] = a + b - c - e
+        t[i + 2 * d] = a - b - c + e
+        t[i + 3 * d] = a - b + c - e
+      } else {
+        val u = b + ((b * 20091) >> 16) + ((e * 35468) >> 16)
+        val v = ((b * 35468) >> 16) - e - ((e * 20091) >> 16)
+        t[i] = a + c + u
+        t[i + d] = a - c + v
+        t[i + 2 * d] = a - c - v
+        t[i + 3 * d] = a + c - u
+      }
+      j += 1
+    }
+    pass += 1
+  }
+  val add = if(walsh) 3 else 4
+  mutable i = 0
+  while(i < 16) {
+    t[i] = (t[i] + add) >> 3
+    i += 1
+  }
+}
+
+// Mode numbers are shared with the 4x4 context table: DC, true motion,
+// vertical, horizontal, then the six directional interpolations.
+def luma(r: BoolStream): Int = {
+  if(bit(r, 145) == 0) return -1
+  if(bit(r, 156) == 0) 2 * bit(r, 163) else 3 - 2 * bit(r)
+}
+def chroma(r: BoolStream): Int = {
+  if(bit(r, 142) == 0) return 0
+  if(bit(r, 114) == 0) 2 else 3 - 2 * bit(r, 183)
+}
+def smallMode(r: BoolStream, above: Int, left: Int): Int = {
+  val k = 9 * (above * 10 + left)
+  if(!node(r, subProbs, k)) return 0
+  if(!node(r, subProbs, k + 1)) return 1
+  if(!node(r, subProbs, k + 2)) return 2
+  if(!node(r, subProbs, k + 3)) {
+    if(!node(r, subProbs, k + 4)) return 3
+    return 5 + bit(r, int(subProbs[k + 5]))
+  }
+  if(!node(r, subProbs, k + 6)) return 4
+  if(!node(r, subProbs, k + 7)) 7 else 8 + bit(r, int(subProbs[k + 8]))
+}
+
+def byteValue(x: Int): Byte = uint8(clamp(x, 0, 255))
+def avg2(e: Array<Int>, i: Int): Int = (e[i] + e[i + 1] + 1) >> 1
+def avg3(e: Array<Int>, i: Int): Int = (e[i - 1] + 2 * e[i] + e[i + 1] + 2) >> 2
+
+// Indices -4..-1 follow the left column upwards. Index 0 is the shared
+// corner and 1..8 run right along the row above (array origin 18).
+def predict4(e: Array<Int>, mode: Int, x: Int, y: Int): Int = {
+  if(mode == 2) return avg3(e, 19 + x)
+  if(mode == 3) return avg3(e, 17 - y)
+  if(mode == 4) return avg3(e, 20 + x + y)
+  if(mode == 5) return avg3(e, 18 + x - y)
+  if(mode == 6 || mode == 8) {
+    val k = if(mode == 6) x * 2 - y else y * 2 - x
+    val sign = if(mode == 6) 1 else -1
+    if(k >= 0 && k % 2 == 0) return avg2(e, 18 + sign * (k / 2) - (if(sign < 0) 1 else 0))
+    return avg3(e, 18 + sign * (if(k < 0) k + 1 else (k + 1) / 2))
+  }
+  if(mode == 7) {
+    if(x == 3 && y >= 2) return avg3(e, 22 + y)
+    if(y % 2 == 0) return avg2(e, 19 + x + y / 2)
+    return avg3(e, 20 + x + y / 2)
+  }
+  val step = y * 2 + x
+  if(step >= 6) return e[14]
+  if(step % 2 == 0) avg2(e, 16 - step / 2) else avg3(e, 16 - step / 2)
+}
+
+def predict(p: Array<Byte>, stride: Int, x: Int, y: Int, n: Int, mode: Int, e: Array<Int>): Unit = {
+  val start = y * stride + x
+  e[18] = if(y == 0) 127 else if(x == 0) 129 else int(p[start - stride - 1])
+  mutable total = 0
+  mutable i = 0
+  while(i < n) {
+    val top = if(y == 0) 127 else int(p[start - stride + i])
+    val left = if(x == 0) 129 else int(p[start + i * stride - 1])
+    e[19 + i] = top
+    e[17 - i] = left
+    if(n == 4 || y != 0) total += top
+    if(n == 4 || x != 0) total += left
+    i += 1
+  }
+  if(n == 4) {
+    i = 4
+    while(i < 8) {
+      val row = if(x % 16 == 12) y - y % 16 else y
+      e[19 + i] = if(row == 0) 127 else int(p[(row - 1) * stride + min(x + i, stride - 1)])
+      i += 1
+    }
+    e[13] = e[14]
+    e[27] = e[26]
+  }
+  val count = if(n == 4 || (x != 0 && y != 0)) n * 2 else if(x == 0 && y == 0) 0 else n
+  val dc = if(count == 0) 128 else (total + count / 2) / count
+  mutable j = 0
+  while(j < n) {
+    i = 0
+    while(i < n) {
+      val value = if(mode == 0) dc else if(mode == 1) e[19 + i] + e[17 - j] - e[18]
+      else if(n == 4) predict4(e, mode, i, j) else if(mode == 2) e[19 + i] else e[17 - j]
+      p[start + j * stride + i] = byteValue(value)
+      i += 1
+    }
+    j += 1
+  }
+}
+
+record Vp8Planes { width: Int; height: Int; stride: Int; planes: Array<Array<Byte>> }
+record VpFrame {
+  image: Vp8Planes; cfg: VpConfig; above: Array<Int>; aboveMode: Array<Int>
+  left: Array<Int>; leftMode: Array<Int>; edge: Array<Int>; filter: Array<Int>
+}
+
+def reconstruct(f: VpFrame, modes: BoolStream, tokens: BoolStream, mx: Int, my: Int): Unit = {
+  val cfg = f.cfg
+  val seg = if(cfg.seg.size() == 0) 0 else if(bit(modes, cfg.seg[0]) == 0) bit(modes, cfg.seg[1])
+  else 2 + bit(modes, cfg.seg[2])
+  val skip = cfg.skip >= 0 && bit(modes, cfg.skip) == 1
+  val mode = luma(modes)
+  val small = mode < 0
+  val blocks = Array#new(16, mode)
+  mutable i = 0
+  while(i < 16) {
+    val col = mx * 4 + i % 4
+    val row = i / 4
+    if(small) blocks[i] = smallMode(modes, f.aboveMode[col], f.leftMode[row])
+    f.aboveMode[col] = blocks[i]
+    f.leftMode[row] = blocks[i]
+    i += 1
+  }
+  val uvMode = chroma(modes)
+  val base = mx * 9
+  val dc = Array#new(16, 0)
+  mutable any = false
+  if(!small) {
+    val has = if(skip) 0 else coeffs(tokens, cfg, 1, seg * 6, f.above[base + 8] + f.left[8], dc)
+    f.above[base + 8] = has
+    f.left[8] = has
+    if(has != 0) {
+      any = true
+      inverseBlock(dc, true)
+    }
+  }
+  val t = Array#new(16, 0)
+  mutable channel = 0
+  while(channel < 3) {
+    val plane = f.image.planes[channel]
+    val n = if(channel == 0) 16 else 8
+    val stride = if(channel == 0) f.image.stride else f.image.stride / 2
+    val kind = if(channel != 0) 2 else if(small) 3 else 0
+    val ctx = if(channel == 0) 0 else channel * 2 + 2
+    val x = mx * n
+    val y = my * n
+    if(kind != 3) predict(plane, stride, x, y, n, if(channel == 0) mode else uvMode, f.edge)
+    i = 0
+    while(i < n * n / 16) {
+      val col = i % (n / 4)
+      val row = i / (n / 4)
+      val bx = x + 4 * col
+      val by = y + 4 * row
+      if(kind == 3) predict(plane, stride, bx, by, 4, blocks[i], f.edge)
+      val top = base + ctx + col
+      val side = ctx + row
+      val has = if(skip) 0 else coeffs(tokens, cfg, kind, seg * 6, f.above[top] + f.left[side], t)
+      f.above[top] = has
+      f.left[side] = has
+      if(has != 0) any = true
+      if(kind == 0) t[0] = dc[i]
+      if(has != 0 || t[0] != 0) {
+        inverseBlock(t, false)
+        mutable j = 0
+        while(j < 16) {
+          val idx = (by + j / 4) * stride + bx + j % 4
+          plane[idx] = byteValue(int(plane[idx]) + t[j])
+          t[j] = 0
+          j += 1
+        }
+      }
+      i += 1
+    }
+    channel += 1
+  }
+  // Store strength and whether internal edges may be filtered. Filtering
+  // starts after reconstruction so prediction always sees unfiltered data.
+  f.filter[my * (f.image.stride / 16) + mx] = cfg.levels[2 * seg + (if(small) 1 else 0)] * 2 +
+    (if(small || any) 1 else 0)
+}
+
+def signed8(v: Int): Int = clamp(v, -128, 127)
+
+def smooth(p: Array<Byte>, i: Int, d: Int, limit: Int, interior: Int, hev: Int, outer: Boolean, simple: Boolean): Unit = {
+  val a = int(p[i - d])
+  val b = int(p[i])
+  val l = int(p[i - 2 * d])
+  val r = int(p[i + d])
+  if(2 * abs(a - b) + abs(l - r) / 2 > limit) return ()
+  val slope = max(abs(a - l), abs(b - r))
+  if(!simple) {
+    if(slope > interior || abs(l - int(p[i - 3 * d])) > interior || abs(r - int(p[i + 2 * d])) > interior ||
+        abs(int(p[i - 3 * d]) - int(p[i - 4 * d])) > interior || abs(int(p[i + 2 * d]) - int(p[i + 3 * d])) > interior) return ()
+  }
+  val sharp = simple || slope > hev
+  val w = signed8(3 * (b - a) + (if(sharp || outer) signed8(l - r) else 0))
+  if(outer && !sharp) {
+    mutable tap = 0
+    while(tap < 3) {
+      val shift = ((27 - 9 * tap) * w + 63) >> 7
+      val before = i - (tap + 1) * d
+      val after = i + tap * d
+      p[before] = byteValue(int(p[before]) + shift)
+      p[after] = byteValue(int(p[after]) - shift)
+      tap += 1
+    }
+  } else {
+    val adjust = signed8(w + 4) >> 3
+    p[i - d] = byteValue(a + (signed8(w + 3) >> 3))
+    p[i] = byteValue(b - adjust)
+    if(!sharp) {
+      val half = (adjust + 1) >> 1
+      p[i - 2 * d] = byteValue(l + half)
+      p[i + d] = byteValue(r - half)
+    }
+  }
+}
+
+def filterBlock(f: VpFrame, x: Int, y: Int, settings: Int): Unit = {
+  val level = settings / 2
+  val sharp = f.cfg.sharp
+  val interior = if(sharp == 0) level else max(1, min(9 - sharp, level >> (if(sharp > 4) 2 else 1)))
+  val hev = if(level >= 40) 2 else if(level >= 15) 1 else 0
+  mutable channel = 0
+  while(channel < (if(f.cfg.simple) 1 else 3)) {
+    val p = f.image.planes[channel]
+    val n = if(channel == 0) 16 else 8
+    val stride = if(channel == 0) f.image.stride else f.image.stride / 2
+    val base = n * (y * stride + x)
+    mutable dir = 0
+    while(dir < 2) {
+      val across = if(dir == 0) 1 else stride
+      val along = if(dir == 0) stride else 1
+      mutable edge = if((if(dir == 0) x else y) == 0) 4 else 0
+      while(edge < n && (edge == 0 || settings % 2 == 1)) {
+        val limit = 2 * level + interior + (if(edge == 0) 4 else 0)
+        mutable k = 0
+        while(k < n) {
+          smooth(p, base + edge * across + k * along, across, limit, interior, hev, edge == 0, f.cfg.simple)
+          k += 1
+        }
+        edge += 4
+      }
+      dir += 1
+    }
+    channel += 1
+  }
+}
+
+def keyFrame(bytes: Array<Byte>, frame: WebpFrame): Vp8Planes = {
+  val start = frame.start
+  val end = frame.end
+  val tag = le24(bytes, start)
+  val w = frame.width
+  val h = frame.height
+  val mw = (w + 15) / 16
+  val mh = (h + 15) / 16
+  if((tag >> 5) > end - start - 10) badVp8()
+  val table = start + 10 + (tag >> 5)
+  val modes = stream(bytes, start + 10, table)
+  val cfg = header(modes)
+  val streams: Array<BoolStream> = Array#empty()
+  val indexSize = 3 * (cfg.partitions - 1)
+  if(indexSize > end - table) badVp8()
+  mutable at = table + indexSize
+  mutable i = 0
+  while(i < cfg.partitions) {
+    val size = if(i + 1 == cfg.partitions) end - at else le24(bytes, table + i * 3)
+    if(size > end - at) badVp8()
+    val next = at + size
+    streams.push(stream(bytes, at, next))
+    at = next
+    i += 1
+  }
+  val area = mw * mh * 256
+  val image = Vp8Planes { width = w; height = h; stride = mw * 16;
+    planes = Array#fromList([Array#new(area, 0B), Array#new(area / 4, 0B), Array#new(area / 4, 0B)]) }
+  val f = VpFrame { image; cfg; above = Array#new(mw * 9, 0); aboveMode = Array#new(mw * 4, 0);
+    left = Array#new(9, 0); leftMode = Array#new(4, 0); edge = Array#new(36, 0); filter = Array#new(mw * mh, 0) }
+  mutable y = 0
+  while(y < mh) {
+    i = 0
+    while(i < 9) {
+      f.left[i] = 0
+      if(i < 4) f.leftMode[i] = 0
+      i += 1
+    }
+    mutable x = 0
+    while(x < mw) {
+      reconstruct(f, modes, streams[y % cfg.partitions], x, y)
+      x += 1
+    }
+    y += 1
+  }
+  i = 0
+  while(i < f.filter.size()) {
+    if(f.filter[i] >= 2) filterBlock(f, i % mw, i / mw, f.filter[i])
+    i += 1
+  }
+  image
+}
+
+// A chroma sample is centred on a 2x2 group of luma pixels. In each
+// dimension the closest sample therefore contributes 3/4, its neighbour
+// 1/4. Replicate the first and last sample instead of reading block padding.
+def chromaAt(p: Array<Byte>, a: Int, b: Int, c: Int, d: Int): Int =
+  ((9 * int(p[a]) + 3 * (int(p[b]) + int(p[c])) + int(p[d]) + 8) >> 4) - 128
+
+def decodeVp8(bytes: Array<Byte>, frame: WebpFrame): Image = {
+  val f = keyFrame(bytes, frame)
+  val pixels = imageRoom(f.width, f.height)
+  mutable y = 0
+  mutable i = 0
+  while(y < f.height) {
+    val row = (y / 2) * (f.stride / 2)
+    val other = clamp(y / 2 + (if(y % 2 == 0) -1 else 1), 0, (f.height - 1) / 2) * (f.stride / 2)
+    mutable x = 0
+    while(x < f.width) {
+      val a = x / 2
+      val b = clamp(a + (if(x % 2 == 0) -1 else 1), 0, (f.width - 1) / 2)
+      val u = chromaAt(f.planes[1], row + a, row + b, other + a, other + b)
+      val v = chromaAt(f.planes[2], row + a, row + b, other + a, other + b)
+      // Limited-range BT.601 to sRGB components with 14 fractional bits.
+      val l = 19077 * (int(f.planes[0][y * f.stride + x]) - 16) + 8192
+      pixels[i] = byteValue((l + 26149 * v) >> 14)
+      pixels[i + 1] = byteValue((l - 6419 * u - 13320 * v) >> 14)
+      pixels[i + 2] = byteValue((l + 33050 * u) >> 14)
+      pixels[i + 3] = 255B
+      x += 1
+      i += 4
+    }
+    y += 1
+  }
+  Image { width = f.width; height = f.height; pixels }
+}

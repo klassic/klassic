@@ -1,0 +1,671 @@
+// Adapted for std.image from KPaint by Kota Mizushima.
+// https://github.com/klassic/kpaint/blob/a6bf2dc/src/extraformats.kl
+
+// Still images. GIF and TIFF share a 12-bit prefix dictionary, but pack
+// their codes in opposite bit orders and change code widths differently.
+def requireBytes(b: Array<Byte>, at: Int, size: Int): Unit = {
+  if(at < 0 || size < 0 || at > b.size() - size) imageFail("is damaged: it ends too early")
+}
+
+def little(out: Array<Byte>, n: Int): Unit = {
+  out.push(uint8(n & 255))
+  out.push(uint8((n >> 8) & 255))
+}
+
+def shortAt(b: Array<Byte>, at: Int, le: Boolean): Int = {
+  requireBytes(b, at, 2)
+  if(le) imageLittleShort(b, at) else imageShort(b, at)
+}
+
+def unpackLzw(data: Array<Byte>, size: Int, bits: Int, gif: Boolean): Array<Byte> = {
+  if(bits < 2 || bits > 8) imageFail("has an invalid LZW code width")
+  val clear = 1 << bits
+  val end = clear + 1
+  val out = Array#new(size, 0B)
+  val prefix = Array#new(4096, 0)
+  val suffix = Array#new(4096, 0B)
+  val stack = Array#new(4097, 0B)
+  mutable width = bits + 1
+  mutable next = end + 1
+  mutable previous = -1
+  mutable first = 0B
+  mutable word = 0
+  mutable have = 0
+  mutable at = 0
+  mutable n = 0
+  while(n < size) {
+    while(have < width) {
+      if(at >= data.size()) imageFail("has truncated LZW data")
+      word = if(gif) word | (int(data[at]) << have) else (word << 8) | int(data[at])
+      have += 8
+      at += 1
+    }
+    have -= width
+    val code = if(gif) word & ((1 << width) - 1) else word >> have
+    word = if(gif) word >> width else word & ((1 << have) - 1)
+    if(code == clear) {
+      width = bits + 1
+      next = end + 1
+      previous = -1
+    } else {
+      if(code == end || code > next || (previous < 0 && code >= clear)) imageFail("has an invalid LZW code")
+      mutable index = code
+      mutable top = 0
+      if(code == next) {
+        stack[top] = first
+        top += 1
+        index = previous
+      }
+      while(index >= clear) {
+        if(index >= next || top >= 4096) imageFail("has a broken LZW dictionary")
+        stack[top] = suffix[index]
+        top += 1
+        index = prefix[index]
+      }
+      first = uint8(index)
+      out[n] = first
+      n += 1
+      if(top > size - n) imageFail("has too much LZW data")
+      while(top > 0) {
+        top -= 1
+        out[n] = stack[top]
+        n += 1
+      }
+      if(previous >= 0 && next < 4096) {
+        prefix[next] = previous
+        suffix[next] = first
+        next += 1
+        if(width < 12 && next == (1 << width) - (if(gif) 0 else 1)) width += 1
+      }
+      previous = code
+    }
+  }
+  out
+}
+
+// GIF89a. The display canvas is transparent outside the first frame.
+def gifSize(bytes: Array<Byte>): (Int, Int) = {
+  val w = shortAt(bytes, 6, true)
+  val h = shortAt(bytes, 8, true)
+  if(w < 1 || h < 1) imageFail("has an invalid GIF canvas")
+  (w, h)
+}
+
+def gifDecode(bytes: Array<Byte>, most: Int): Image = {
+  val (w, h) = gifSize(bytes)
+  imageMost(w, h, most)
+  requireBytes(bytes, 0, 13)
+  val flags = int(bytes[10])
+  mutable palette = 13
+  mutable count = if((flags & 128) == 0) 0 else 2 << (flags & 7)
+  mutable at = palette + count * 3
+  mutable transparent = -1
+  while(at < bytes.size() && bytes[at] == 33B) {
+    requireBytes(bytes, at, 3)
+    val label = int(bytes[at + 1])
+    at += 2
+    if(label == 249) {
+      requireBytes(bytes, at, 6)
+      if(bytes[at] != 4B) imageFail("has an invalid GIF control block")
+      transparent = if((int(bytes[at + 1]) & 1) != 0) int(bytes[at + 4]) else -1
+    }
+    while(at < bytes.size() && bytes[at] != 0B) {
+      val length = int(bytes[at])
+      requireBytes(bytes, at + 1, length)
+      at += 1 + length
+    }
+    requireBytes(bytes, at, 1)
+    at += 1
+  }
+  requireBytes(bytes, at, 10)
+  if(bytes[at] != 44B) imageFail("contains no GIF frame")
+  val x = shortAt(bytes, at + 1, true)
+  val y = shortAt(bytes, at + 3, true)
+  val width = shortAt(bytes, at + 5, true)
+  val height = shortAt(bytes, at + 7, true)
+  if(width < 1 || height < 1 || x + width > w || y + height > h) imageFail("has a GIF frame outside its canvas")
+  val local = int(bytes[at + 9])
+  val interlace = (local & 64) != 0
+  at += 10
+  if((local & 128) != 0) {
+    palette = at
+    count = 2 << (local & 7)
+    requireBytes(bytes, at, count * 3)
+    at += count * 3
+  }
+  if(count == 0) imageFail("has no GIF palette")
+  requireBytes(bytes, at, 2)
+  val bits = int(bytes[at])
+  at += 1
+  val data: Array<Byte> = Array#empty()
+  while(at < bytes.size() && bytes[at] != 0B) {
+    val n = int(bytes[at])
+    at += 1
+    requireBytes(bytes, at, n)
+    mutable j = 0
+    while(j < n) {
+      data.push(bytes[at + j])
+      j += 1
+    }
+    at += n
+  }
+  requireBytes(bytes, at, 1)
+  val out = imageRoom(w, h)
+  val indices = unpackLzw(data, width * height, bits, true)
+  mutable pos = 0
+  mutable pass = 0
+  while(pass < (if(interlace) 4 else 1)) {
+    mutable row = if(pass == 0) 0 else 8 >> pass
+    val step = if(!interlace) 1 else if(pass == 0) 8 else 16 >> pass
+    while(row < height) {
+      mutable col = 0
+      while(col < width) {
+        val n = int(indices[pos])
+        if(n != transparent) {
+          if(n >= count) imageFail("has an invalid GIF palette index")
+          val i = ((y + row) * w + x + col) * 4
+          out[i] = bytes[palette + 3 * n]
+          out[i + 1] = bytes[palette + 3 * n + 1]
+          out[i + 2] = bytes[palette + 3 * n + 2]
+          out[i + 3] = 255B
+        }
+        pos += 1
+        col += 1
+      }
+      row += step
+    }
+    pass += 1
+  }
+  Image { width = w; height = h; pixels = out }
+}
+
+// Preserve exact colors whenever the artwork fits in one GIF palette.
+// More complex images use a weighted median cut on 5-bit histogram bins.
+// The output palette stores true 8-bit weighted means, not the bin centers.
+record GifHistogram {
+  count: Array<Int>; red: Array<Long>; green: Array<Long>; blue: Array<Long>
+  entries: Array<Int>; mapping: Array<Byte>; palette: Array<Byte>
+}
+
+def gifBin(b: Array<Byte>, i: Int): Int =
+  (int(b[i]) >> 3) * 1024 + (int(b[i + 1]) >> 3) * 32 + (int(b[i + 2]) >> 3)
+
+def splitColors(hist: GifHistogram, start: Int, end: Int, index: Int, colors: Int): Unit = {
+  val keys = hist.entries
+  if(colors == 1 || end - start <= 1) {
+    mutable total = 0L
+    mutable r = 0L
+    mutable g = 0L
+    mutable b = 0L
+    mutable i = start
+    while(i < end) {
+      val k = keys[i]
+      total += long(hist.count[k])
+      r += hist.red[k]
+      g += hist.green[k]
+      b += hist.blue[k]
+      hist.mapping[k] = uint8(index)
+      i += 1
+    }
+    if(total > 0L) {
+      hist.palette[index * 3] = uint8(int((r + total / 2L) / total))
+      hist.palette[index * 3 + 1] = uint8(int((g + total / 2L) / total))
+      hist.palette[index * 3 + 2] = uint8(int((b + total / 2L) / total))
+    }
+  } else {
+    mutable axis = 0
+    mutable span = -1
+    mutable shift = 0
+    while(shift <= 10) {
+      mutable low = 31
+      mutable high = 0
+      mutable i = start
+      while(i < end) {
+        val v = (keys[i] >> shift) & 31
+        low = min(low, v)
+        high = max(high, v)
+        i += 1
+      }
+      if(high - low > span) {
+        axis = shift
+        span = high - low
+      }
+      shift += 5
+    }
+    val counts = Array#new(32, 0)
+    mutable total = 0
+    mutable i = start
+    while(i < end) {
+      val k = keys[i]
+      val v = (k >> axis) & 31
+      counts[v] += hist.count[k]
+      total += hist.count[k]
+      i += 1
+    }
+    mutable pivot = 0
+    mutable cost = total
+    mutable left = 0
+    i = 0
+    while(i < 31) {
+      left += counts[i]
+      val imbalance = abs(total - 2 * left)
+      if(imbalance < cost) {
+        cost = imbalance
+        pivot = i
+      }
+      i += 1
+    }
+    mutable mid = start
+    i = start
+    while(i < end) {
+      if(((keys[i] >> axis) & 31) <= pivot) {
+        val temp = keys[mid]
+        keys[mid] = keys[i]
+        keys[i] = temp
+        mid += 1
+      }
+      i += 1
+    }
+    val half = max(colors - (end - mid), min(colors / 2, mid - start))
+    splitColors(hist, start, mid, index, half)
+    splitColors(hist, mid, end, index + half, colors - half)
+  }
+}
+
+def reduceGif(b: Array<Byte>, palette: Array<Byte>, indices: Array<Byte>, reserve: Int): Unit = {
+  val hist = GifHistogram {
+    count = Array#new(32768, 0); red = Array#new(32768, 0L); green = Array#new(32768, 0L)
+    blue = Array#new(32768, 0L); entries = Array#empty(); mapping = Array#new(32768, 0B); palette
+  }
+  mutable i = 0
+  while(i < b.size()) {
+    if(int(b[i + 3]) >= 128) {
+      val k = gifBin(b, i)
+      if(hist.count[k] == 0) hist.entries.push(k)
+      hist.count[k] += 1
+      hist.red[k] += long(int(b[i]))
+      hist.green[k] += long(int(b[i + 1]))
+      hist.blue[k] += long(int(b[i + 2]))
+    }
+    i += 4
+  }
+  splitColors(hist, 0, hist.entries.size(), reserve, min(256 - reserve, hist.entries.size()))
+  i = 0
+  while(i < b.size()) {
+    indices[i / 4] = if(int(b[i + 3]) < 128) 0B else hist.mapping[gifBin(b, i)]
+    i += 4
+  }
+}
+
+def gifPalette(b: Array<Byte>, palette: Array<Byte>, indices: Array<Byte>, reserve: Int): Unit = {
+  // At most 256 entries can be inserted, so every probe reaches a free slot.
+  val keys = Array#new(521, -1)
+  val values = Array#new(521, 0B)
+  mutable count = reserve
+  mutable i = 0
+  while(i < b.size()) {
+    if(int(b[i + 3]) >= 128) {
+      val rgb = int(b[i]) * 65536 + int(b[i + 1]) * 256 + int(b[i + 2])
+      mutable slot = rgb % 521
+      while(keys[slot] != -1 && keys[slot] != rgb) slot = (slot + 1) % 521
+      if(keys[slot] == -1) {
+        if(count == 256) return reduceGif(b, palette, indices, reserve)
+        keys[slot] = rgb
+        values[slot] = uint8(count)
+        palette[3 * count] = b[i]
+        palette[3 * count + 1] = b[i + 1]
+        palette[3 * count + 2] = b[i + 2]
+        count += 1
+      }
+      indices[i / 4] = values[slot]
+    }
+    i += 4
+  }
+}
+
+def writeGifCode(out: Array<Byte>, state: Array<Int>, code: Int, width: Int): Unit = {
+  mutable word = state[0] | (code << state[1])
+  mutable have = state[1] + width
+  while(have >= 8) {
+    if(out.size() - state[2] == 256) {
+      out[state[2]] = 255B
+      state[2] = out.size()
+      out.push(0B)
+    }
+    out.push(uint8(word & 255))
+    word = word >> 8
+    have -= 8
+  }
+  state[0] = word
+  state[1] = have
+}
+
+def gifCodes(out: Array<Byte>, indices: Array<Byte>): Unit = {
+  // Each dictionary is reset after 4096 - 258 entries.
+  val keys = Array#new(8191, -1)
+  val values = Array#new(8191, 0)
+  val state = Array#fromList([0, 0, out.size()])
+  out.push(0B)
+  writeGifCode(out, state, 256, 9)
+  mutable width = 9
+  mutable next = 258
+  mutable prefix = int(indices[0])
+  mutable i = 1
+  while(i < indices.size()) {
+    val suffix = int(indices[i])
+    val pair = (prefix << 8) | suffix
+    mutable slot = pair % 8191
+    while(keys[slot] != -1 && keys[slot] != pair) slot = (slot + 1) % 8191
+    if(keys[slot] == pair) prefix = values[slot]
+    else {
+      writeGifCode(out, state, prefix, width)
+      if(next == 4096) {
+        writeGifCode(out, state, 256, width)
+        mutable j = 0
+        while(j < keys.size()) {
+          keys[j] = -1
+          j += 1
+        }
+        next = 258
+        width = 9
+      } else {
+        if(next == (1 << width)) width += 1
+        keys[slot] = pair
+        values[slot] = next
+        next += 1
+      }
+      prefix = suffix
+    }
+    i += 1
+  }
+  writeGifCode(out, state, prefix, width)
+  if(width < 12 && next == (1 << width)) width += 1
+  writeGifCode(out, state, 257, width)
+  if(state[1] > 0) writeGifCode(out, state, 0, 8 - state[1])
+  out[state[2]] = uint8(out.size() - state[2] - 1)
+  out.push(0B)
+}
+
+// Encode a single GIF frame. Alpha below 128 is transparent, other pixels are opaque.
+export def encodeGif(image: Image): Array<Byte> = {
+  val pixels = imageChecked(image)
+  if(image.width > 65535 || image.height > 65535) imageFail("exceeds the GIF limit of 65535 pixels on each side")
+  val out = bytesOf("GIF89a")
+  little(out, image.width)
+  little(out, image.height)
+  out.addAll(Array#fromList([247B, 0B, 0B]))
+  val palette = Array#new(768, 0B)
+  val indices = Array#new(image.width * image.height, 0B)
+  mutable i = 3
+  while(i < pixels.size() && int(pixels[i]) >= 128) i += 4
+  val reserve = if(i < pixels.size()) 1 else 0
+  gifPalette(pixels, palette, indices, reserve)
+  out.addAll(palette)
+  if(reserve == 1) out.addAll(Array#fromList([33B, 249B, 4B, 1B, 0B, 0B, 0B, 0B]))
+  out.addAll(Array#fromList([44B, 0B, 0B, 0B, 0B]))
+  little(out, image.width)
+  little(out, image.height)
+  out.push(0B)
+  out.push(8B)
+  gifCodes(out, indices)
+  out.push(59B)
+  out
+}
+
+// Baseline TIFF. Emit a little-endian first IFD followed by one strip of
+// straight RGBA samples. ExtraSamples=2 identifies unassociated alpha.
+def putLong(out: Array<Byte>, value: Int): Unit = {
+  little(out, value)
+  little(out, value >> 16)
+}
+
+def tiffTag(out: Array<Byte>, tag: Int, kind: Int, count: Int, data: Int): Unit = {
+  little(out, tag)
+  little(out, kind)
+  putLong(out, count)
+  putLong(out, data)
+}
+
+// A little-endian TIFF with a single strip and unassociated (straight) alpha.
+export def encodeTiff(image: Image): Array<Byte> = {
+  val pixels = imageChecked(image)
+  val out = Array#fromList([73B, 73B, 42B, 0B, 8B, 0B, 0B, 0B])
+  val count = 14
+  val info = 8 + 2 + count * 12 + 4
+  if(pixels.size() > 2147483647 - info - 24) imageFail("is too large to encode as TIFF")
+  little(out, count)
+  tiffTag(out, 256, 4, 1, image.width)
+  tiffTag(out, 257, 4, 1, image.height)
+  tiffTag(out, 258, 3, 4, info)
+  tiffTag(out, 259, 3, 1, 1)
+  tiffTag(out, 262, 3, 1, 2)
+  tiffTag(out, 273, 4, 1, info + 24)
+  tiffTag(out, 277, 3, 1, 4)
+  tiffTag(out, 278, 4, 1, image.height)
+  tiffTag(out, 279, 4, 1, pixels.size())
+  tiffTag(out, 282, 5, 1, info + 8)
+  tiffTag(out, 283, 5, 1, info + 16)
+  tiffTag(out, 284, 3, 1, 1)
+  tiffTag(out, 296, 3, 1, 2)
+  tiffTag(out, 338, 3, 1, 2)
+  putLong(out, 0)
+  mutable i = 0
+  while(i < 4) {
+    little(out, 8)
+    i += 1
+  }
+  putLong(out, 96)
+  putLong(out, 1)
+  putLong(out, 96)
+  putLong(out, 1)
+  out.addAll(pixels)
+  out
+}
+
+record TiffDirectory { b: Array<Byte>; littleEndian: Boolean; tags: Array<Int> }
+
+def longAt(b: Array<Byte>, at: Int, le: Boolean): Int = {
+  requireBytes(b, at, 4)
+  val hi = shortAt(b, if(le) at + 2 else at, le)
+  val lo = shortAt(b, if(le) at else at + 2, le)
+  if(hi == 65535 && lo == 65535) return 2147483647
+  if(hi >= 32768) imageFail("uses an unsupported TIFF field value")
+  hi * 65536 + lo
+}
+
+def openTiff(b: Array<Byte>): TiffDirectory = {
+  requireBytes(b, 0, 8)
+  val le = b[0] == 73B && b[1] == 73B
+  if((!le && !(b[0] == 77B && b[1] == 77B)) || shortAt(b, 2, le) != 42) imageFail("has an invalid TIFF header")
+  val base = longAt(b, 4, le)
+  val count = shortAt(b, base, le)
+  requireBytes(b, base + 2, count * 12)
+  val tags = Array#new(512, -1)
+  mutable i = 0
+  while(i < count) {
+    val entry = base + 2 + 12 * i
+    val tag = shortAt(b, entry, le)
+    if(tag < tags.size()) tags[tag] = entry
+    i += 1
+  }
+  TiffDirectory { b; littleEndian = le; tags }
+}
+
+def tiffField(d: TiffDirectory, tag: Int, fallback: Int, index: Int = 0): Int = {
+  val e = d.tags[tag]
+  if(e < 0) return fallback
+  val b = d.b
+  val le = d.littleEndian
+  val count = longAt(b, e + 4, le)
+  if(index >= count) imageFail("is missing an entry for TIFF tag #{tag}")
+  val kind = shortAt(b, e + 2, le)
+  val size = if(kind == 1) 1 else if(kind == 3) 2 else if(kind == 4) 4 else imageFail("has an invalid type for TIFF tag #{tag}")
+  val start = if(count <= 4 / size) e + 8 else longAt(b, e + 8, le)
+  if(start > b.size() || count > (b.size() - start) / size) imageFail("has an invalid offset for TIFF tag #{tag}")
+  val at = start + index * size
+  if(size == 1) int(b[at]) else if(size == 2) shortAt(b, at, le) else longAt(b, at, le)
+}
+
+def unpackBits(data: Array<Byte>, need: Int): Array<Byte> = {
+  val out = Array#new(need, 0B)
+  mutable at = 0
+  mutable pos = 0
+  while(pos < need) {
+    requireBytes(data, at, 1)
+    val n = int(data[at])
+    at += 1
+    if(n != 128) {
+      val count = if(n < 128) n + 1 else 257 - n
+      if(count > need - pos) imageFail("has an invalid TIFF PackBits run")
+      requireBytes(data, at, if(n < 128) count else 1)
+      mutable j = 0
+      while(j < count) {
+        out[pos] = data[if(n < 128) at + j else at]
+        pos += 1
+        j += 1
+      }
+      at += (if(n < 128) count else 1)
+    }
+  }
+  out
+}
+
+def tiffStrip(d: TiffDirectory, strip: Int, compression: Int, need: Int): Array<Byte> = {
+  val at = tiffField(d, 273, -1, strip)
+  val length = tiffField(d, 279, need, strip)
+  requireBytes(d.b, at, length)
+  val data = d.b.slice(at, at + (if(compression == 1) min(length, need) else length))
+  val raw = if(compression == 1) data else if(compression == 5) unpackLzw(data, need, 8, false)
+  else if(compression == 32773) unpackBits(data, need)
+  else if(compression == 8 || compression == 32946) unzlib(data, need)
+  else imageFail("uses unsupported TIFF compression #{compression}")
+  if(raw.size() < need) imageFail("has too little TIFF pixel data")
+  raw
+}
+
+def tiffPalette(d: TiffDirectory, bits: Int): Array<Byte> = {
+  val n = 1 << bits
+  val out = Array#new(n * 3, 0B)
+  if(d.tags[320] < 0) imageFail("has no TIFF palette")
+  mutable i = 0
+  while(i < n * 3) {
+    out[i] = uint8((tiffField(d, 320, 0, i) + 128) / 257)
+    i += 1
+  }
+  out
+}
+
+def undoPredictor(data: Array<Byte>, offset: Int, rowBytes: Int, step: Int, bits: Int, le: Boolean): Unit = {
+  mutable i = offset + step
+  while(i < offset + rowBytes) {
+    if(bits == 8) data[i] = uint8((int(data[i]) + int(data[i - step])) & 255)
+    else {
+      val value = shortAt(data, i, le) + shortAt(data, i - step, le)
+      data[if(le) i else i + 1] = uint8(value & 255)
+      data[if(le) i + 1 else i] = uint8((value >> 8) & 255)
+    }
+    i += bits / 8
+  }
+}
+
+// Read the first page, with strips in chunky pixel order. Palette and
+// grayscale samples may be packed. Convert 16-bit samples to their high byte.
+def tiffDimensions(d: TiffDirectory): (Int, Int, Int) = {
+  val w = tiffField(d, 256, 0)
+  val h = tiffField(d, 257, 0)
+  val orientation = tiffField(d, 274, 1)
+  if(w < 1 || h < 1 || orientation < 1 || orientation > 8) imageFail("has invalid TIFF dimensions or orientation")
+  (w, h, orientation)
+}
+
+def tiffSize(bytes: Array<Byte>): (Int, Int) = {
+  val (w, h, orientation) = tiffDimensions(openTiff(bytes))
+  if(orientation < 5) (w, h) else (h, w)
+}
+
+def tiffDecode(bytes: Array<Byte>, most: Int): Image = {
+  val d = openTiff(bytes)
+  val (w, h, orientation) = tiffDimensions(d)
+  imageMost(w, h, most)
+  val bits = tiffField(d, 258, 1)
+  val samples = tiffField(d, 277, 1)
+  val mode = tiffField(d, 262, 1)
+  val rgb = mode == 2
+  val indexed = mode == 3
+  val colors = if(rgb) 3 else 1
+  val compression = tiffField(d, 259, 1)
+  val predictor = tiffField(d, 317, 1)
+  val rows = min(h, tiffField(d, 278, h))
+  if(rows < 1) imageFail("has an invalid TIFF strip height")
+  if(mode < 0 || mode > 3 || samples < colors || samples > colors + 1 || tiffField(d, 284, 1) != 1 ||
+      tiffField(d, 339, 1) != 1 || tiffField(d, 266, 1) != 1) imageFail("uses an unsupported TIFF color format")
+  if((bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) || (samples > 1 && bits < 8) ||
+      (indexed && bits > 8) || (predictor != 1 && !(predictor == 2 && bits >= 8))) imageFail("uses an unsupported TIFF bit depth or predictor")
+  if(d.tags[258] >= 0 && longAt(bytes, d.tags[258] + 4, d.littleEndian) > 1) {
+    mutable channel = 1
+    while(channel < samples) {
+      if(tiffField(d, 258, 1, channel) != bits) imageFail("has inconsistent TIFF channel depths")
+      channel += 1
+    }
+  }
+  val hasAlpha = samples > colors
+  val associated = hasAlpha && tiffField(d, 338, 2) == 1
+  val palette = if(indexed) tiffPalette(d, bits) else Array#new(0, 0B)
+  val levels = (1 << bits) - 1
+  val stride = max(1, bits / 8)
+  val step = samples * stride
+  val high = if(bits == 16 && d.littleEndian) 1 else 0
+  // A 16-bit strip may occupy twice as much space as the decoded pixels.
+  val rowLength = (long(w) * long(samples * bits) + 7L) / 8L
+  if(rowLength * long(rows) > 2147483647L) imageFail("has a TIFF strip too large to decode")
+  val rowBytes = int(rowLength)
+  val out = imageRoom(w, h)
+  mutable y = 0
+  while(y < h) {
+    val end = min(h, y + rows)
+    val data = tiffStrip(d, y / rows, compression, (end - y) * rowBytes)
+    mutable offset = 0
+    while(y < end) {
+      if(predictor == 2) undoPredictor(data, offset, rowBytes, step, bits, d.littleEndian)
+      mutable x = 0
+      while(x < w) {
+        val src = offset + x * step + high
+        val u = if(orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8) w - 1 - x else x
+        val v = if(orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7) h - 1 - y else y
+        val dst = (if(orientation < 5) v * w + u else u * h + v) * 4
+        if(rgb) {
+          out[dst] = data[src]
+          out[dst + 1] = data[src + stride]
+          out[dst + 2] = data[src + stride * 2]
+        } else {
+          val value = if(bits >= 8) int(data[src])
+            else (int(data[offset + x / (8 / bits)]) >> (8 - bits - (x % (8 / bits) * bits))) & levels
+          if(indexed) {
+            out[dst] = palette[value]
+            out[dst + 1] = palette[value + levels + 1]
+            out[dst + 2] = palette[value + 2 * (levels + 1)]
+          } else {
+            val gray = if(bits >= 8) value else value * 255 / levels
+            val shade = uint8(if(mode == 0) 255 - gray else gray)
+            out[dst] = shade
+            out[dst + 1] = shade
+            out[dst + 2] = shade
+          }
+        }
+        val a = if(hasAlpha) int(data[src + colors * stride]) else 255
+        out[dst + 3] = uint8(a)
+        if(associated && a > 0 && a < 255) {
+          mutable k = dst
+          while(k < dst + 3) {
+            out[k] = uint8(min(255, (int(out[k]) * 255 + a / 2) / a))
+            k += 1
+          }
+        }
+        x += 1
+      }
+      y += 1
+      offset += rowBytes
+    }
+  }
+  Image { width = if(orientation < 5) w else h; height = if(orientation < 5) h else w; pixels = out }
+}

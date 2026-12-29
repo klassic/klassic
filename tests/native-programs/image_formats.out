@@ -1,0 +1,10 @@
+webp (2, 2)
+Err(the image has 2 by 2 pixels, more than the 3 allowed)
+gif (2, 2)
+Err(the image has 2 by 2 pixels, more than the 3 allowed)
+tiff (2, 2)
+Err(the image has 2 by 2 pixels, more than the 3 allowed)
+Err(the image is an animated WebP, which is not supported)
+Err(the image has 65535 by 65535 pixels, more than the 100000000 allowed)
+(1, 2)
+ok

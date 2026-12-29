@@ -252,7 +252,15 @@ const STD_DNS_SOURCE: &str = if cfg!(target_os = "windows") {
     STD_DNS_UNIX_SOURCE
 };
 const STD_HTTP2_SOURCE: &str = include_str!("../../../stdlib/std/http2.kl");
-const STD_IMAGE_SOURCE: &str = include_str!("../../../stdlib/std/image.kl");
+const STD_IMAGE_SOURCE: &str = concat!(
+    include_str!("../../../stdlib/std/image.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/gif_tiff.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/webp.kl"),
+    "\n",
+    include_str!("../../../stdlib/std/image/vp8.kl"),
+);
 /// `std.parallel`, whose systems count their processors in different ways.
 macro_rules! parallel_source {
     ($part:literal) => {
