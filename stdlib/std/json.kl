@@ -521,10 +521,7 @@ instance JsonForm<Int> where {
 
 instance JsonForm<Long> where {
   def toJson(value: Long): Json = JNum(value)
-  def readJson(json: Json, place: List<String>): Long = json match {
-    case JNum(n) => n
-    case other => jsonWhole(other, place, -9223372036854775807L, 9223372036854775807L)
-  }
+  def readJson(json: Json, place: List<String>): Long = jsonWhole(json, place, -9223372036854775808L, 9223372036854775807L)
 }
 
 instance JsonForm<UInt8> where {

@@ -1761,10 +1761,21 @@ println(people)                   // [Person { name = Ann; age = 31; city = Oslo
 print(encodeCsv(people))          // name,age,city / Ann,31,Oslo / Bob,45,
 ```
 
-Columns are found by name, `first_name` for `firstName` too, and others are passed
-over. An empty field is null for a `T?`. What does not fit is an error that says
-where: `row 2: age needs a whole number, not "x"`. The parts can be of every type
-that [std.json](#stdjson) can read.
+`decodeCsv` finds columns by name, accepts `first_name` for `firstName` and skips
+columns the record does not use. An empty field is null for a `T?`. Fields can
+have any type that [std.json](#stdjson) can read.
+
+In a quoted field, write `""` for a quote. A field can span lines. `decodeCsv`
+reports a quote in an unquoted field, a missing closing quote or text after
+a closing quote. The message identifies the header or data row and the field,
+as in `row 2, field 3: unterminated quoted field`. The first record after the
+header is row 1, even if it spans several lines. For permissive parsing use
+`parse` or `parseLine`.
+
+`encodeCsv` uses the first record's field names as the header. It also accepts
+maps with string keys. The first map sets the column order for every row.
+Each map must have the same keys. A missing or extra key gives an error such
+as `row 2: missing column name`.
 
 ## std.random
 

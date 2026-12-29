@@ -31658,6 +31658,53 @@ fn std_csv_parses_and_formats_documents() {
     );
 }
 
+#[test]
+fn std_csv_typed_rows_keep_column_order_and_report_bad_records() {
+    let source = r#"import std.csv
+import std.result.{attempt}
+
+record Row { id: String; name: String }
+val rows: List<Row> = decodeCsv(StandardInput#all())
+println(rows == [Row { id = "A"; name = "Anne \"J\", Jr." }, Row { id = "B"; name = "Bob\r\nSmith" }])
+val again: List<Row> = decodeCsv(encodeCsv(rows))
+println(again == rows)
+
+val first = %["id": "A", "name": "Anne"]
+print(encodeCsv([first, %["name": "Bob", "id": "B"]]))
+println(attempt(() => encodeCsv([first, %["id": "B"]])))
+println(attempt(() => encodeCsv([first, first, %["id": "B", "name": "Bob", "age": "23"]])))
+
+def read(text: String): List<Row> = decodeCsv(text)
+val start = "id,name\nA,\"two\nlines\"\n"
+println(attempt(() => read(start + "B,\"hey\"there\n")))
+println(attempt(() => read(start + "B,h\"ey\n")))
+println(attempt(() => read(start + "B,\"incomplete\nBob\n")))
+println(attempt(() => read("id,\"name\n")))
+println(parse("\"hey\"there\n"))
+println(parseLine("\"incomplete"))
+"#;
+    let output = run_expression_with_stdin(
+        source,
+        "\u{feff}id,name\r\nA,\"Anne \"\"J\"\", Jr.\"\r\nB,\"Bob\r\nSmith\"\r\n",
+    );
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "true\ntrue\nid,name\nA,Anne\nB,Bob\n\
+         Err(row 2: missing column name)\n\
+         Err(row 3: extra column age)\n\
+         Err(row 2, field 2: unexpected text after closing quote)\n\
+         Err(row 2, field 2: quote in unquoted field)\n\
+         Err(row 2, field 2: unterminated quoted field)\n\
+         Err(header, field 2: unterminated quoted field)\n\
+         [[hey]]\n[incomplete]\n()\n"
+    );
+}
+
 /// `@deprecated` defs build and run, and each use in the user's code is
 /// reported on stderr with its position and message. Bodies of other
 /// deprecated defs and shadowing user bindings are not reported.
