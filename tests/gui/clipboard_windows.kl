@@ -2,6 +2,7 @@
 // Opening alone leaves its contents and ownership unchanged.
 import std.gui
 import std.process.{startProcess}
+import std.result.{attempt, isErr}
 
 extern "user32.dll" def desktop(): Long = "GetDesktopWindow"
 extern "user32.dll" def holdClipboard(window: Long): Int = "OpenClipboard"
@@ -41,6 +42,7 @@ val sample = "first\nsecond"
   contended(true, () => setClipboard(sample))
   contended(true, () => assert(clipboard() == sample))
   contended(false, () => assert(clipboard() == ""))
+  contended(false, () => assert(isErr(attempt(() => clipboardImage()))))
   contended(false, () => setClipboard("unavailable"))
   assert(clipboard() == sample)
 } cleanup {

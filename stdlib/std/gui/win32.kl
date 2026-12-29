@@ -7080,3 +7080,83 @@ def backendSetClipboard(text: String): Unit = {
   }
   ()
 }
+
+// PNG keeps straight RGBA for applications that support it. DIBV5 gives
+// native paint programs a bitmap with explicit BGRA masks.
+extern "user32.dll" def guiRegisterFormat(name: Long): Int = "RegisterClipboardFormatW"
+extern "kernel32.dll" def guiBlockSize(block: Long): Long = "GlobalSize"
+
+def guiPngFormat(): Int = {
+  val name = guiWide("PNG")
+  val number = guiRegisterFormat(name)
+  guiFree(name)
+  if(number == 0) __fail("gui: could not register the clipboard PNG format")
+  number
+}
+
+def guiClipboardBytes(format: Int): Array<Byte> = {
+  val block = getClipboardData(format)
+  val count = if(block == 0L) 0L else guiBlockSize(block)
+  if(count <= 0L || count > 536870912L) __fail("gui: invalid clipboard image size")
+  val at = globalLock(block)
+  if(at == 0L) __fail("gui: could not read clipboard image")
+  { bytesOf(__bytesAt(at, int(count))) } finally { globalUnlock(block); () }
+}
+
+def backendClipboardImage(): Option<Image> = {
+  val png = guiPngFormat()
+  if(!guiOpenClipboard(getActiveWindow())) __fail("gui: could not open clipboard")
+  // CF_DIBV5, then CF_DIB for screenshots. Copy while we own the clipboard,
+  // but release it before decoding an untrusted image.
+  val (format, bytes) = {
+    val format = if(isClipboardFormatAvailable(png) != 0) png
+      else if(isClipboardFormatAvailable(17) != 0) 17
+      else if(isClipboardFormatAvailable(8) != 0) 8 else 0
+    val data: Array<Byte> = if(format == 0) Array#empty() else guiClipboardBytes(format)
+    (format, data)
+  } finally { closeClipboard(); () }
+  if(format == 0) None
+  else if(format == png) Some(decodeImage(bytes))
+  else Some(decodeDib(bytes))
+}
+
+def guiClipboardBlock(data: String): Long = {
+  val count = String#byteLength(data)
+  val block = globalAlloc(66, long(count)) // GMEM_MOVEABLE | GMEM_ZEROINIT
+  val at = if(block == 0L) 0L else globalLock(block)
+  if(at == 0L) {
+    if(block != 0L) { globalFree(block); () }
+    __fail("gui: could not allocate clipboard image")
+  }
+  __pokeText(at, data, 0, count)
+  globalUnlock(block)
+  block
+}
+
+def backendSetClipboardImage(image: Image): Unit = {
+  val format = guiPngFormat()
+  val png = rawText(encodePng(image))
+  val dib = rawText(encodeDib(image))
+  val active = getActiveWindow()
+  val owner = if(active == 0L) guiClipboardOwner() else active
+  if(owner == 0L) __fail("gui: could not create clipboard owner")
+  mutable picture = 0L
+  mutable bitmap = 0L
+  {
+    picture = guiClipboardBlock(png)
+    bitmap = guiClipboardBlock(dib)
+    if(!guiOpenClipboard(owner)) __fail("gui: could not open clipboard")
+    {
+      if(emptyClipboard() == 0) __fail("gui: could not clear clipboard")
+      // Windows owns each block as soon as SetClipboardData succeeds.
+      if(setClipboardData(format, picture) != 0L) picture = 0L
+      if(setClipboardData(17, bitmap) != 0L) bitmap = 0L
+      if(picture != 0L || bitmap != 0L) __fail("gui: could not set clipboard image")
+      ()
+    } finally { closeClipboard(); () }
+  } finally {
+    if(picture != 0L) { globalFree(picture); () }
+    if(bitmap != 0L) { globalFree(bitmap); () }
+    if(active == 0L) { destroyWindow(owner); () }
+  }
+}

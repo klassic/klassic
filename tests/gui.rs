@@ -128,6 +128,17 @@ fn widgets_answer_the_same_on_every_system() {
         &["--gc-hard-max=33554432", "--gc-verify"],
         settings.join("drawing_lifetime.exe"),
     ));
+    // Image tests replace the clipboard. Run them in CI or on an explicitly
+    // isolated display, never as a side effect on a developer's own desktop.
+    if std::env::var_os("GITHUB_ACTIONS").is_some()
+        || std::env::var_os("KLASSIC_TEST_IMAGE_CLIPBOARD").is_some()
+    {
+        runs.push((
+            "clipboard_images".to_string(),
+            &[],
+            settings.join("clipboard_images.exe"),
+        ));
+    }
     // Programs with one kind of widget each: `std.gui` leaves out what a program
     // does not make, and must not leave out more than that.
     let mut alone: Vec<String> = fs::read_dir(repository("tests/gui/alone"))
@@ -174,8 +185,8 @@ fn widgets_answer_the_same_on_every_system() {
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
         let mut command = Command::new(executable);
-        if program == "clipboard_windows" {
-            // It runs a second copy as the competing clipboard user.
+        if program == "clipboard_windows" || program == "clipboard_images" {
+            // It runs a second copy to use the same clipboard.
             command.arg(executable);
         }
         let output = command

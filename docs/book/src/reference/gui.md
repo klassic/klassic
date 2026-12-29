@@ -546,6 +546,18 @@ the desktop or another program onto a window. `clipboard()` and
 program has the clipboard open, both retry briefly. If it stays busy,
 `clipboard()` returns `""` and `setClipboard(text)` leaves the clipboard alone.
 
+Use `setClipboardImage(image)` to copy an [`Image`](stdlib-modules.md#stdimage)
+and `clipboardImage()` to paste one. Both use independent copies of straight
+RGBA pixels. `clipboardImage()` returns `None` if the clipboard has no image.
+Use `attempt(() => clipboardImage())` from `std.result` to distinguish a busy
+clipboard or an image that cannot be read from a successful `Ok(None)`.
+
+Windows publishes PNG and a 32-bit DIBV5 with straight BGRA channels and
+explicit alpha. It can also paste ordinary CF_DIB screenshots. On macOS the
+clipboard uses PNG and accepts TIFF on input. GTK exchanges RGB or RGBA
+pixels. On Linux, keep the GUI event loop running to serve other applications
+while the program owns the clipboard. Images are limited to 100 million pixels.
+
 `openLink("https://...")` shows a page in the user's browser, or begins a mail for
 a `mailto:` address. `openDocument(path)` opens a file or a folder in the program
 the user has for it, as a double click does; that starts a file that is a

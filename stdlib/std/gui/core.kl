@@ -12,6 +12,8 @@
 // the same on all of them.
 
 import std.concurrent.{task}
+import std.image.{Image, encodePng, decodeImage, encodeDib, decodeDib}
+import std.bytes.{bytesOf, rawText}
 
 export record Widget { id: Int }
 

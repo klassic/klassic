@@ -157,7 +157,7 @@ def bmpHead(bytes: Array<Byte>, base: Int): BitmapRows = {
   if(header < minimum || bytes.size() < base + header) imageFail("has a short BMP header")
   val alpha = if(masks && header >= 56) bmpLong(bytes, base + 52) else 0L
   if(masks && (bmpLong(bytes, base + 40) != 16711680L || bmpLong(bytes, base + 44) != 65280L ||
-      bmpLong(bytes, base + 48) != 255L || (alpha != 0L && alpha != 4278190080L))) {
+    bmpLong(bytes, base + 48) != 255L || (alpha != 0L && alpha != 4278190080L))) {
     imageFail("has unsupported BMP channel masks")
   }
   val after = long(base + header) + bmpLong(bytes, base + 32) * 4L

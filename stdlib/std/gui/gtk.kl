@@ -4561,3 +4561,73 @@ def backendClipboard(): String = {
 }
 
 def backendSetClipboard(text: String): Unit = guiWithBytes(text, (bytes, size) => gtkClipboardSetText(gtkClipboardGet(69L), bytes, size))
+
+extern "libgtk-3.so.0" def guiGtkImageAvailable(board: Long): Int = "gtk_clipboard_wait_is_image_available"
+extern "libgtk-3.so.0" def guiGtkReadImage(board: Long): Long = "gtk_clipboard_wait_for_image"
+extern "libgtk-3.so.0" def guiGtkSetImage(board: Long, picture: Long): Unit = "gtk_clipboard_set_image"
+extern "libgdk_pixbuf-2.0.so.0" def guiPixbufNew(colors: Int, alpha: Int, bits: Int, width: Int, height: Int): Long = "gdk_pixbuf_new"
+extern "libgdk_pixbuf-2.0.so.0" def guiPixbufData(picture: Long): Long = "gdk_pixbuf_get_pixels"
+extern "libgdk_pixbuf-2.0.so.0" def guiPixbufStride(picture: Long): Int = "gdk_pixbuf_get_rowstride"
+extern "libgdk_pixbuf-2.0.so.0" def guiPixbufChannels(picture: Long): Int = "gdk_pixbuf_get_n_channels"
+extern "libgdk_pixbuf-2.0.so.0" def guiPixbufBits(picture: Long): Int = "gdk_pixbuf_get_bits_per_sample"
+
+// A GdkPixbuf has unassociated RGB or RGBA samples. The final row need
+// not include any of the padding that separates the preceding rows.
+def guiFromPixbuf(picture: Long): Image = {
+  val width = gdkPixbufGetWidth(picture)
+  val height = gdkPixbufGetHeight(picture)
+  guiImageSize(width, height)
+  val channels = guiPixbufChannels(picture)
+  val stride = guiPixbufStride(picture)
+  val first = guiPixbufData(picture)
+  if(first == 0L || guiPixbufBits(picture) != 8 || (channels != 3 && channels != 4) || stride < width * channels) {
+    __fail("gui: unsupported clipboard image layout")
+  }
+  val pixels: Array<Byte> = Array#new(width * height * 4, 255B)
+  mutable y = 0
+  mutable to = 0
+  while(y < height) {
+    mutable at = first + long(y) * long(stride)
+    mutable x = 0
+    while(x < width) {
+      pixels[to] = uint8(__peekByte(at))
+      pixels[to + 1] = uint8(__peekByte(at + 1L))
+      pixels[to + 2] = uint8(__peekByte(at + 2L))
+      if(channels == 4) pixels[to + 3] = uint8(__peekByte(at + 3L))
+      at += long(channels)
+      to += 4
+      x += 1
+    }
+    y += 1
+  }
+  Image { width; height; pixels }
+}
+
+def backendClipboardImage(): Option<Image> = {
+  val board = gtkClipboardGet(69L)
+  if(board == 0L) __fail("gui: could not open clipboard")
+  if(guiGtkImageAvailable(board) == 0) None else {
+    val picture = guiGtkReadImage(board)
+    if(picture == 0L) __fail("gui: could not read clipboard image")
+    { Some(guiFromPixbuf(picture)) } finally { gObjectUnref(picture) }
+  }
+}
+
+def backendSetClipboardImage(image: Image): Unit = {
+  val board = gtkClipboardGet(69L)
+  if(board == 0L) __fail("gui: could not open clipboard")
+  val picture = guiPixbufNew(0, 1, 8, image.width, image.height)
+  if(picture == 0L) __fail("gui: could not allocate clipboard image")
+  {
+    val stride = guiPixbufStride(picture)
+    val first = guiPixbufData(picture)
+    val bytes = rawText(image.pixels)
+    val line = image.width * 4
+    mutable y = 0
+    while(y < image.height) {
+      __pokeText(first + long(y) * long(stride), bytes, y * line, (y + 1) * line)
+      y += 1
+    }
+    guiGtkSetImage(board, picture)
+  } finally { gObjectUnref(picture) }
+}

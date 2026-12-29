@@ -4304,3 +4304,51 @@ def backendSetClipboard(text: String): Unit = {
   sendAA(board, selector("setString:forType:"), guiString(text), guiString("public.utf8-plain-text"))
   poolPop(pool)
 }
+
+def guiPasteboard(): Long = {
+  val board = guiGet(objcClass("NSPasteboard"), "generalPasteboard")
+  if(board == 0L) __fail("gui: could not open clipboard")
+  board
+}
+
+// Prefer the original PNG. AppKit also offers many screenshots as TIFF.
+def backendClipboardImage(): Option<Image> = {
+  val pool = poolPush()
+  {
+    val board = guiPasteboard()
+    mutable data = sendA(board, selector("dataForType:"), guiString("public.png"))
+    if(data == 0L) {
+      val tiff = sendA(board, selector("dataForType:"), guiString("public.tiff"))
+      if(tiff != 0L) {
+        val rep = sendA(objcClass("NSBitmapImageRep"), selector("imageRepWithData:"), tiff)
+        data = sendAA(rep, selector("representationUsingType:properties:"), 4L, guiGet(objcClass("NSDictionary"), "dictionary"))
+        if(data == 0L) __fail("gui: could not read clipboard TIFF")
+      }
+    }
+    if(data == 0L) None else {
+      val count = guiGet(data, "length")
+      val at = guiGet(data, "bytes")
+      if(at == 0L || count <= 0L || count > 536870912L) __fail("gui: invalid clipboard image size")
+      Some(decodeImage(bytesOf(__bytesAt(at, int(count)))))
+    }
+  } finally { poolPop(pool) }
+}
+
+def backendSetClipboardImage(image: Image): Unit = {
+  val content = rawText(encodePng(image))
+  val pool = poolPush()
+  {
+    val board = guiPasteboard()
+    val size = String#byteLength(content)
+    val bytes = calloc(1L, long(size))
+    if(bytes == 0L) __fail("gui: could not allocate clipboard image")
+    __pokeText(bytes, content, 0, size)
+    // NSData takes ownership of the allocation.
+    val data = sendAA(objcClass("NSData"), selector("dataWithBytesNoCopy:length:"), bytes, long(size))
+    if(data == 0L) __fail("gui: could not prepare clipboard image")
+    guiGet(board, "clearContents")
+    if(sendAA(board, selector("setData:forType:"), data, guiString("public.png")) == 0L) {
+      __fail("gui: could not set clipboard image")
+    }
+  } finally { poolPop(pool) }
+}
