@@ -1,0 +1,195 @@
+// Windows paths are UTF-16. Keep both conversions in memory owned by the
+// caller, including when a shell method fails and unwinds the call.
+extern "kernel32.dll" def toWide(page: Int, flags: Int, text: Long, size: Int, wide: Long, count: Int): Int = "MultiByteToWideChar"
+extern "kernel32.dll" def toUtf8(page: Int, flags: Int, wide: Long, count: Int, text: Long, size: Int, fallback: Long, used: Long): Int = "WideCharToMultiByte"
+extern "ole32.dll" def parseGuid(text: Long, result: Long): Int = "CLSIDFromString"
+extern "ole32.dll" def taskFree(address: Long): Unit = "CoTaskMemFree"
+extern "shell32.dll" def folderPath(id: Long, flags: Int, token: Long, result: Long): Int = "SHGetKnownFolderPath"
+extern "kernel32.dll" def diskSpace(directory: Long, available: Long, total: Long, free: Long): Int = "GetDiskFreeSpaceExW"
+
+def withMemory(size: Long, work: (Long) => 'a): 'a = {
+  val memory = __net("allocate", size)
+  if(memory <= 0L) __fail("cannot allocate memory for a Windows call")
+  work(memory) finally {
+    __net("release", memory, size)
+    ()
+  }
+}
+
+def withWide(text: String, work: (Long) => 'a): 'a = {
+  if(contains(text, __stringOfBytes(0L, 1))) __fail("a Windows path cannot contain a zero byte")
+  val n = String#byteLength(text)
+  withMemory(long(n) + 1L, (source) => {
+    __pokeText(source, text, 0, n)
+    __pokeByte(source + long(n), 0)
+    // CP_UTF8, MB_ERR_INVALID_CHARS. Count includes the terminating NUL.
+    val count = toWide(65001, 8, source, -1, 0L, 0)
+    if(count == 0) __fail("invalid UTF-8 in a Windows path")
+    withMemory(long(count) * 2L, (wide) => {
+      if(toWide(65001, 8, source, -1, wide, count) != count) __fail("cannot convert a Windows path")
+      work(wide)
+    })
+  })
+}
+
+def fromWide(wide: Long): String = {
+  // WC_ERR_INVALID_CHARS
+  val size = toUtf8(65001, 128, wide, -1, 0L, 0, 0L, 0L)
+  if(size == 0) __fail("invalid UTF-16 in a Windows path")
+  withMemory(long(size), (bytes) => {
+    if(toUtf8(65001, 128, wide, -1, bytes, size, 0L, 0L) != size) __fail("cannot convert a Windows path")
+    __stringAt(bytes)
+  })
+}
+
+def checked(operation: String, status: Int): Unit = {
+  if(status < 0) __fail("#{operation} failed (HRESULT #{status})")
+}
+
+def guid(address: Long, id: String): Unit =
+  withWide(id, (name) => checked("CLSIDFromString", parseGuid(name, address)))
+
+def knownFolder(id: String): String = withMemory(24L, (memory) => {
+  guid(memory, id)
+  val out = memory + 16L
+  __pokeWord(out, 0L)
+  val status = folderPath(memory, 0, 0L, out)
+  val path = __peekWord(out)
+  {
+    checked("SHGetKnownFolderPath", status)
+    if(path == 0L) __fail("no path for this known folder")
+    fromWide(path)
+  } finally {
+    // SHGetKnownFolderPath can allocate even when it returns an error.
+    taskFree(path)
+  }
+})
+
+def freeSpace(directory: String): Long = {
+  if(directory == "") __fail("availableSpace needs an existing directory")
+  val path = replaceAll(directory, "/", "\\")
+  // UNC share roots require the trailing separator. It also excludes files.
+  withWide(if(endsWith(path, "\\")) path else path + "\\", (name) => {
+    withMemory(8L, (out) => {
+      if(diskSpace(name, out, 0L, 0L) == 0) __fail("cannot get available space for #{directory}")
+      val available = __peekWord(out)
+      if(available < 0L) __fail("available space exceeds the range of Long")
+      available
+    })
+  })
+}
+
+// ---- Shell links. Only IPersistStream sees the contents of the .lnk file.
+
+extern "ole32.dll" def initCom(reserved: Long, flags: Int): Int = "CoInitializeEx"
+extern "ole32.dll" def uninitCom(): Unit = "CoUninitialize"
+extern "ole32.dll" def createObject(kind: Long, outer: Long, context: Int, iid: Long, result: Long): Int = "CoCreateInstance"
+extern "shlwapi.dll" def memoryStream(bytes: Long, count: Int): Long = "SHCreateMemStream"
+extern "kernel32.dll" def wideLength(text: Long): Int = "lstrlenW"
+extern "" def release(method: Long, object: Long): Int
+extern "" def query(method: Long, object: Long, iid: Long, out: Long): Int
+extern "" def call1(method: Long, object: Long, arg: Long): Int
+extern "" def call2(method: Long, object: Long, arg: Long, n: Int): Int
+extern "" def getPath(method: Long, link: Long, name: Long, count: Int, info: Long, flags: Int): Int
+extern "" def seek(method: Long, stream: Long, offset: Long, from: Int, position: Long): Int
+extern "" def read(method: Long, stream: Long, bytes: Long, n: Int, count: Long): Int
+
+def methodOf(object: Long, index: Int): Long = __peekWord(__peekWord(object) + long(index) * 8L)
+
+def dropObject(object: Long): Unit = {
+  release(methodOf(object, 2), object)
+  ()
+}
+
+// The COM apartment belongs to this thread. Balance both S_OK and S_FALSE.
+// RPC_E_CHANGED_MODE means the caller already owns a different apartment.
+def withLink(work: (Long, Long) => 'a): 'a = {
+  val status = initCom(0L, 2)
+  if(status != -2147417850) checked("CoInitializeEx", status)
+  withMemory(40L, (memory) => {
+    val iid = memory + 16L
+    val out = memory + 32L
+    // CLSID_ShellLink, IID_IShellLinkW, CLSCTX_INPROC_SERVER
+    guid(memory, "{00021401-0000-0000-C000-000000000046}")
+    guid(iid, "{000214F9-0000-0000-C000-000000000046}")
+    checked("CoCreateInstance", createObject(memory, 0L, 1, iid, out))
+    val link = __peekWord(out)
+    {
+      guid(iid, "{00000109-0000-0000-C000-000000000046}")
+      checked("QueryInterface(IPersistStream)", query(methodOf(link, 0), link, iid, out))
+      val persist = __peekWord(out)
+      work(link, persist) finally { dropObject(persist) }
+    } finally { dropObject(link) }
+  }) finally { if(status >= 0) uninitCom() }
+}
+
+def absolutePath(text: String): String = {
+  val path = replaceAll(text, "/", "\\")
+  val drive = String#byteLength(path) >= 3 && String#byteAt(path, 1) == 58 && String#byteAt(path, 2) == 92 && {
+    val c = String#byteAt(path, 0)
+    (65 <= c && c <= 90) || (97 <= c && c <= 122)
+  }
+  val share = startsWith(path, "\\\\") && {
+    val parts = split(substring(path, 2, length(path)), "\\")
+    !isEmpty(parts) && !isEmpty(tail(parts)) && head(parts) != "" && head(parts) != "." && head(parts) != "?" && head(tail(parts)) != ""
+  }
+  if(!drive && !share) __fail("a shortcut needs absolute Windows paths")
+  path
+}
+
+def setPath(link: Long, method: Int, name: String, text: String): Unit =
+  withWide(absolutePath(text), (path) => {
+    // IShellLinkW::GetPath can only return a MAX_PATH-sized string.
+    if(wideLength(path) >= 260) __fail("the shortcut path is too long")
+    checked(name, call1(methodOf(link, method), link, path))
+  })
+
+def saveShortcut(target: String, directory: String): Array<Byte> =
+  withLink((link, persist) => {
+    setPath(link, 20, "SetPath", target)
+    setPath(link, 9, "SetWorkingDirectory", directory)
+    val stream = memoryStream(0L, 0)
+    if(stream == 0L) __fail("cannot create a shortcut stream")
+    withMemory(8L, (out) => {
+      checked("IPersistStream::Save", call2(methodOf(persist, 6), persist, stream, 1))
+      // The stream is now at the end. Measure, rewind and read exactly that many bytes.
+      checked("IStream::Seek", seek(methodOf(stream, 5), stream, 0L, 1, out))
+      val size = __peekWord(out)
+      if(size < 1L || size > 2147483647L) __fail("invalid shortcut size")
+      checked("IStream::Seek", seek(methodOf(stream, 5), stream, 0L, 0, 0L))
+      withMemory(size, (bytes) => {
+        __pokeWord(out, 0L)
+        checked("IStream::Read", read(methodOf(stream, 3), stream, bytes, int(size), out))
+        if(__peekWord(out) != size) __fail("incomplete shortcut data")
+        val result = Array#new(int(size), 0B)
+        __putText(result, __bytesAt(bytes, int(size)))
+        result
+      })
+    }) finally { dropObject(stream) }
+  })
+
+def loadShortcut(bytes: Array<Byte>): ShellShortcut = {
+  val size = bytes.size()
+  if(size == 0) __fail("empty shortcut data")
+  withLink((link, persist) => {
+    withMemory(long(size), (memory) => {
+      __pokeText(memory, __textOfBytes(bytes, 0, size), 0, size)
+      val stream = memoryStream(memory, size)
+      if(stream == 0L) __fail("cannot create a shortcut stream")
+      checked("IPersistStream::Load", call1(methodOf(persist, 5), persist, stream)) finally {
+        dropObject(stream)
+      }
+    })
+    withMemory(65536L, (path) => {
+      // SLGP_RAWPATH. Do not call Resolve to search for a moved target.
+      val status = getPath(methodOf(link, 3), link, path, 260, 0L, 4)
+      checked("GetPath", status)
+      if(status != 0) __fail("shortcut has no file target")
+      val target = fromWide(path)
+      if(target == "") __fail("shortcut has no file target")
+      __pokeWord(path, 0L)
+      checked("GetWorkingDirectory", call2(methodOf(link, 8), link, path, 32768))
+      ShellShortcut { target; workingDirectory = fromWide(path) }
+    })
+  })
+}
