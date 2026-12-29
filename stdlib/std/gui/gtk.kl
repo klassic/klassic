@@ -3325,7 +3325,36 @@ def guiCanvasWords(widget: Long, cairo: Long, x: Double, y: Double, words: Strin
   gObjectUnref(line)
 }
 
+extern "libglib-2.0.so.0" def backendPixelRoom(count: Long): Long = "g_try_malloc0"
+def backendPixelFree(address: Long): Unit = gFree(address)
+
+extern "libcairo.so.2" def guiCairoPixels(data: Long, format: Int, width: Int, height: Int, stride: Int): Long = "cairo_image_surface_create_for_data"
+extern "libcairo.so.2" def guiCairoSource(context: Long): Long = "cairo_get_source"
+extern "libcairo.so.2" def guiCairoFilter(pattern: Long, mode: Int): Unit = "cairo_pattern_set_filter"
+extern "libcairo.so.2" def guiCairoExtend(pattern: Long, mode: Int): Unit = "cairo_pattern_set_extend"
+
+// Cairo's ARGB32 is premultiplied BGRA on little-endian machines. Pad the
+// edge of the selected rectangle so a smooth zoom never samples a neighbour.
+def backendPaintPixels(cairo: Long, data: Long, stride: Int, columns: Int, rows: Int,
+  x: Double, y: Double, width: Double, height: Double, smooth: Boolean): Unit = {
+  val raster = guiCairoPixels(data, 0, columns, rows, stride)
+  cairoSave(cairo)
+  cairoRectangle(cairo, x, y, width, height)
+  cairoClip(cairo)
+  cairoTranslate(cairo, x, y)
+  cairoScale(cairo, width / double(columns), height / double(rows))
+  cairoSetSourceSurface(cairo, raster, 0.0, 0.0)
+  val pattern = guiCairoSource(cairo)
+  guiCairoExtend(pattern, 3)
+  guiCairoFilter(pattern, if(smooth) 4 else 3)
+  cairoPaint(cairo)
+  cairoRestore(cairo)
+  cairoSurfaceDestroy(raster)
+}
+
 def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = shape match {
+  case GuiRaster(x, y, width, height, surface, left, top, columns, rows, smooth) =>
+    guiPaintRaster(cairo, x, y, width, height, surface, left, top, columns, rows, smooth)
   case GuiPath(steps, thickness, color) => {
     guiSource(cairo, guiShade(color, 0))
     guiInkPath(cairo, steps, thickness)

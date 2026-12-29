@@ -88,6 +88,9 @@ fn widgets_answer_the_same_on_every_system() {
         "limits",
         "paragraphs",
         "pictures",
+        "surfaces",
+        #[cfg(target_os = "linux")]
+        "surface_pixels_linux",
         #[cfg(windows)]
         "window_icons_windows",
         #[cfg(windows)]
@@ -185,6 +188,10 @@ fn widgets_answer_the_same_on_every_system() {
             .expect("fixture should have an expected output")
             .replace("\r\n", "\n");
         let mut command = Command::new(executable);
+        if program == "surface_pixels_linux" {
+            // The pixel-count assertions use one device pixel per logical unit.
+            command.env("GDK_SCALE", "1");
+        }
         if program == "clipboard_windows" || program == "clipboard_images" {
             // It runs a second copy to use the same clipboard.
             command.arg(executable);

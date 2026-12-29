@@ -1,0 +1,48 @@
+import std.gui
+import std.image
+import std.result.{attempt, isErr}
+
+def settle(): Unit = {
+  step(false)
+  sleep(25)
+  step(false)
+}
+val win = window("Surfaces", 300, 220)
+val paper = canvas(win, 200, 130)
+val source = newImage(2, 2, Pixel { red = 10; green = 20; blue = 30; alpha = 255 })
+val layer = surface(source)
+clear(paper, "#ffffff")
+drawSurface(paper, layer, 0, 0, 100, 100)
+drawSurface(paper, layer, 110, 0, 40, 60, sourceX = 1, sourceY = 1, smooth = true)
+show(win)
+settle()
+source.put(1, 1, Pixel { red = 255; green = 0; blue = 0; alpha = 128 })
+updateSurface(layer, source, 1, 1, 1, 1)
+settle()
+hide(win)
+show(win)
+settle()
+assert(isErr(attempt(() => updateSurface(layer, newImage(1, 1)))))
+assert(isErr(attempt(() => updateSurface(layer, source, 1, 0, 2147483647, 1))))
+assert(isErr(attempt(() => drawSurface(paper, layer, 0, 0, sourceY = -1))))
+assert(isErr(attempt(() => drawSurface(paper, layer, 0, 0, width = -1))))
+assert(isErr(attempt(() => surface(Image { width = 2; height = 2; pixels = Array#empty() }))))
+disposeSurface(layer)
+disposeSurface(layer)
+settle()
+val next = surface(source)
+assert(isErr(attempt(() => updateSurface(layer, source))))
+assert(isErr(attempt(() => drawSurface(paper, layer, 0, 0))))
+drawSurface(paper, next, 0, 0)
+clear(paper, "card")
+updateSurface(next, source)
+using (val temporary = surface(source)) {
+  drawSurface(paper, temporary, 0, 0)
+  settle()
+}
+settle()
+drawSurface(paper, next, 0, 0)
+close(win)
+updateSurface(next, source)
+next.close()
+println("ok")

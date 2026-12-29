@@ -90,4 +90,5 @@ def guiShifted(shape: guiShape, x: Double, y: Double): guiShape = shape match {
   case GuiWords(left, top, words, size, bold, color) => GuiWords(left + x, top + y, words, size, bold, color)
   case GuiMonoWords(left, top, words, size, bold, color) => GuiMonoWords(left + x, top + y, words, size, bold, color)
   case GuiPicture(left, top, width, height, path) => GuiPicture(left + x, top + y, width, height, path)
+  case GuiRaster(left, top, width, height, surface, sx, sy, columns, rows, smooth) => GuiRaster(left + x, top + y, width, height, surface, sx, sy, columns, rows, smooth)
 }

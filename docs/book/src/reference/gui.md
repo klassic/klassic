@@ -603,6 +603,49 @@ begins anew. `textWidth(words, size, bold)` helps to place text.
 and the same three. `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
+### Updating a bitmap
+
+Use `surface(image)` for pixels that change while the window is open. A canvas
+retains each `drawSurface` command. Call `updateSurface` after editing the
+image and all canvases that display it will repaint on the next event loop
+iteration. The drawing stays in place when the window is covered and shown
+again.
+
+```klassic,norun
+import std.gui
+import std.image
+
+val win = window("Pixels", 320, 320)
+val paper = canvas(win, 256, 256)
+val pixels = newImage(32, 32)
+using (val layer = surface(pixels)) {
+  drawSurface(paper, layer, 0, 0, 256, 256)
+  pixels.put(1, 1, Pixel { red = 255; green = 70; blue = 20; alpha = 128 })
+  updateSurface(layer, pixels, 1, 1, 1, 1)
+  show(win)
+  run()
+}
+```
+
+- `surface(image)` copies straight RGBA into a native buffer with premultiplied
+  alpha. Editing the original `Image` has no effect until you update the surface.
+  Images must have positive dimensions, at most 100 million pixels and exactly
+  four bytes per pixel.
+- `updateSurface(layer, image, x, y, width, height)` copies only the indicated
+  rectangle from a same-size image, using the same coordinates in both.
+  Omit the rectangle to copy the whole image.
+- `drawSurface(paper, layer, x, y, width, height, sourceX, sourceY, sourceWidth,
+  sourceHeight, smooth)` maps source pixels into logical canvas coordinates.
+  The default source is the whole image. A zero source extent means the
+  remaining pixels to that edge. A zero destination extent uses the corresponding
+  source extent. The default scaling is nearest neighbour for sharp pixels.
+  Set `smooth = true` for interpolation.
+- A surface can outlive a canvas and can be shared by several canvases.
+  `clear` and closing a window remove their drawings. Use `using` as above,
+  `layer.close()` or `disposeSurface(layer)` to release the buffer. Closing
+  twice is safe. Existing drawings stop painting the closed surface and new
+  updates or draws on it report an error.
+
 ## Charts
 
 ```klassic,norun

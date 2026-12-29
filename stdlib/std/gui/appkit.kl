@@ -632,7 +632,48 @@ def guiPaintView(id: Int, view: Long): Unit = {
   poolPop(pool)
 }
 
+def backendPixelRoom(count: Long): Long = calloc(1L, count)
+def backendPixelFree(address: Long): Unit = free(address)
+
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiDeviceRgb(): Long = "CGColorSpaceCreateDeviceRGB"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiReleaseRgb(space: Long): Unit = "CGColorSpaceRelease"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiBitmapContext(data: Long, width: Long, height: Long, bits: Long, stride: Long, space: Long, flags: Int): Long = "CGBitmapContextCreate"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiBitmapImage(bitmap: Long): Long = "CGBitmapContextCreateImage"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiReleaseImage(image: Long): Unit = "CGImageRelease"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiReleaseBitmap(bitmap: Long): Unit = "CGContextRelease"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiSaveContext(context: Long): Unit = "CGContextSaveGState"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiRestoreContext(context: Long): Unit = "CGContextRestoreGState"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiMoveContext(context: Long, x: Double, y: Double): Unit = "CGContextTranslateCTM"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiScaleContext(context: Long, x: Double, y: Double): Unit = "CGContextScaleCTM"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiSmoothContext(context: Long, quality: Int): Unit = "CGContextSetInterpolationQuality"
+extern "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics" def guiDrawBitmap(context: Long, frame: GuiFrame, image: Long): Unit = "CGContextDrawImage"
+
+// Our NSViews are flipped. Undo the flip within the destination rectangle
+// so that the first row of the CGImage still appears at the top.
+def backendPaintPixels(context: Long, data: Long, stride: Int, columns: Int, rows: Int,
+  x: Double, y: Double, width: Double, height: Double, smooth: Boolean): Unit = {
+  val space = guiDeviceRgb()
+  if(space == 0L) return ()
+  // kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+  val bitmap = guiBitmapContext(data, long(columns), long(rows), 8L, long(stride), space, 0x2002)
+  guiReleaseRgb(space)
+  if(bitmap == 0L) return ()
+  val image = guiBitmapImage(bitmap)
+  if(image != 0L) {
+    guiSaveContext(context)
+    guiMoveContext(context, x, y + height)
+    guiScaleContext(context, 1.0, -1.0)
+    guiSmoothContext(context, if(smooth) 3 else 1)
+    guiDrawBitmap(context, GuiFrame { x = 0.0; y = 0.0; width; height }, image)
+    guiRestoreContext(context)
+    guiReleaseImage(image)
+  }
+  guiReleaseBitmap(bitmap)
+}
+
 def guiPaintShape(shape: guiShape): Unit = shape match {
+  case GuiRaster(x, y, width, height, surface, left, top, columns, rows, smooth) =>
+    guiPaintRaster(guiGet(guiGet(objcClass("NSGraphicsContext"), "currentContext"), "CGContext"), x, y, width, height, surface, left, top, columns, rows, smooth)
   case GuiPath(steps, thickness, color) => guiInkPath(steps, thickness, guiShade(color, 0))
   case GuiMonoWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold, true), guiShade(color, 0), x, y)
   case GuiWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold), guiShade(color, 0), x, y)

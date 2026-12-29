@@ -1801,7 +1801,34 @@ def guiCanvasWords(dc: Long, x: Double, y: Double, words: String, size: Int, bol
   guiWriteAs(dc, words, guiFontOf(guiPoints(size), bold, mono), guiShade(color, 0), left, top, left + 1, top + 1, 256 + 2048 + 64)
 }
 
+def backendPixelRoom(count: Long): Long = guiAllocate(count)
+def backendPixelFree(address: Long): Unit = guiFree(address)
+
+extern "gdiplus.dll" def guiGetInterpolation(graphics: Long, mode: Long): Int = "GdipGetInterpolationMode"
+
+// Wrap the selected rows without copying. Flush before the borrowed pixel
+// storage can be changed by the next event. PixelOffsetModeHalf is set on entry.
+def backendPaintPixels(graphics: Long, data: Long, stride: Int, columns: Int, rows: Int,
+  x: Double, y: Double, width: Double, height: Double, smooth: Boolean): Unit = {
+  val saved = guiStackTop
+  val out = guiRoom(8L)
+  val status = gdipCreateBitmap(columns, rows, stride, 0xE200B, data, out)
+  val picture = __peekWord(out)
+  val mode = if(guiGetInterpolation(graphics, out) == 0) guiInt32(out) else 7
+  guiStackTop = saved
+  if(status == 0 && picture != 0L) {
+    gdipSetInterpolation(graphics, if(smooth) 6 else 5)
+    gdipDrawImage(graphics, picture, float(x), float(y), float(width), float(height))
+    gdipFlush(graphics, 1)
+    gdipSetInterpolation(graphics, mode)
+    gdipDisposeImage(picture)
+    ()
+  }
+}
+
 def guiPaintShape(dc: Long, graphics: Long, shape: guiShape): Unit = shape match {
+  case GuiRaster(x, y, width, height, surface, left, top, columns, rows, smooth) =>
+    guiPaintRaster(graphics, x, y, width, height, surface, left, top, columns, rows, smooth)
   case GuiPath(steps, thickness, color) => guiInkPath(graphics, steps, thickness, guiShade(color, 0))
   case GuiWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, false)
   case GuiMonoWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, true)
