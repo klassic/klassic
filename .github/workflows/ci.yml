@@ -25,6 +25,10 @@ on:
         description: With gc_performance, measure 32 MiB, 256 MiB, and 2 GiB heaps
         type: boolean
         default: false
+      gc_graph_sweep:
+        description: With gc_performance, measure the shared graph, promotion bursts and legacy throughput
+        type: boolean
+        default: false
       gc_live_stack_sweep:
         description: With gc_performance, measure live tree size and stack depth
         type: boolean
@@ -42,6 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check GC trace analysis
+        run: python3 -B docs/gc/repro/test_gc_samples.py
       - name: Check generational schedules
         shell: bash
         run: |
@@ -76,7 +82,7 @@ jobs:
           ${{ matrix.python }} docs/gc/repro/hosted-gc-report.py
           ${{ matrix.compiler }} "${{ runner.temp }}/klassic-gc-performance"
       - name: Measure native collector with one, two, and eight mutators
-        if: ${{ !inputs.gc_heap_sweep && !inputs.gc_live_stack_sweep }}
+        if: ${{ !inputs.gc_heap_sweep && !inputs.gc_live_stack_sweep && !inputs.gc_graph_sweep }}
         run: >-
           ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
           --klassic ${{ matrix.compiler }}
@@ -96,6 +102,13 @@ jobs:
           --klassic ${{ matrix.compiler }}
           --output "${{ runner.temp }}/klassic-gc-performance/live-stack-sweep"
           --cell control --cell live-large --cell stack-5000
+      - name: Measure a cyclic graph, large objects, promotion bursts and throughput
+        if: ${{ inputs.gc_graph_sweep }}
+        run: >-
+          ${{ matrix.python }} docs/gc/repro/pause-bound-sweep.py
+          --klassic ${{ matrix.compiler }}
+          --output "${{ runner.temp }}/klassic-gc-performance/graph-sweep"
+          --cell shared --cell stall-burst --cell live-medium --compare-legacy
       - name: Upload GC performance traces
         if: always()
         uses: actions/upload-artifact@v4
@@ -115,6 +128,9 @@ jobs:
             ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.json
             ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.jsonl
             ${{ runner.temp }}/klassic-gc-performance/live-stack-sweep/**/*.kl
+            ${{ runner.temp }}/klassic-gc-performance/graph-sweep/**/*.json
+            ${{ runner.temp }}/klassic-gc-performance/graph-sweep/**/*.jsonl
+            ${{ runner.temp }}/klassic-gc-performance/graph-sweep/**/*.kl
 
   gc-performance-comparison:
     if: github.event_name == 'workflow_dispatch' && inputs.gc_performance && inputs.gc_baseline != ''
