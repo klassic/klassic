@@ -1,8 +1,8 @@
 # Modules and Imports
 
-A Klassic module is a file whose first line declares a dotted module
-name. The body of the file — everything after the header — belongs to
-that module:
+A Klassic module starts with a header declaring its dotted name. Blank lines
+and comments may precede the header. The rest of the file belongs to that
+module.
 
 ```kl
 module math.demo
@@ -14,6 +14,10 @@ def triple(x) = x * 3
 Save that as `math/demo.kl` next to your program: imports resolve
 modules from neighboring files, mapping `math.demo` to
 `math/demo.kl` (or `math.demo.kl`).
+
+An import follows the usual rules for spaces, tabs and comments. A semicolon
+can separate two imports on one line. Text inside a comment or a string
+never loads a module.
 
 ```kl,norun
 import math.demo.{double, triple}

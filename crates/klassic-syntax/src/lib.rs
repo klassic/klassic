@@ -5,6 +5,8 @@ pub use few::Few;
 pub mod arguments;
 pub mod format;
 mod habits;
+mod module_paths;
+pub use module_paths::{ModulePaths, import_prefix, module_paths};
 pub mod names;
 pub mod old_records;
 
@@ -1033,6 +1035,33 @@ pub fn parse_inline_expression(name: &str, text: &str) -> Result<Expr, Diagnosti
     parse_source(&source)
 }
 
+/// Whether a file that failed to parse contains an `@test` attribute.
+/// Read tokens so that whitespace and comments between them are allowed,
+/// and examples in strings and comments do not turn a file into a test.
+pub fn has_test_attribute(source: &SourceFile) -> bool {
+    let mut lexer = Lexer::new(source);
+    lexer.skip_escape_validation = true;
+    let mut after_at = false;
+    while lexer.position < lexer.input.len() {
+        let before = lexer.position;
+        match lexer.next_token() {
+            Ok(token) => match token.kind {
+                TokenKind::Identifier(name) if after_at && name == "test" => return true,
+                kind => after_at = matches!(kind, TokenKind::At),
+            },
+            Err(_) => {
+                // A lexical error can precede a test. Skip an offending
+                // character if the lexer did not already consume it.
+                if lexer.position == before {
+                    lexer.bump_char();
+                }
+                after_at = false;
+            }
+        }
+    }
+    false
+}
+
 /// How a string segment ended while scanning literal content.
 enum SegmentEnd {
     /// The closing `"` of the string literal.
@@ -1044,6 +1073,9 @@ enum SegmentEnd {
 struct Lexer<'a> {
     input: &'a str,
     position: usize,
+    /// When looking for attributes after a syntax error, stay inside
+    /// strings even if they contain a malformed escape.
+    skip_escape_validation: bool,
     /// Brace nesting depth for each currently-open `#{ ... }` hole. While
     /// this is non-empty the lexer is inside an interpolation: `{`/`}`
     /// adjust the top depth, and a `}` at depth 0 closes the hole and
@@ -1056,18 +1088,28 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(source: &'a SourceFile) -> Self {
+        Self::from_text(source.text())
+    }
+
+    fn from_text(input: &'a str) -> Self {
         Self {
-            input: source.text(),
+            input,
             position: 0,
+            skip_escape_validation: false,
             interp_braces: Vec::new(),
             interp_raw: Vec::new(),
         }
     }
 
-    fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
+    fn lex(self) -> Result<Vec<Token>, Diagnostic> {
         // Room for most texts, so that it is not moved again and again. What is
         // not used costs nothing.
         let mut tokens: Vec<Token> = Vec::with_capacity(self.input.len() / 2);
+        self.lex_into(&mut tokens)?;
+        Ok(tokens)
+    }
+
+    fn lex_into(mut self, tokens: &mut Vec<Token>) -> Result<(), Diagnostic> {
         loop {
             let mut token = self.next_token()?;
             // Behind a `.` or a `def` a keyword is a name like any other:
@@ -1091,7 +1133,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        Ok(tokens)
+        Ok(())
     }
 
     fn next_token(&mut self) -> Result<Token, Diagnostic> {
@@ -1617,6 +1659,10 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') if !raw => {
                     self.bump_char();
+                    if self.skip_escape_validation {
+                        self.bump_char();
+                        continue;
+                    }
                     if self.peek_char() == Some('u') {
                         value.push(self.read_unicode_escape()?);
                         continue;

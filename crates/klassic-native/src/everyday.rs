@@ -30,12 +30,9 @@ pub(crate) struct TakenModule {
 /// Whether the file has an import of the module. Then it says itself what it
 /// wants from there.
 fn imports(text: &str, module: &str) -> bool {
-    text.lines().any(|line| {
-        line.trim_start()
-            .strip_prefix("import ")
-            .and_then(|rest| rest.trim_start().strip_prefix(module))
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-    })
+    klassic_syntax::module_paths(text)
+        .import_of(module)
+        .is_some()
 }
 
 /// Add what `error` misses from the everyday modules to `taken`, and say

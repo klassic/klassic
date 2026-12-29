@@ -1005,6 +1005,35 @@ program.kl:21:1: warning: nothing uses `top`; name it `_top` if that is meant
     );
 }
 
+#[test]
+fn module_discovery_uses_klassic_tokens() {
+    let project = Project::new(
+        "import-tokens",
+        &[
+            ("util/mark.kl", MARK_MODULE),
+            (
+                "util/text.kl",
+                "// library\nmodule /* header */ util.text\nimport\tutil.mark\ndef shout(s: String) = marked(s) + \"!\"\n",
+            ),
+            ("bad.kl", "module bad\ndef broken = "),
+            (
+                "main.kl",
+                "/*\nimport bad\n*/\nval s = \"\"\"\nimport bad\n\"\"\"\nimport /* one */ util . text . {shout}; import\tutil.mark as M\nprintln(M.marked(shout(\"hey\")))\n",
+            ),
+            ("cycle.kl", "module cycle\nimport /* back */ other\n"),
+            ("other.kl", "module other\nimport\tcycle\n"),
+        ],
+    );
+    let (code, _, errors) = project.run(&["check", "util/text.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    let (code, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "hey?!?\n");
+    let (code, _, errors) = project.run(&["check", "cycle.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("import cycle"), "{errors}");
+}
+
 /// A module means its own variables, types and classes, whatever the program
 /// and other modules call theirs.
 #[test]

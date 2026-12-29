@@ -761,8 +761,6 @@ pub fn compile_source_with_prelude_for_target(
 }
 
 /// The program, its modules, and what they import from the standard library.
-/// The imports are read from the lines, since nothing is parsed yet: one found
-/// in a comment only adds functions that nothing reaches.
 fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec<&'a str> {
     let mut texts = vec![program.user];
     texts.extend(program.modules.iter().map(|module| module.source.as_str()));
@@ -774,22 +772,15 @@ fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec
     let mut seen = HashSet::default();
     let mut next = 0;
     while next < texts.len() {
-        for line in texts[next].lines() {
-            let Some(imported) = line.trim_start().strip_prefix("import ") else {
-                continue;
-            };
-            let path = imported
-                .trim_start()
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
-                .next()
-                .unwrap_or_default();
+        for (path, _) in klassic_syntax::module_paths(texts[next]).imports {
             // `std.math.sin` names a member of `std.math`.
-            let module = path.trim_end_matches('.');
+            let module = path.as_str();
             let outer = module.rsplit_once('.').map_or("", |(outer, _)| outer);
             for path in [module, outer] {
                 if let Some(source) = stdlib_module_source(path)
-                    && seen.insert(path)
+                    && !seen.contains(path)
                 {
+                    seen.insert(path.to_owned());
                     texts.push(source);
                 }
             }
