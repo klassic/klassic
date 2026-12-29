@@ -1,0 +1,169 @@
+// Core Text shapes the entire line before we walk its fallback runs.
+// Core Foundation and Core Graphics require no application or window.
+extern "/usr/lib/libSystem.B.dylib" def fontSymbol(lib: Long, name: String): Long = "dlsym"
+extern "/usr/lib/libobjc.A.dylib" def fontPoolPush(): Long = "objc_autoreleasePoolPush"
+extern "/usr/lib/libobjc.A.dylib" def fontPoolPop(pool: Long): Unit = "objc_autoreleasePoolPop"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontRelease(object: Long): Unit = "CFRelease"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontString(allocator: Long, s: String, encoding: Int): Long = "CFStringCreateWithCString"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontLength(s: Long): Long = "CFStringGetLength"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontUtf8(s: Long, memory: Long, bytes: Long, encoding: Int): UInt8 = "CFStringGetCString"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontMap(allocator: Long, size: Long, keys: Long, values: Long): Long = "CFDictionaryCreateMutable"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontPut(map: Long, key: Long, value: Long): Unit = "CFDictionarySetValue"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontGet(map: Long, key: Long): Long = "CFDictionaryGetValue"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontNumber(allocator: Long, kind: Long, memory: Long): Long = "CFNumberCreate"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontAttributed(allocator: Long, text: Long, attributes: Long): Long = "CFAttributedStringCreate"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontCount(array: Long): Long = "CFArrayGetCount"
+extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" def fontAt(array: Long, index: Long): Long = "CFArrayGetValueAtIndex"
+
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontDescriptor(attributes: Long): Long = "CTFontDescriptorCreateWithAttributes"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontCreate(descriptor: Long, size: Double, transform: Long): Long = "CTFontCreateWithFontDescriptor"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontSystem(kind: Int, size: Double, language: Long): Long = "CTFontCreateUIFontForLanguage"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontCopy(face: Long, size: Double, transform: Long, descriptor: Long): Long = "CTFontCreateCopyWithAttributes"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontFamily(face: Long): Long = "CTFontCopyFamilyName"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontAscent(face: Long): Double = "CTFontGetAscent"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontDescent(face: Long): Double = "CTFontGetDescent"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontLeading(face: Long): Double = "CTFontGetLeading"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontLine(text: Long): Long = "CTLineCreateWithAttributedString"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontBounds(line: Long, ascent: Long, descent: Long, leading: Long): Double = "CTLineGetTypographicBounds"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontRuns(line: Long): Long = "CTLineGetGlyphRuns"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontRunAttributes(run: Long): Long = "CTRunGetAttributes"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontRunCount(run: Long): Long = "CTRunGetGlyphCount"
+record FontRange { start: Long; count: Long }
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontGlyphs(run: Long, range: FontRange, memory: Long): Unit = "CTRunGetGlyphs"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontPositions(run: Long, range: FontRange, memory: Long): Unit = "CTRunGetPositions"
+extern "/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText" def fontPath(face: Long, glyph: UInt16, transform: Long): Long = "CTFontCreatePathForGlyph"
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" def fontApply(path: Long, info: Long, visit: (Long, Long) => Unit): Unit = "CGPathApply"
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" def fontFreePath(path: Long): Unit = "CGPathRelease"
+
+// The callback tables are exported structures. Attribute names are
+// exported pointers to CFStrings and require one more load.
+def fontAddress(key: String): Long = fontCheck(fontSymbol(-2L, key))
+def fontKey(key: String): Long = fontCheck(__peekWord(fontAddress(key)))
+def fontDictionary(): Long = fontMap(0L, 0L, fontAddress("kCFTypeDictionaryKeyCallBacks"), fontAddress("kCFTypeDictionaryValueCallBacks"))
+
+def fontWith(created: Long, work: (Long) => 'a): 'a = {
+  val object = fontCheck(created)
+  work(object) finally {
+    fontRelease(object)
+  }
+}
+
+def fontResolved(face: Long): String = fontWith(fontFamily(face), (name) => {
+  val bytes = fontLength(name) * 3L + 1L
+  fontMemory(bytes, (buffer) => {
+    if(fontUtf8(name, buffer, bytes, 0x08000100) == 0B) __fail("textOutline: cannot read font family")
+    __stringAt(buffer)
+  })
+})
+
+// Interpolate the Core Text weight trait between the nine CSS weights.
+def fontWeight(weight: Int): Double = {
+  val stops = Array#fromList([-0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62])
+  val i = weight / 100 - 1
+  if(i == 8) stops[8] else stops[i] + (stops[i + 1] - stops[i]) * double(weight % 100) / 100.0
+}
+
+def fontFace(size: Double, family: String, weight: Int, style: String): Long = fontWith(fontDictionary(), (attributes) => {
+  if(family != "") {
+    fontWith(fontString(0L, family, 0x08000100), (name) => fontPut(attributes, fontKey("kCTFontFamilyNameAttribute"), name))
+  }
+  fontWith(fontDictionary(), (traits) => {
+    fontMemory(8L, (memory) => {
+      __pokeWord(memory, __doubleBits(fontWeight(weight)))
+      fontWith(fontNumber(0L, 13L, memory), (value) => fontPut(traits, fontKey("kCTFontWeightTrait"), value))
+      if(style == "italic") {
+        __pokeWord(memory, 1L)
+        fontWith(fontNumber(0L, 3L, memory), (value) => fontPut(traits, fontKey("kCTFontSymbolicTrait"), value))
+      }
+    })
+    fontPut(attributes, fontKey("kCTFontTraitsAttribute"), traits)
+  })
+  fontWith(fontDescriptor(attributes), (descriptor) => {
+    if(family == "") {
+      fontWith(fontSystem(2, size, 0L), (system) => fontCopy(system, size, 0L, descriptor))
+    } else fontCreate(descriptor, size, 0L)
+  })
+})
+
+def fontDouble(at: Long): Double = __doubleFromBits(__peekWord(at))
+
+// The points in a CGPathElement are borrowed only during this callback.
+// Close has no points. Convert from Core Graphics' upward y axis here.
+def fontElement(out: Array<OutlineCommand>, element: Long, x: Double, y: Double): Unit = {
+  val kind = fontInt(element)
+  if(kind == 4) {
+    out.push(OutlineClose)
+  } else {
+    val p = __peekWord(element + 8L)
+    val px = x + fontDouble(p)
+    val py = y - fontDouble(p + 8L)
+    if(kind == 0) out.push(OutlineMove(px, py))
+    else if(kind == 1) out.push(OutlineLine(px, py))
+    else if(kind == 2) out.push(OutlineQuad(px, py, x + fontDouble(p + 16L), y - fontDouble(p + 24L)))
+    else if(kind == 3) out.push(OutlineCubic(px, py, x + fontDouble(p + 16L), y - fontDouble(p + 24L), x + fontDouble(p + 32L), y - fontDouble(p + 40L)))
+  }
+}
+
+def fontRun(out: Array<OutlineCommand>, run: Long, key: Long, x: Double, baseline: Double): Unit = {
+  val count = fontRunCount(run)
+  if(count > 0L) {
+    val face = fontCheck(fontGet(fontRunAttributes(run), key))
+    val range = FontRange { start = 0L; count }
+    // One CGPoint and one 16-bit CGGlyph per glyph. Pad the last word.
+    fontMemory(18L * count + 8L, (memory) => {
+      val glyphs = memory + count * 16L
+      fontPositions(run, range, memory)
+      fontGlyphs(run, range, glyphs)
+      mutable i = 0L
+      while(i < count) {
+        val position = memory + i * 16L
+        val gx = x + fontDouble(position)
+        val gy = baseline - fontDouble(position + 8L)
+        val glyph = uint16(__peekWord(glyphs + i * 2L) & 65535L)
+        val path = fontPath(face, glyph, 0L)
+        // Spaces and bitmap-only glyphs may have advance but no outline.
+        if(path != 0L) {
+          fontApply(path, 0L, (info, element) => {
+            if(Array#size(out) <= 1000000) fontElement(out, element, gx, gy)
+          }) finally {
+            fontFreePath(path)
+          }
+          if(Array#size(out) > 1000000) __fail("textOutline: oversized path")
+        }
+        i += 1L
+      }
+    })
+  }
+}
+
+def fontShape(text: Long, face: Long, family: String, x: Double, baseline: Double): TextOutline = fontWith(fontDictionary(), (attributes) => {
+  val key = fontKey("kCTFontAttributeName")
+  fontPut(attributes, key, face)
+  fontWith(fontAttributed(0L, text, attributes), (attributed) => fontWith(fontLine(attributed), (line) => {
+    val commands: Array<OutlineCommand> = Array#empty()
+    val runs = fontCheck(fontRuns(line))
+    val count = fontCount(runs)
+    mutable i = 0L
+    while(i < count) {
+      fontRun(commands, fontAt(runs, i), key, x, baseline)
+      i += 1L
+    }
+    fontMemory(24L, (memory) => {
+      val advance = fontBounds(line, memory, memory + 8L, memory + 16L)
+      TextOutline { commands; family; advance; ascent = fontDouble(memory); descent = fontDouble(memory + 8L); leading = fontDouble(memory + 16L) }
+    })
+  }))
+})
+
+def fontOutline(text: String, size: Double, family: String, weight: Int, style: String, x: Double, baseline: Double): TextOutline = {
+  // A command-line caller has no AppKit event loop to drain temporary objects.
+  val pool = fontPoolPush()
+  fontWith(fontFace(size, family, weight, style), (face) => {
+    val resolved = fontResolved(face)
+    if(text == "") {
+      TextOutline { commands = Array#empty(); family = resolved; advance = 0.0; ascent = fontAscent(face); descent = fontDescent(face); leading = fontLeading(face) }
+    } else fontWith(fontString(0L, text, 0x08000100), (string) => fontShape(string, face, resolved, x, baseline))
+  }) finally {
+    fontPoolPop(pool)
+  }
+}
