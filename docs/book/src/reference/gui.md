@@ -658,8 +658,13 @@ program goes on.
 ## Windows
 
 `run()` shows every window that is there. Later ones appear with `show(window)`.
-`close(window)` closes one, and everything in it is freed; using one of its
-widgets afterwards is a run-time error. `onClose(window, handler)` replaces what
+`close(window)` destroys the window and its children. Closing a window or
+removing a widget releases its text, retained drawing commands and handlers.
+Pending file drops for a closed window are discarded. The library keeps
+small records for old widget ids so that using a removed widget remains a
+run-time error, even after you create another widget.
+
+`onClose(window, handler)` replaces what
 the user's close does, so the window stays open unless the handler calls
 `close`: the place to ask about unsaved changes. `setWindowState` makes a window
 `"maximized"`, `"minimized"`, `"fullscreen"` or `"normal"`. `quit()` ends `run`.
@@ -719,6 +724,15 @@ reads the picture again.
 `setIcon(window, picture)` changes the icon of a window while the program runs; it takes
 the names of `iconNames()` too, and `""` brings back the icon of `--icon`. On macOS,
 where windows have none, it changes the one in the Dock.
+
+On Windows, closing a window also releases both sizes of its custom icon.
+You do not need to reset the icon before calling `close`. Reuse a picture
+when opening several windows. The image cache belongs to the application
+and can outlive any one window.
+
+On Windows, `std.gui` caches up to 32 fonts. If controls need more fonts at
+once, they keep them until they switch fonts or close. Solid fills use a
+system brush shared across colors.
 
 ## Testing
 

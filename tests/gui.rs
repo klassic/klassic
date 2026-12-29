@@ -86,6 +86,11 @@ fn widgets_answer_the_same_on_every_system() {
         "limits",
         "paragraphs",
         "pictures",
+        #[cfg(windows)]
+        "window_icons_windows",
+        #[cfg(windows)]
+        "gdi_windows",
+        "disposal",
         "charts",
         "parts",
         "columns",
@@ -115,6 +120,12 @@ fn widgets_answer_the_same_on_every_system() {
             })
         })
         .collect();
+    // Retaining even half of the discarded display lists exhausts this heap.
+    runs.push((
+        "drawing_lifetime".into(),
+        &["--gc-hard-max=33554432", "--gc-verify"],
+        settings.join("drawing_lifetime.exe"),
+    ));
     // Programs with one kind of widget each: `std.gui` leaves out what a program
     // does not make, and must not leave out more than that.
     let mut alone: Vec<String> = fs::read_dir(repository("tests/gui/alone"))

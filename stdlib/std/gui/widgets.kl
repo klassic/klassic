@@ -1059,21 +1059,16 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   })
 }
 
-// What was dropped and whose handlers have not run.
-private val guiDropped: Array<List<String>> = Array#empty()
+// Keep the destination until delivery: a window can close before the next step.
+private val guiDropped: Array<(Int, List<String>)> = Array#empty()
 
 // Call `handler` with the paths of the files that the user drags from another
 // program and drops anywhere on a window.
 def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
   val id = guiCheckKind(window, guiWindowKind, "a window")
   guiOn(id, aFiles, () => {
-    val paths = guiDropped[0]
-    mutable at = 1
-    while(at < guiDropped.size()) {
-      guiDropped[at - 1] = guiDropped[at]
-      at += 1
-    }
-    guiDropped.pop()
+    val paths = guiDropped[0]._2
+    guiTakeAt(guiDropped, 0)
     handler(paths)
   })
   if(guiInts[id][pMany] == 0) {
@@ -1095,8 +1090,8 @@ private def guiLeaveFiles(id: Int): Unit = if(guiInts[guiOwner(id)][pMany] == 1 
   backendLeaveFiles(id)
 }
 
-private def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiInts[id][pMany] == 1 && size(paths) > 0) {
-  guiDropped.push(paths)
+private def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiMuted == 0 && guiAlive(id) && guiInts[id][pMany] == 1 && size(paths) > 0) {
+  guiDropped.push((id, paths))
   guiRaise(id, aFiles)
 }
 
@@ -1129,6 +1124,7 @@ private def guiForget(id: Int): Unit = {
   guiForgetData(id)
   guiForgetMoves(id)
   guiForgetRule(id)
+  guiForgetContent(id)
 }
 
 // Take a widget, and all it holds, out of its window.

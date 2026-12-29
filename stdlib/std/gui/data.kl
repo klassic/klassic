@@ -74,6 +74,12 @@ private def guiDataRoom(id: Int): Unit = while(guiRows.size() <= id) {
 
 private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
   guiRows[id] = Array#empty()
+  guiHeads[id] = Array#empty()
+  guiWidths[id] = Array#empty()
+  guiEnds[id] = Array#empty()
+  guiUnseen[id] = Array#empty()
+  guiKinds[id] = Array#empty()
+  guiDepths[id] = Array#empty()
   guiOrder[id] = Array#empty()
   guiMarks[id] = Array#empty()
   guiUnder[id] = Array#empty()
@@ -82,6 +88,8 @@ private def guiForgetData(id: Int): Unit = if(id < guiRows.size()) {
   guiBranches[id] = Array#new(1, Array#empty())
   guiForgetSigns(id)
   guiForgetSift(id)
+  if(guiTickedRows.size() > 0) guiDiscard(guiTickedRows, (row) => row._1 == id)
+  if(guiIsTable(guiKind(id))) guiForgetCells(id)
 }
 
 // What is kept about rows that are all gone.
@@ -1114,6 +1122,11 @@ private def guiOfferChoices(id: Int, line: Int, column: Int): Boolean = if(guiIs
 // The cells the user has changed and whose handlers have not run: the table, the
 // row, the column and the new text, since the cell may change again before.
 private val guiEditedCells: Array<(Int, Int, Int, String)> = Array#empty()
+
+private def guiForgetCells(id: Int): Unit = {
+  guiDiscard(guiEditedCells, (cell) => cell._1 == id)
+  guiDiscard(guiOptions, (options) => options.table == id)
+}
 
 private def guiNextEdit(id: Int): (Int, Int, String) = {
   mutable at = 0

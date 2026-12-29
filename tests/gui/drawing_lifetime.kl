@@ -1,0 +1,21 @@
+import std.gui
+
+// 20 MiB through remove and another 20 MiB through recursive close. A single
+// drawing fits easily in the 32 MiB heap. Keep the windows off screen.
+def paintOnce(parent: Widget, i: Int): Widget = {
+  val area = canvas(parent, 160, 80)
+  drawText(area, 0, 0, repeat("x", 524288 + i), 12, "text")
+  area
+}
+
+val main = window("Drawings")
+mutable i = 0
+while(i < 40) {
+  remove(paintOnce(main, i))
+  val child = dialog(main, "Drawing")
+  paintOnce(child, i)
+  close(child)
+  i += 1
+}
+close(main)
+println(openWindows())

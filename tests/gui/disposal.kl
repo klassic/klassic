@@ -1,0 +1,76 @@
+import std.gui
+import std.result.{attempt}
+
+// Closing a window while its events wait must not give its payloads to another.
+val main = window("Still open")
+val gone = dialog(main, "Closing")
+onFilesDropped(gone, (paths) => println("unexpected #{paths}"))
+onFilesDropped(main, (paths) => println("kept #{paths}"))
+val end = button(main, "Close dialog", () => close(gone))
+dropFiles(main, ["first"])
+click(end)
+dropFiles(gone, ["gone"])
+dropFiles(main, ["second"])
+dropFiles(gone, ["also gone"])
+step(false)
+dropFiles(main, ["third"])
+step(false)
+
+// Removing one strip must leave the other strip and its callbacks intact.
+val left = documents(main)
+val right = documents(main)
+page(left, "Discard")
+page(right, "Retain")
+onClosePage(left, (item) => println("unexpected close"))
+onNewPage(left, () => println("unexpected page"))
+onMovePage(left, (from, to) => println("unexpected move"))
+remove(left)
+println(pages(right).map((item) => text(item)))
+remove(right)
+val again = documents(main)
+page(again, "Open again")
+println(pages(again).map((item) => text(item)))
+
+// A formatter runs while the chart is being measured and drawn. Removing
+// an earlier chart shifts the plot that will be saved and restored.
+val paper = canvas(main, 500, 300)
+val first = pieChart(main, [("A", 1.0)])
+val plot = columnChart(main, ["B"], [("Value", [2.0])])
+mutable drawing = false
+def drawRemoving(chart: Widget, gone: Widget): Unit = {
+  setChartFormat(chart, (value) => {
+    if(drawing) {
+      drawing = false
+      remove(gone)
+    }
+    "x"
+  })
+  drawing = true
+  drawChart(paper, chart, 0, 0, 500, 300)
+  assert(!drawing)
+}
+drawRemoving(plot, first)
+val ring = pieChart(main, [("C", 3.0)])
+drawRemoving(ring, plot)
+drawRemoving(ring, ring)
+println(attempt(() => setChartTitle(ring, "removed")))
+
+// Old handles stay invalid after new widgets and timers have been made.
+val old = label(main, "gone")
+remove(old)
+val next = label(main, "new")
+foreach(title in ["One", "Two", "Three"]) {
+  val child = dialog(main, title)
+  val area = canvas(child, 160, 80)
+  drawText(area, 0, 0, title, 10, "accent")
+  timePicker(child, "10:30", (now) => println(title + now))
+  val timer = every(child, 60000, () => println(title))
+  close(child)
+  stop(timer)
+  println(attempt(() => clear(area, "#ffffff")))
+}
+println(attempt(() => text(old)))
+println(text(next))
+println(openWindows())
+close(main)
+println(openWindows())
