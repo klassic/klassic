@@ -1,10 +1,9 @@
 //! Field order and meanings for the direct generational GC report.
 use super::*;
 
-/// Each item has its output label, runtime offset and whether to decode
-/// the complemented minimum pause value.
-pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)> {
-    [
+/// Names and live runtime offsets in report order.
+const fn counters() -> &'static [(&'static str, usize)] {
+    &[
         ("collections", RT_COLLECTIONS),
         ("cycle_events", cycle_log::LEN),
         ("cycle_events_dropped", cycle_log::DROPPED),
@@ -294,15 +293,40 @@ pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)
         ("retire_latency_total_ns", pace::RETIRE_TOTAL),
         ("retire_latency_ns", pace::RETIRE_MAX),
     ]
-    .into_iter()
-    .map(move |(name, offset)| {
-        let label = if json {
-            format!(",\"{name}\":")
-        } else {
-            format!(" {name}=")
-        };
-        (label, d(offset), offset == RT_PAUSE_MIN_INVERSE)
-    })
+}
+
+// Keep one word per reported value immediately after Runtime, before the
+// page descriptors. The report can block on stderr without holding the
+// collector lock or mixing counters from different stages of an Old mark.
+pub(super) const SNAPSHOT_END: usize = size_of::<Runtime>() + counters().len() * 8;
+
+fn slot(index: usize) -> i32 {
+    d(size_of::<Runtime>() + index * 8)
+}
+
+/// V3 = runtime. Called under the same worker lock as the mark footprint
+/// calculation, after the mutators have joined and relocation has settled.
+pub(super) fn emit_snapshot<E: PortableAsm>(a: &mut E) {
+    for (index, &(_, offset)) in counters().iter().enumerate() {
+        a.load_ptr(R::V0, R::V3, d(offset));
+        a.store_ptr(R::V3, slot(index), R::V0);
+    }
+}
+
+/// Each item has its output label, snapshot offset and whether to decode
+/// the complemented minimum pause value.
+pub(crate) fn log_fields(json: bool) -> impl Iterator<Item = (String, i32, bool)> {
+    counters()
+        .iter()
+        .enumerate()
+        .map(move |(index, &(name, offset))| {
+            let label = if json {
+                format!(",\"{name}\":")
+            } else {
+                format!(" {name}=")
+            };
+            (label, slot(index), offset == RT_PAUSE_MIN_INVERSE)
+        })
 }
 
 pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
@@ -313,7 +337,20 @@ pub(crate) fn log_delimiters(json: bool) -> (&'static [u8], &'static [u8]) {
     }
 }
 
-pub(crate) const ASSUMPTION_COUNT_OFFSET: i32 = director::ASSUMPTION_VIOLATIONS as i32;
+/// A violation event repeats values from the same frozen summary.
+fn captured(offset: usize) -> i32 {
+    slot(
+        counters()
+            .iter()
+            .position(|&(_, source)| source == offset)
+            .expect("assumption counters are included in the GC summary"),
+    )
+}
+
+pub(super) fn assumption_count_offset() -> i32 {
+    captured(director::ASSUMPTION_VIOLATIONS)
+}
+
 pub(crate) const ASSUMPTION_EVENT_START: &[u8] =
     b"{\"collector\":\"generational\",\"event\":\"assumption_violation\"";
 
@@ -329,5 +366,41 @@ pub(crate) fn assumption_log_fields() -> impl Iterator<Item = (String, i32, bool
         ),
     ]
     .into_iter()
-    .map(|(name, offset)| (format!(",\"{name}\":"), d(offset), false))
+    .map(|(name, offset)| (format!(",\"{name}\":"), captured(offset), false))
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn exit_counters_stay_together_when_a_worker_publishes_another_batch() {
+    use crate::gc_barrier_harness_tests::{H, run};
+
+    fn probe(g: &mut crate::X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        store_rt_imm(h.g, mark_help::FIELDS, 12);
+        store_rt_imm(h.g, mark_help::MARKED, 7);
+        store_rt_imm(h.g, director::ASSUMPTION_VIOLATIONS, 3);
+        emit_snapshot(h.g);
+        // Simulate progress while stderr blocks between two fields.
+        store_rt_imm(h.g, mark_help::FIELDS, 24);
+        store_rt_imm(h.g, mark_help::MARKED, 19);
+        store_rt_imm(h.g, director::ASSUMPTION_VIOLATIONS, 4);
+        for (key, json, name) in [
+            ("fields", false, " mark_helper_fields="),
+            ("marked", true, ",\"mark_helper_marked\":"),
+        ] {
+            let (_, offset, _) = log_fields(json)
+                .find(|(label, _, _)| label == name)
+                .unwrap();
+            h.report(key, |h| h.g.load_ptr(R::V0, R::V3, offset));
+        }
+        let (_, offset, _) = assumption_log_fields().next().unwrap();
+        assert_eq!(offset, assumption_count_offset());
+        h.report("violations", |h| h.g.load_ptr(R::V0, R::V3, offset));
+        h.report("live", |h| h.g.load_ptr(R::V0, R::V3, d(mark_help::MARKED)));
+    }
+    let observed = run(probe, 0, false);
+    assert_eq!(observed.get("fields"), 12);
+    assert_eq!(observed.get("marked"), 7);
+    assert_eq!(observed.get("violations"), 3);
+    assert_eq!(observed.get("live"), 19);
 }

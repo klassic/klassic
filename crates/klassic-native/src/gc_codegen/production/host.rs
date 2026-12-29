@@ -3,7 +3,7 @@
 //! collector threads to start, and writing the exit report. A backend adds
 //! its operating-system leaves and its own calling conventions.
 use super::stats::{
-    ASSUMPTION_COUNT_OFFSET, ASSUMPTION_EVENT_START, assumption_log_fields, log_delimiters,
+    ASSUMPTION_EVENT_START, assumption_count_offset, assumption_log_fields, log_delimiters,
     log_fields,
 };
 use super::*;
@@ -165,7 +165,7 @@ pub(crate) fn emit_exit_report<E: PortableAsm>(
     emit_fields(a, cell, start, end, log_fields(options.log_json));
     if options.log_json && geometry.has_assumptions() {
         let done = a.create_text_label();
-        load_field(a, cell, ASSUMPTION_COUNT_OFFSET);
+        load_field(a, cell, assumption_count_offset());
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, done);
         emit_fields(

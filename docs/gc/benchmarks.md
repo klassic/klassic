@@ -54,6 +54,11 @@ acknowledged the request. `stopped` runs from acknowledgment to just before
 release. Single-mutator builds without a rendezvous report zero for
 `safepoint`. The legacy `pauses` counters still include local collector assist.
 
+At exit the direct collector copies the summary counters while holding the
+worker lock, after outstanding payload clearing has finished. Text, JSON and
+assumption events read the saved values. A slow stderr reader therefore
+cannot mix progress from later Old mark batches into the summary.
+
 For exact percentiles, build with `--gc=generational --gc-log-format=json
 --gc-pause-samples`, then capture each program run's stderr. The direct
 collector emits up to 524,288 `pause` records, 262,144 `park` records and
