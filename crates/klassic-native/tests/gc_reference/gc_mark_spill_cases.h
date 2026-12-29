@@ -11,7 +11,8 @@ static void spill_compare(MarkFixture *a,MarkFixture *c,MarkSpill step,uint64_t 
     MarkFixture before,x,y;memcpy(&before,c,sizeof(before));
     uint64_t actual=step(&a->g,&a->q,op),reference=gc_mark_spill_locked(&c->g,&c->q,op);
     if(actual!=expected||reference!=expected){fprintf(stderr,"mark spill %u op %llu got %llu C %llu expected %llu\n",mark_spill_cases,(unsigned long long)op,(unsigned long long)actual,(unsigned long long)reference,(unsigned long long)expected);abort();}
-    if(expected)assert(!memcmp(&before,c,sizeof(before)));spill_equal(a,c);
+    if(expected)assert(!memcmp(&before,c,sizeof(before)));
+    spill_equal(a,c);
     if(mark_spill_vectors){memcpy(&x,&before,sizeof(x));memcpy(&y,c,sizeof(y));uint64_t record[]={op,reference,mark_normalize(&x,c),mark_normalize(&y,c)};
         assert(fwrite(record,sizeof(record),1,mark_spill_vectors)==1);assert(fwrite(&x,sizeof(x),1,mark_spill_vectors)==1);assert(fwrite(&y,sizeof(y),1,mark_spill_vectors)==1);}
     mark_spill_cases++;

@@ -19,6 +19,7 @@ static inline DWORD WINAPI gc_test_thread_start(void *argument) {
 static inline int gc_test_thread_create(GcTestThread *thread, const void *attributes,
                                        void *(*start)(void *), void *argument) {
     (void)attributes;
+    *thread = NULL;
     GcTestThread state = malloc(sizeof(*state));
     if (!state) return ENOMEM;
     state->start = start;
@@ -30,6 +31,7 @@ static inline int gc_test_thread_create(GcTestThread *thread, const void *attrib
     return 0;
 }
 static inline int gc_test_thread_join(GcTestThread thread, void **result) {
+    if (!thread) return EINVAL;
     if (WaitForSingleObject(thread->handle, INFINITE) != WAIT_OBJECT_0) return EINVAL;
     if (result) *result = thread->result;
     if (!CloseHandle(thread->handle)) return EINVAL;

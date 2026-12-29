@@ -64,7 +64,8 @@ static inline uint64_t gc_remembered_inventory_step_locked(RememberedInventory *
         RememberedRegistration *head=(RememberedRegistration *)(uintptr_t)g->head;
         if(head&&((g->head&7)||head->registry!=(uintptr_t)g||head->previous||!head->identity||head->identity>g->last_identity))return GC_RS_INVALID;
         r->registry=(uintptr_t)g;r->identity=++g->last_identity;r->epoch=g->epoch;r->next=g->head;
-        if(head)head->previous=(uintptr_t)r;g->head=(uintptr_t)r;g->members++;return GC_RS_OK;
+        if(head)head->previous=(uintptr_t)r;
+        g->head=(uintptr_t)r;g->members++;return GC_RS_OK;
     }
     if(r->registry!=(uintptr_t)g||!r->identity||r->identity>g->last_identity||!g->members||r->epoch!=s->epoch||
        (r->epoch!=g->epoch&&(!g->previous_epoch||r->epoch!=g->previous_epoch))||

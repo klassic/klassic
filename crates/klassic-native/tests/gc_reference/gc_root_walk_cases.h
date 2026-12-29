@@ -157,8 +157,10 @@ static void gc_run_root_walk_cases(RootWalker step,RootWalkScanner scan,RootLife
     for(unsigned field=0;field<4;field++){
         walk_fixture(a,0x22);walk_attach(a,0,1,life);assert(step(&a->g,&a->w,0)==0);
         a->q.serial=a->w.lease.serial;a->w.cursor=a->w.limit;a->w.completed_mask=a->w.mask;
-        if(field==0)a->w.pending=1;if(field==1)a->w.pending_reference=walk_value(0,0);
-        if(field==2)a->w.pending_observed=walk_value(0,0);if(field==3)a->w.pending_index=1;
+        if(field==0)a->w.pending=1;
+        if(field==1)a->w.pending_reference=walk_value(0,0);
+        if(field==2)a->w.pending_observed=walk_value(0,0);
+        if(field==3)a->w.pending_index=1;
         walk_copy(c,a);WALK(0,1,4);WALK(1,0,1);
         a->w.active=0;a->w.lease.kind=0;walk_copy(c,a);WALK(0,0,1);
     }

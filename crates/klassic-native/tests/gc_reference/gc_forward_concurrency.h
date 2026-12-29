@@ -121,7 +121,8 @@ static void gc_run_forward_races(ForwardStep step,SourceAccess access,Resolver r
             assert(pthread_create(&workers[i],NULL,forward_actor,&actors[i])==0);
 #endif
         }
-        while(atomic_load_explicit(&r.ready,memory_order_acquire)!=2)metadata_yield();atomic_store_explicit(&r.go,1,memory_order_release);
+        while(atomic_load_explicit(&r.ready,memory_order_acquire)!=2)metadata_yield();
+        atomic_store_explicit(&r.go,1,memory_order_release);
         while(!atomic_load_explicit(&r.selected,memory_order_acquire))metadata_yield();
         assert(atomic_load(&r.cell.access)==GC_SOURCE_CLOSED+2);
         SourceAccessRequest selection={0,r.cell.source_offset,r.cell.incarnation,0,atomic_load(&r.cell.word)>>2};

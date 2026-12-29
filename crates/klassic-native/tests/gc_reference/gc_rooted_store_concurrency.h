@@ -176,7 +176,7 @@ static bool store_race_consume(StoreRace *r,StoreRaceOwner *o,unsigned selector)
     }else{
         ResolveRequest access={.reference=entry.slot.owner.bits,.scope={.context=(uintptr_t)&r->consumer}};
         store_race_enter(r,&r->pages[0],&access);
-        MutatorContext *ctx;_Atomic uint64_t *slot;
+        MutatorContext *ctx=NULL;_Atomic uint64_t *slot=NULL;
         assert(gc_guarded_slot((uintptr_t)&access.scope,lease.page,(uintptr_t)&r->registry,entry.slot.byte_offset,entry.slot.record_epoch,&ctx,&slot));
         assert(ctx==&r->consumer);
         assert((uintptr_t)slot-r->heap.heap.heap_base==(entry.slot.owner.bits>>16)+entry.slot.byte_offset);
@@ -199,7 +199,8 @@ static bool store_race_scan(StoreRace *r,unsigned g){
     assert(refill==GC_MARK_OK||refill==GC_MARK_EMPTY||refill==GC_MARK_FULL);
     uint64_t status=gc_mark_step_locked(&r->queues[g],&work,GC_MARK_TAKE);
     store_race_unlock((uintptr_t)&r->locks[2+g]);
-    if(status==GC_MARK_EMPTY)return false;assert(status==GC_MARK_OK);
+    if(status==GC_MARK_EMPTY)return false;
+    assert(status==GC_MARK_OK);
     MetadataLeaseRequest lease={.token=work.metadata_lease};
     store_race_lock((uintptr_t)&r->locks[0]);
     assert(gc_metadata_step_locked(&r->heap.pool,&lease,GC_ML_RESOLVE)==GC_ML_OK);
@@ -466,7 +467,7 @@ static void gc_run_rooted_store_concurrency(RootedStoreDispatcher candidate,Root
                 {(uintptr_t)&r->locks[2],(uintptr_t)&r->locks[3]},(uintptr_t)store_race_lock,(uintptr_t)store_race_unlock};
         }
         store_race_pending_cancel(r);
-        StoreRaceThread consumer;
+        StoreRaceThread consumer={0};
         if(r->pressure_mode){
 #ifdef _WIN32
             consumer=CreateThread(NULL,0,store_race_consumer,r,0,NULL);assert(consumer);

@@ -134,8 +134,10 @@ static void gc_run_root_audit_cases(RootAuditor step){
     for(unsigned field=0;field<4;field++)for(unsigned op=0;op<2;op++){
         audit_fixture(&a,0x22,0,3);
         if(op){assert(gc_root_audit_step_locked(&a.g,&a.a,GC_RA_BEGIN)==0);audit_scan_item(&a);}
-        if(field==0)a.a.walk.pending=1;if(field==1)a.a.walk.pending_reference=0x101510;
-        if(field==2)a.a.walk.pending_observed=0x101510;if(field==3)a.a.walk.pending_index=1;
+        if(field==0)a.a.walk.pending=1;
+        if(field==1)a.a.walk.pending_reference=0x101510;
+        if(field==2)a.a.walk.pending_observed=0x101510;
+        if(field==3)a.a.walk.pending_index=1;
         audit_compare(&a,step,op,op?GC_RA_WAIT:GC_RA_INVALID);
     }
     if(audit_vectors){assert(!fclose(audit_vectors));audit_vectors=NULL;}printf("root audit %u C/candidate inventory, cycle and owner certificate cases PASS\n",audit_cases);
