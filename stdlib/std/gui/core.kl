@@ -379,9 +379,11 @@ val pTop = 41
 val pLength = 42
 // 1 for a field with something wrong in it.
 val pWrong = 43
+// A top-level window whose size only the program can change.
+val pFixedWindow = 44
 // The places from here on are the system's.
-val pOwn = 44
-val guiNumberCount = 66
+val pOwn = 45
+val guiNumberCount = 67
 
 val hHandle = 0
 // What lies in the window for it, if that is not the handle.

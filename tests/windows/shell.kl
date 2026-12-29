@@ -1,0 +1,37 @@
+import std.windows
+import std.bytes.{readBytes, writeBytes}
+import std.result.{isErr, unwrap}
+
+val here = Dir#current()
+if(Dir#isFile("other.lnk")) {
+  println(localAppData())
+  println(desktopFolder())
+  println(programsFolder())
+  println(unwrap(availableSpace(here)))
+  assert(isErr(availableSpace("")))
+  assert(isErr(availableSpace(here + "\\missing")))
+  assert(isErr(availableSpace("other.lnk")))
+
+  val target = here + "\\日本語 app.exe"
+  val bytes = unwrap(shortcutBytes(target, here))
+  val link = unwrap(inspectShortcut(bytes))
+  assert(link.target == target)
+  assert(link.workingDirectory == here)
+  val other = unwrap(inspectShortcut(readBytes("other.lnk")))
+  assert(other.target != target)
+  assert(other.workingDirectory == here)
+  assert(isErr(shortcutBytes("relative.exe", here)))
+  assert(isErr(shortcutBytes(target, "relative")))
+  assert(isErr(inspectShortcut(Array#new(4, 0B))))
+  assert(isErr(inspectShortcut(Array#new(0, 0B))))
+  // Only this test-owned output path is written.
+  writeBytes("test.lnk", bytes)
+} else {
+  assert(isErr(localAppData()))
+  assert(isErr(desktopFolder()))
+  assert(isErr(programsFolder()))
+  assert(isErr(availableSpace(here)))
+  assert(isErr(shortcutBytes(here, here)))
+  assert(isErr(inspectShortcut(Array#new(4, 0B))))
+  println("unavailable")
+}

@@ -171,7 +171,11 @@ export {
   // Where the user wants a file written, or `None`. `name` is offered for it.
   def saveFile(window: Widget, kinds: List<String> = [], name: String = ""): Option<String> = guiFirst(guiChooseFiles(window, guiSaveFile, kinds, name))
 
-  def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFolder, [], ""))
+  // An existing directory takes precedence over the last one the user visited.
+  def openFolder(window: Widget, initialDirectory: String = ""): Option<String> = {
+    val start = if(contains(initialDirectory, __stringOfBytes(0L, 1))) "" else initialDirectory
+    guiFirst(guiChooseFiles(window, guiOpenFolder, [], start))
+  }
 }
 
 // ---- messages that leave the user at work

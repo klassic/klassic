@@ -77,6 +77,9 @@ fn widgets_answer_the_same_on_every_system() {
     let programs = [
         "widgets",
         "forms",
+        "window_options",
+        #[cfg(windows)]
+        "resizable_windows",
         "fields",
         "printing",
         "moving",

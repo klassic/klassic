@@ -31,7 +31,7 @@ use klassic_runtime::{
     STD_NET_LINUX_SOURCE, STD_NET_MACOS_SOURCE, STD_NET_WINDOWS_SOURCE, STD_PARALLEL_LINUX_SOURCE,
     STD_PARALLEL_MACOS_SOURCE, STD_PARALLEL_WINDOWS_SOURCE, STD_TERMINAL_LINUX_SOURCE,
     STD_TERMINAL_MACOS_SOURCE, STD_TERMINAL_WINDOWS_SOURCE, STD_TLS_UNIX_SOURCE,
-    STD_TLS_WINDOWS_SOURCE, STDLIB_MODULES,
+    STD_TLS_WINDOWS_SOURCE, STD_WINDOWS_UNIX_SOURCE, STD_WINDOWS_WIN32_SOURCE, STDLIB_MODULES,
 };
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
@@ -2539,8 +2539,7 @@ fn inline_module_imports(
         /// The library that `std.sqlite` names. Windows and macOS have the same
         /// one by names of their own.
         const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
-        // `std.dns`, `std.file`, `std.gui`, `std.net`, `std.parallel`, `std.terminal`
-        // and `std.tls` are written per system.
+        // Select the target's implementation, including when cross-compiling.
         let source = match (path.as_str(), target) {
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
@@ -2557,6 +2556,8 @@ fn inline_module_imports(
             }
             ("std.file", NativeTarget::WindowsX86_64) => STD_FILE_WINDOWS_SOURCE,
             ("std.file", NativeTarget::MacosAarch64) => STD_FILE_MACOS_SOURCE,
+            ("std.windows", NativeTarget::WindowsX86_64) => STD_WINDOWS_WIN32_SOURCE,
+            ("std.windows", _) => STD_WINDOWS_UNIX_SOURCE,
             ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_NET_LINUX_SOURCE
             }

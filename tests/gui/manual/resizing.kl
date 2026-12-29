@@ -1,0 +1,14 @@
+// Try dragging an edge and double-clicking the title bar before and after
+// toggling. Check minimize, restore and close, also on a 150% display.
+import std.gui
+
+val win = window("Resizable", 400, 240)
+mutable enabled = true
+button(win, "Toggle resizing", () => {
+  enabled = !enabled
+  setResizable(win, enabled)
+  setTitle(win, if(enabled) "Resizable" else "Fixed")
+})
+button(win, "Resize from code", () => setWindowSize(win, 480, 320))
+show(win)
+run()

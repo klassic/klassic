@@ -1353,6 +1353,13 @@ def guiBarHeight(id: Int): Int = if(guiLongs[id][hMore] == 0L) 0 else {
   guiInt32(guiScratch + 68L)
 }
 
+extern "libgtk-3.so.0" def gtkWindowSetResizable(window: Long, on: Int): Unit = "gtk_window_set_resizable"
+
+def backendResizable(id: Int, resizable: Boolean): Unit = {
+  if(!resizable) gtkWindowUnmaximize(guiHandle(id))
+  gtkWindowSetResizable(guiHandle(id), guiOne(resizable))
+}
+
 def backendResize(id: Int, width: Int, height: Int): Unit = {
   guiInts[id][pInnerWide] = width
   guiInts[id][pInnerTall] = height
@@ -4533,6 +4540,9 @@ def backendPrintEnd(good: Boolean): Boolean = {
 // The library's own dialogs ask.
 def backendAsk(owner: Int, message: String, detail: String, wrong: Boolean, yes: String, no: String): Int = -1
 
+extern "libgtk-3.so.0" def gtkFileChooserSetCurrentFolder(chooser: Long, path: String): Int = "gtk_file_chooser_set_current_folder"
+extern "libc.so.6" def guiFolderAccess(path: String, mode: Int): Int = "access"
+
 def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val title = if(what == guiSaveFile) guiSay("Save", "保存") else if(what == guiOpenFolder) guiSay("Choose a folder", "フォルダーを選ぶ") else guiSay("Open", "開く")
   // GTK_FILE_CHOOSER_ACTION_OPEN, _SAVE and _SELECT_FOLDER
@@ -4541,6 +4551,9 @@ def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>
   if(what == guiSaveFile) {
     gtkFileChooserSetDoOverwriteConfirmation(dialog, 1)
     gtkFileChooserSetCurrentName(dialog, name)
+  } else if(what == guiOpenFolder && name != "" && Dir#isDirectory(name) && guiFolderAccess(name, 5) == 0) {
+    gtkFileChooserSetCurrentFolder(dialog, if(startsWith(name, "/")) name else Dir#current() + "/" + name)
+    ()
   }
   mutable at = 0
   while(at < kinds.size()) {

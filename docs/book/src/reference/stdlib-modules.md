@@ -961,6 +961,54 @@ or below it. `Dir#embedded` takes all files of the directory and those below, ex
 a dot. Keep the result in a `val`: each use of `FileInput#embedded` makes a new string.
 `embedded` of a [router](./network.md) serves such a map.
 
+## std.windows
+
+These functions return a [`Result`](#recovering-from-errors). An `Err`
+contains a message, including when the program runs outside Windows. Folder
+lookups use the current user's shell settings, including redirected folders.
+They do not create missing directories.
+
+| Function | Value in `Ok` |
+| --- | --- |
+| `localAppData()` | The local application data directory |
+| `desktopFolder()` | The user's Desktop directory |
+| `programsFolder()` | The user's Programs directory in the Start menu |
+| `availableSpace(directory)` | Bytes available to this user as a `Long`, taking quotas into account |
+| `shortcutBytes(target, workingDirectory)` | The contents of a Windows Shell shortcut as an `Array<Byte>` |
+| `inspectShortcut(bytes)` | A `ShellShortcut` with `target` and `workingDirectory` strings |
+
+For an installation into a new directory, check the space in an existing
+parent on the same volume. A missing directory returns `Err`. A full volume
+can return `Ok(0L)`.
+
+```kl
+import std.windows
+
+localAppData() match {
+  case Ok(path) => println(availableSpace(path))
+  case Err(message) => println(message)
+}
+```
+
+Give `shortcutBytes` two absolute Windows paths, each shorter than 260 UTF-16
+code units. The result stays in memory. For example, this inspects the
+target and working directory without writing a file or launching a program.
+
+```kl
+import std.windows
+
+shortcutBytes("C:/Tools/My App/app.exe", "C:/Tools/My App") match {
+  case Ok(bytes) => println(inspectShortcut(bytes))
+  case Err(message) => println(message)
+}
+```
+
+For an existing `.lnk` file, use `inspectShortcut(readBytes(path))` with
+[`std.bytes`](#stdbytes). The shell may expand short filenames. The working
+directory can be empty. Inspection reads the stored paths without searching
+for a moved target. It does not check arguments or establish that the file
+is safe to launch or replace. `writeBytes` overwrites an existing file.
+
 ## std.bytes
 
 Files, streams and network formats that are not text. Bytes are an

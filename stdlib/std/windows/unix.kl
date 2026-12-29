@@ -1,0 +1,4 @@
+def knownFolder(id: String): String = __fail("known folders require Windows")
+def freeSpace(directory: String): Long = __fail("availableSpace requires Windows")
+def saveShortcut(target: String, directory: String): Array<Byte> = __fail("shortcuts require Windows")
+def loadShortcut(bytes: Array<Byte>): ShellShortcut = __fail("shortcuts require Windows")

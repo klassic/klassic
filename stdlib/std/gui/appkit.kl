@@ -1311,6 +1311,16 @@ def guiMostInner(id: Int): (Int, Int) = {
   (guiMost(int(screen.width), 200), guiMost(int(screen.height) - room, 200))
 }
 
+def backendResizable(id: Int, resizable: Boolean): Unit = {
+  val window = guiHandle(id)
+  // NSWindowStyleMaskResizable
+  val style = guiGet(window, "styleMask")
+  if(!resizable && (style & 16384L) == 0L && guiIs(window, "isZoomed")) {
+    guiSet(window, "zoom:", 0L)
+  }
+  guiSet(window, "setStyleMask:", if(resizable) style | 8L else style & -9L)
+}
+
 def backendResize(id: Int, width: Int, height: Int): Unit = {
   val window = guiHandle(id)
   val (mostWide, mostTall) = guiMostInner(id)
@@ -4257,6 +4267,8 @@ def backendPrintEnd(good: Boolean): Boolean = {
   sent
 }
 
+extern "/usr/lib/libSystem.B.dylib" def guiFolderAccess(path: String, mode: Int): Int = "access"
+
 def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val pool = poolPush()
   val panel = guiGet(objcClass(if(what == guiSaveFile) "NSSavePanel" else "NSOpenPanel"), if(what == guiSaveFile) "savePanel" else "openPanel")
@@ -4283,6 +4295,9 @@ def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>
     guiSet(panel, "setCanChooseFiles:", guiOneLong(what != guiOpenFolder))
     guiSet(panel, "setCanChooseDirectories:", guiOneLong(what == guiOpenFolder))
     guiSet(panel, "setAllowsMultipleSelection:", guiOneLong(what == guiOpenFiles))
+    if(what == guiOpenFolder && name != "" && Dir#isDirectory(name) && guiFolderAccess(name, 5) == 0) {
+      guiSet(panel, "setDirectoryURL:", sendA(objcClass("NSURL"), selector("fileURLWithPath:"), guiString(name)))
+    }
   }
   // NSModalResponseOK
   guiFreshTrees()
