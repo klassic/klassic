@@ -9,6 +9,10 @@ done; what exists is described in the [Book](book/src/SUMMARY.md) and in
 
 ## For professional work
 
+The [production readiness tracker](https://github.com/klassic/klassic/issues/980)
+lists reproducible failures, gaps in the build and test commands, and the
+checks that each fix must pass.
+
 What someone who has to answer for a program needs from its language, most
 useful first.
 
