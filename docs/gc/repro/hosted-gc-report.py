@@ -141,6 +141,8 @@ def measure_run(binary, log, position):
             "committed_bytes", "remset_flipped", "slow_loads", "slow_stores", "barrier_waits",
             "total_barrier_wait_ns", "max_barrier_wait_ns", "assists", "assist_total_ns",
             "assist_overruns", "total_stall_ns", "max_young_stall_ns",
+            "primary_worker_started", "scanner_started", "mark_extra_started",
+            "gc_worker_cpu_ns", "gc_worker_cpu_sampled", "gc_worker_cpu_failed",
         )},
         "pause_samples": max(0, summary["global_stops"] - WARMUP),
         "young_collections": young,

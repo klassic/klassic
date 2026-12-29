@@ -165,6 +165,9 @@ pub(super) fn emit_summary<E: PortableAsm>(
     }
     // Stop delayed uncommit before capturing the final heap counters.
     super::uncommit::freeze(a, l);
+    if l.pause_samples {
+        super::worker_cpu::summarize(a);
+    }
     super::stats::emit_snapshot(a);
     super::worker::unlock(a, l);
     a.pop_reg(R::V3);

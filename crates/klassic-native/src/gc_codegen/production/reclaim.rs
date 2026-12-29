@@ -649,6 +649,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     a.bind_text_label(w.reclaim_entry);
     load_runtime(a, runtime);
     a.bind_text_label(top);
+    super::worker_cpu::poll(a, l, super::worker::Sleeper::Reclaimer);
     lea_rt(a, R::V7, super::RT_WORK_SEQ);
     a.atomic_load_acquire(R::V6, R::V7);
     // Check again with the lock before reading any cursors. While idle,
@@ -698,6 +699,7 @@ pub(super) fn emit_worker<E: PortableAsm>(
     lea_rt(a, R::V7, super::RT_WORK_SEQ);
     super::worker::rest(
         a,
+        l,
         super::worker::Sleeper::Reclaimer,
         w.hooks.park_reclaimer,
         w.hooks.doze,

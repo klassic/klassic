@@ -1838,6 +1838,31 @@ impl portable_asm::PortableAsm for Assembler {
     fn plat_read_monotonic_ns(&mut self) {
         self.emit_gc_monotonic_ns();
     }
+    fn plat_read_thread_cpu_ns(&mut self) {
+        let failed = self.new_label();
+        let done = self.new_label();
+        self.push_frame_record();
+        self.sub_sp_imm(16);
+        let clock_thread_cputime_id = if self.linux { 3 } else { 16 };
+        Assembler::mov_imm64(self, Reg::X0, clock_thread_cputime_id);
+        self.add_reg_sp_imm(Reg::X1, 0);
+        self.call_import(macho::ImportSymbol::ClockGettime);
+        self.word(0x2a00_03e0); // mov w0, w0: the C result is a 32-bit int
+        self.branch(failed, BranchKind::CompareNonZero(Reg::X0));
+        self.add_reg_sp_imm(Reg::X1, 0);
+        self.ldr_imm(Reg::X0, Reg::X1, 0);
+        self.ldr_imm(Reg::X2, Reg::X1, 8);
+        Assembler::mov_imm64(self, Reg::X1, 1_000_000_000);
+        self.mul_reg(Reg::X0, Reg::X0, Reg::X1);
+        self.add_reg(Reg::X0, Reg::X0, Reg::X2);
+        self.branch(done, BranchKind::Unconditional);
+        self.bind(failed);
+        Assembler::mov_imm64(self, Reg::X0, u64::MAX);
+        self.bind(done);
+        self.add_sp_imm(16);
+        self.pop_frame_record();
+        self.bt_pending = false;
+    }
     fn read_cycle_counter(&mut self) {
         self.word(0xd53b_e040); // mrs x0, cntvct_el0
     }

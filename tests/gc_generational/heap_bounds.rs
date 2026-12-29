@@ -77,7 +77,16 @@ println(n)
         assert!(gc["collections"] > 0);
         if sampled {
             assert_pause_samples(&stderr);
+            assert_eq!(gc["gc_worker_cpu_failed"], 0);
+            let started = gc["primary_worker_started"]
+                + gc["reclaim_worker_started"]
+                + gc["scanner_started"]
+                + gc["mark_extra_started"];
+            assert!(gc["gc_worker_cpu_sampled"] <= started);
         } else {
+            assert_eq!(gc["gc_worker_cpu_sampled"], 0);
+            assert_eq!(gc["gc_worker_cpu_failed"], 0);
+            assert_eq!(gc["gc_worker_cpu_ns"], 0);
             assert_eq!(gc["stall_samples"], 0);
             assert_eq!(gc["stall_samples_dropped"], 0);
         }

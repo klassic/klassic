@@ -123,6 +123,16 @@ const fn counters() -> &'static [(&'static str, usize)] {
         ),
         ("old_reuse_pointer_objects", old_holes::POINTER_OBJECTS),
         ("worker_scanned", RT_WORKER_SCANNED),
+        ("primary_worker_started", RT_WORKER_ALIVE),
+        ("gc_worker_cpu_ns", offset_of!(Runtime, worker_cpu_ns)),
+        (
+            "gc_worker_cpu_sampled",
+            offset_of!(Runtime, worker_cpu_sampled),
+        ),
+        (
+            "gc_worker_cpu_failed",
+            offset_of!(Runtime, worker_cpu_failed),
+        ),
         ("worker_finished_phases", RT_WORKER_FINISHED_PHASES),
         ("old_pin_waits", pins::WAITS),
         ("old_pins_acquired", pins::ACQUIRED),
