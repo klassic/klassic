@@ -1671,6 +1671,8 @@ fn build_output_refuses_to_replace_any_input() {
                 "module lib.message\ndef message() = FileInput#embedded(\"note.txt\")\n",
             ),
             ("lib/note.txt", "hello"),
+            // An adjacent import does not need to parse this manifest.
+            ("lib/klassic.toml", "[unfinished"),
             ("assets/data.txt", "keep"),
         ],
     );
@@ -1694,6 +1696,7 @@ fn build_output_refuses_to_replace_any_input() {
         "lib/hello.kl",
         "lib/message.kl",
         "lib/note.txt",
+        "lib/klassic.toml",
         "assets/data.txt",
         "alias",
     ] {
@@ -1702,6 +1705,8 @@ fn build_output_refuses_to_replace_any_input() {
     refuses(&["build"], "main.kl");
     refuses(&["build"], "klassic.toml");
     refuses(&["build"], "klassic.lock");
+    refuses(&["build", "main.kl"], "klassic.toml");
+    refuses(&["build", "main.kl"], "klassic.lock");
     refuses(
         &[
             "--target",

@@ -99,26 +99,50 @@ pub struct MainProgram {
     pub kind: ProgramKind,
 }
 
+fn project_root(directory: &Path) -> Result<Option<PathBuf>, String> {
+    let absolute = std::path::absolute(if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    })
+    .map_err(|error| format!("{}: {error}", directory.display()))?;
+    Ok(absolute
+        .ancestors()
+        .find(|directory| directory.join(MANIFEST).is_file())
+        .map(Path::to_owned))
+}
+
+fn project_files(root: &Path) -> impl Iterator<Item = PathBuf> {
+    [MANIFEST, LOCK]
+        .map(|name| root.join(name))
+        .into_iter()
+        .filter(|path| path.is_file())
+}
+
+/// A file build may not need to parse any manifest. Protect the metadata
+/// of its sources without making an unrelated parse error stop the build.
+pub fn source_project_files(sources: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let directories: BTreeSet<_> = sources.iter().filter_map(|path| path.parent()).collect();
+    let mut roots = BTreeSet::new();
+    for directory in directories {
+        if let Some(root) = project_root(directory)? {
+            roots.insert(root);
+        }
+    }
+    Ok(roots.iter().flat_map(|root| project_files(root)).collect())
+}
+
 impl Project {
     /// The project of a file in `directory`: that of the closest manifest in
     /// it or above.
     pub fn around(directory: &Path) -> Result<Option<Self>, String> {
-        let directory = std::path::absolute(if directory.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            directory
-        })
-        .map_err(|error| format!("{}: {error}", directory.display()))?;
-        let Some(root) = directory
-            .ancestors()
-            .find(|directory| directory.join(MANIFEST).is_file())
-        else {
+        let Some(root) = project_root(directory)? else {
             return Ok(None);
         };
         Ok(Some(Self {
-            root: root.to_path_buf(),
-            manifest: read_manifest(root)?,
-            lock: Lock::read(root)?,
+            manifest: read_manifest(&root)?,
+            lock: Lock::read(&root)?,
+            root,
             checked: RefCell::default(),
         }))
     }
@@ -292,11 +316,7 @@ pub fn main_program(directory: &Path) -> Result<MainProgram, String> {
     };
     Ok(MainProgram {
         source: root.join(main),
-        project_files: [MANIFEST, LOCK]
-            .map(|name| root.join(name))
-            .into_iter()
-            .filter(|path| path.is_file())
-            .collect(),
+        project_files: project_files(root).collect(),
         executable: root.join("build").join(name),
         kind: match (&project.manifest.icon, project.manifest.windowed) {
             (None, false) => ProgramKind::Console,

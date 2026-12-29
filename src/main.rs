@@ -301,6 +301,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             if input != Path::new("-") {
                 build_inputs.push(input);
             }
+            build_inputs.extend(packages::source_project_files(&build_inputs).map_err(report)?);
             build_inputs.extend(
                 klassic_native::embedded_paths(&name, &text, &user_modules).map_err(report)?,
             );

@@ -13,7 +13,8 @@ klassic build path/to/program.kl -o program
 
 Choose a separate output file. `build` refuses to overwrite the main source,
 an imported module, an embedded file or the input icon, even through a hard
-link. For a project build it also protects `klassic.toml` and `klassic.lock`.
+link. It also protects `klassic.toml` and `klassic.lock` in the projects
+these sources belong to, even when you name the main file explicitly.
 An existing output must be a regular file. Symbolic links are rejected.
 
 Klassic writes the new executable to a temporary file in the destination
