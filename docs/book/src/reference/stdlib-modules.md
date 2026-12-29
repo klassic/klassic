@@ -2168,7 +2168,7 @@ memory and is smaller than 2 GB.
 
 ## std.image
 
-Pictures in memory: PNG and JPEG files, read, changed and written.
+Read, edit and write PNG, JPEG and BMP images.
 
 ```kl
 import std.image
@@ -2181,9 +2181,17 @@ println(imageSize(bytes))                            // (300, 200)
 println(decodeImage(encodePng(small)).at(0, 0))      // Pixel { red = 40; green = 90; blue = 160; alpha = 255 }
 ```
 
-- `readImage(path)` and `writeImage(path, image)` work with files, `decodeImage`,
-  `encodePng` and `encodeJpeg` with bytes. PNG keeps everything; JPEG is smaller for
+- `readImage(path)` and `writeImage(path, image)` work with files. `decodeImage`,
+  `encodePng`, `encodeBmp` and `encodeJpeg` work with bytes. PNG keeps transparency. JPEG is smaller for
   photos, and `quality`, 1 to 100, says how small.
+- `imageFormat(bytes)` returns `"png"`, `"jpeg"`, `"bmp"` or `""` for an unknown format.
+  The BMP reader accepts uncompressed Windows 24-bit BGR and 32-bit BGRX rows in
+  either order. A 32-bit bitmap with explicit BGRA channel masks retains its alpha.
+  `encodeBmp(image)` and `writeImage("picture.bmp", image)` produce 24-bit BMP
+  files with transparent areas composited over white.
+- `encodeDib(image)` produces a packed 32-bit Windows DIBV5 with straight alpha.
+  `decodeDib(bytes, most)` accepts packed DIBs without the BMP file header,
+  including the 24-bit and 32-bit formats used for clipboard exchange.
 - `most` limits how many pixels an image may have, 100 million unless you say otherwise.
   Set it lower for files from outside: a small file can claim to be a very large image.
   `imageSize(bytes)` finds the size without reading the image.
