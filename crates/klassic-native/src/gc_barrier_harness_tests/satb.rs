@@ -1775,6 +1775,62 @@ fn a_third_young_flip_makes_progress_on_the_existing_old_mark() {
     }
 }
 
+/// A tiny previous mark cannot predict the field count of a newly allocated
+/// wide record. With the workers descheduled, its last edge is still pending
+/// after eight Young flips. The ninth must wait for validation, not abandon it.
+#[test]
+fn an_underestimated_old_mark_cannot_span_a_ninth_young_flip() {
+    const LAST: u32 = (1 << 17) - 1;
+    const BUFFERED: u32 = 4;
+    const CHILD: u32 = 5;
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(1, HEAP_PAGE_BYTES, A);
+        h.root(A);
+        h.mark_start();
+        h.drain_marks();
+        emit_collection(h.g, &h.l);
+        h.settle();
+
+        h.alloc(2, (u64::from(LAST) + 1) * 8, B);
+        h.root(B);
+        h.alloc(1, HEAP_PAGE_BYTES, C);
+        h.store(Src::Root(B), LAST, Src::Raw(C), true);
+        h.alloc(2, HEAP_PAGE_BYTES, BUFFERED);
+        h.alloc(1, HEAP_PAGE_BYTES, CHILD);
+        h.store(Src::Raw(BUFFERED), 0, Src::Raw(CHILD), true);
+        h.store(Src::Root(B), LAST - 1, Src::Raw(BUFFERED), true);
+        h.mark_start();
+        h.repeat(8, |h| {
+            emit_collection(h.g, &h.l);
+            h.settle();
+        });
+        h.report_counter("active_at_limit", Counter::MarkActive);
+        h.report("pending_child", |h| h.marked(Src::Raw(C)));
+        // The first mark-finish attempt publishes this buffer. A second
+        // pass has to trace its child before the mark can validate.
+        h.store(Src::Root(B), LAST - 1, Src::Null, true);
+        h.report("pending_buffer", |h| h.marked(Src::Raw(BUFFERED)));
+        emit_collection(h.g, &h.l);
+        h.report_counter("max_overlaps", Counter::MarkMaxYoungOverlaps);
+        h.report_counter("active_after_flip", Counter::MarkActive);
+        h.report_counter("drains", Counter::MarkDrains);
+        h.report_counter("full", Counter::FullCollections);
+        h.report("marked_child", |h| h.marked(Src::Raw(C)));
+        h.report("buffered_child", |h| h.marked(Src::Raw(CHILD)));
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("active_at_limit"), 1);
+    assert_eq!(output.get("pending_child"), 0);
+    assert_eq!(output.get("pending_buffer"), 0);
+    assert_eq!(output.get("max_overlaps"), 8);
+    assert_eq!(output.get("active_after_flip"), 0);
+    assert_eq!(output.get("drains"), 0);
+    assert_eq!(output.get("full"), 0);
+    assert_eq!(output.get("marked_child"), 1);
+    assert_eq!(output.get("buffered_child"), 1);
+}
+
 /// The Old lane ignores a Young root, so either slice order traces the Old
 /// holder and no order marks the Young child.
 #[test]

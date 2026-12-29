@@ -5,7 +5,8 @@ use crate::X64Runtime;
 use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
-    emit_sample_old_pressure, emit_tenuring_collection, emit_young_prediction,
+    emit_sample_old_pressure, emit_tenuring_collection, emit_young_mark_retry,
+    emit_young_prediction,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -494,6 +495,46 @@ fn without_the_prebarrier_the_young_lane_loses_an_overwritten_referent() {
     assert!(o.get("unmarked_copied") >= 1, "{text}");
     // Copying follows reachability, so B itself still survives.
     assert_eq!(o.get("b_magic"), MAGIC as i64, "{text}");
+}
+
+/// Model a mutator publishing its SATB buffer only when it parks. A has
+/// already been scanned after losing B. The stop can record B, but scanning
+/// B's field to find C must wait for the mutators to resume.
+#[test]
+fn a_late_young_satb_batch_reopens_tracing_outside_the_stop() {
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        h.alloc(2, 16, A);
+        h.alloc(2, 16, B);
+        h.alloc(1, 16, C);
+        h.store(Src::Raw(A), 0, Src::Raw(B), true);
+        h.store(Src::Raw(B), 0, Src::Raw(C), true);
+        h.root(A);
+        h.young_mark_start();
+        h.store(Src::Root(A), 0, Src::Null, true);
+        h.young_mark_step(u64::MAX);
+        h.report_counter("drained", Counter::YoungStackLen);
+        h.report("buffered", |h| h.marked(Src::Raw(B)));
+        h.g.call_label(h.l.flush_satb);
+        h.report("retry", |h| emit_young_mark_retry(h.g));
+        h.report_counter("still_active", Counter::YoungMarkActive);
+        h.report_counter("queued", Counter::YoungStackLen);
+        h.report("child_at_stop", |h| h.marked(Src::Raw(C)));
+        emit_collection(h.g, &h.l);
+        h.report("child_at_flip", |h| h.marked(Src::Raw(C)));
+        h.report_counter("completed", Counter::YoungMarksCompleted);
+        h.report_counter("abandoned", Counter::YoungMarksAbandoned);
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("drained"), 0);
+    assert_eq!(output.get("buffered"), 0);
+    assert_eq!(output.get("retry"), 1);
+    assert_eq!(output.get("still_active"), 1);
+    assert_eq!(output.get("queued"), 1);
+    assert_eq!(output.get("child_at_stop"), 0);
+    assert_eq!(output.get("child_at_flip"), 1);
+    assert_eq!(output.get("completed"), 1);
+    assert_eq!(output.get("abandoned"), 0);
 }
 
 /// A (Old, rooted) holds B (Old); both lanes are active. The mutator moves

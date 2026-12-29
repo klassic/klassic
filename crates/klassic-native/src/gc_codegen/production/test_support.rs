@@ -792,6 +792,19 @@ pub(crate) fn emit_mark_validation<E: PortableAsm>(a: &mut E) {
     mark::drain(a, g, &super::lane::OLD, true);
 }
 
+/// V0 = 1 if the flip's validation returns the Young lane to the allocator.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_young_mark_retry<E: PortableAsm>(a: &mut E) {
+    let retry = a.create_text_label();
+    let done = a.create_text_label();
+    super::young_lane::at_flip(a, &HeapGeometry::default(), retry);
+    a.mov_imm64(R::V0, 0);
+    a.jmp_label(done);
+    a.bind_text_label(retry);
+    a.mov_imm64(R::V0, 1);
+    a.bind_text_label(done);
+}
+
 /// V0 = raw payload address, returns 1 if selected from the Old page.
 pub(crate) fn emit_old_candidate_start<E: PortableAsm>(a: &mut E) {
     let g = HeapGeometry::default();

@@ -32,7 +32,7 @@ fn old_objects_held_only_by_young_boxes_survive_a_sparse_old_move() {
     let source = old_lane_source();
     let expected = evaluate("old_lane_eval", &source);
     let input = write_source("old_lane", &source);
-    let executable = temp_path("old_lane", "bin");
+    let executable = temp_path("old_lane", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
         &["--gc-log-format=json", "--gc-verify"],
         &input,
@@ -77,7 +77,7 @@ fn a_large_old_string_held_only_by_a_young_box_is_not_reclaimed() {
     // The evaluator agrees but needs most of a minute on these strings.
     let expected = "150732800\n150732800\n9175040\ntrue\n9175040\ntrue\ntrue\n";
     let input = write_source("old_lane_extent", source);
-    let executable = temp_path("old_lane_extent", "bin");
+    let executable = temp_path("old_lane_extent", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
         &[
             "--gc-log-format=json",
@@ -118,7 +118,7 @@ fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
     let expected = evaluate("old_mark_bound_eval", source);
     assert_eq!(expected, "786432000\n3342336\n42\n");
     let input = write_source("old_mark_bound", source);
-    let executable = temp_path("old_mark_bound", "bin");
+    let executable = temp_path("old_mark_bound", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
         &["--gc-log-format=json", "--gc-verify"],
         &input,
@@ -143,6 +143,16 @@ fn an_old_mark_finishes_under_continuing_cross_generation_writes() {
         let gc = json_gc_summary(&stderr);
         eprintln!("{gc:?}");
         assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
+        assert_eq!(gc["shadow_roots_visited"], 0, "{gc:?}");
+        assert_eq!(gc["mark_drains"], 0, "{gc:?}");
+        assert!(gc["promoted_bytes"] > 0, "{gc:?}");
+        assert!(gc["young_marks_completed"] > 0, "{gc:?}");
+        // Only an Old-only move can invalidate a Young snapshot. Late
+        // journal entries at a Young flip have to be traced before it.
+        assert!(
+            gc["young_marks_abandoned"] <= gc["old_only_collections"],
+            "{gc:?}"
+        );
         assert!(gc["old_marks_completed"] > 0, "{gc:?}");
         assert!(gc["remset_flipped"] > 0, "{gc:?}");
         // A host fast enough to finish every Old mark within the background
@@ -174,7 +184,7 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
     let source = old_lane_source().replace("i / 500 * 500", "i / 5 * 5");
     let expected = evaluate("old_lane_remap_eval", &source);
     let input = write_source("old_lane_remap", &source);
-    let executable = temp_path("old_lane_remap", "bin");
+    let executable = temp_path("old_lane_remap", if cfg!(windows) { "exe" } else { "bin" });
     let built = build(
         &["--gc-log-format=json", "--gc-verify"],
         &input,

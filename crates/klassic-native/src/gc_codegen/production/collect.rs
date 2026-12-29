@@ -56,6 +56,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         super::stall::Cause::YoungExhausted
     };
     super::stall::emit(a, l, stall);
+    super::old_assist::enforce_limit(a, l, retry);
     trim_for_promotion_reserve(a, l);
     if !stress {
         prepare_old_for_promotion(a, l, retry);
@@ -81,16 +82,17 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.uncommit.is_none() {
         plan_young_destination(a, l);
     }
+    let resume = a.create_text_label();
+    let unlock = a.create_text_label();
     super::pause::begin(a, l);
     super::threads::stop(a, l);
     if binds_go_on {
-        let planned = a.create_text_label();
         a.pop_reg(R::V0);
         a.load_ptr(R::V1, R::V3, d(super::RT_BOUNDS));
         a.cmp_reg_reg(R::V0, R::V1);
-        a.jcc_label(C::Equal, planned);
-        plan_young_destination(a, l);
-        a.bind_text_label(planned);
+        // A mutator bound a page during planning. Rebuild the free-page
+        // list outside the stop. Only the remaining Young pages can bind.
+        a.jcc_label(C::NotEqual, resume);
     }
     a.call_label(l.flush_remembered);
     // Stop the worker for the whole pause.
@@ -106,7 +108,9 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
         a.jcc_label(C::NotEqual, l.fail);
     }
     // Every SATB buffer is published: the Young lane's cut is decided here.
-    super::young_lane::at_flip(a, l);
+    if l.worker.is_some() {
+        super::young_lane::at_flip(a, g, unlock);
+    }
     clear_scratch(a, l);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
@@ -346,6 +350,16 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     super::threads::start(a, l);
     super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
     a.ret();
+    if l.worker.is_some() {
+        // Neither failed check changed spaces or closed TLABs. Keep the
+        // registry gate and the saved allocation request across the retry.
+        a.bind_text_label(unlock);
+        super::worker::unlock(a, l);
+        a.bind_text_label(resume);
+        super::threads::start(a, l);
+        super::pause::end(a, l, super::RT_PAUSE_MAX_RELOCATE);
+        a.jmp_label(retry);
+    }
     emit_old_only(a, l);
 }
 

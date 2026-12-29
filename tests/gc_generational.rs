@@ -2744,7 +2744,7 @@ mod races;
 #[path = "gc_generational/threads.rs"]
 mod threads;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/old_lane.rs"]
 mod old_lane;
 
