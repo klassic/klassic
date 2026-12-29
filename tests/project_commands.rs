@@ -51,6 +51,21 @@ impl Project {
     fn path(&self) -> &Path {
         &self.0
     }
+
+    // Read the original bytes. Normalizing path separators would also
+    // replace the backslashes in JSON escapes.
+    fn test_json(&self, args: &[&str], code: i32) -> json::Json {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(self.path())
+            .args(["test", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        json::Json::parse(&stdout).expect("one JSON report")
+    }
 }
 
 impl Drop for Project {
@@ -419,6 +434,40 @@ fn test_reports_broken_test_files() {
 }
 
 #[test]
+fn test_does_not_pass_when_an_unclosed_token_hides_a_test() {
+    let project = Project::new(
+        "test-unclosed",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            (
+                "b.kl",
+                "val label = \"unfinished\n@test def fails() = assert(false)\n",
+            ),
+            (
+                "c.kl",
+                "/* unfinished\n@ /* gap */ test def fails() = assert(false)\n",
+            ),
+            ("d.kl", "/* @test */\nval label = \"unfinished\n"),
+        ],
+    );
+    let result = project.test_json(&[], 1);
+    assert_eq!(result.at(&["ok"]), &json::Json::Bool(false));
+    assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+    let json::Json::Array(errors) = result.at(&["buildErrors"]) else {
+        panic!("{result}");
+    };
+    assert_eq!(errors.len(), 2, "{result}");
+    for path in ["b.kl", "c.kl"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.at(&["file"]).as_str() == Some(path)),
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn test_json_keeps_failures_and_build_errors_distinct() {
     use json::Json;
     let project = Project::new(
@@ -431,18 +480,7 @@ fn test_json_keeps_failures_and_build_errors_distinct() {
             ("b.kl", "@test def broken() = nope\n"),
         ],
     );
-    let run = |args: &[&str], code| {
-        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
-            .current_dir(project.path())
-            .args(["test", "--json"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(stdout.lines().count(), 1, "{stdout}");
-        Json::parse(&stdout).expect("one JSON report")
-    };
+    let run = |args: &[&str], code| project.test_json(args, code);
     for args in [&[][..], &["--coverage"]] {
         let result = run(args, 1);
         assert_eq!(result.at(&["ok"]), &Json::Bool(false));

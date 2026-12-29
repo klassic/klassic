@@ -77,8 +77,9 @@ def others_are_numbers() = assertEquals(fizz(4), "4")
 
 `klassic test` runs the tests of the files and directories it is given,
 or of the current directory. It recognizes `@ test` and `@/*note*/test`
-just as the compiler does. It reports syntax errors in files with tests
-and ignores examples of `@test` in strings and comments.
+just as the compiler does. It reports syntax errors in files with tests.
+It ignores examples of `@test` in complete strings and comments. If a
+missing closing quote or `*/` hides a test, it reports the syntax error.
 
 ```text
 $ klassic test

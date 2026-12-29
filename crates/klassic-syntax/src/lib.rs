@@ -1049,6 +1049,17 @@ pub fn has_test_attribute(source: &SourceFile) -> bool {
                 TokenKind::Identifier(name) if after_at && name == "test" => return true,
                 kind => after_at = matches!(kind, TokenKind::At),
             },
+            Err(error) if error.is_incomplete() => {
+                // An unclosed literal or comment can swallow a test all
+                // the way to EOF. Recover at the next attribute inside it,
+                // without revisiting any completed comments or strings.
+                let start = error.span.map_or(before, |span| span.start);
+                let Some(at) = lexer.input[start..].find('@') else {
+                    return false;
+                };
+                lexer.position = start + at + 1;
+                after_at = true;
+            }
             Err(_) => {
                 // A lexical error can precede a test. Skip an offending
                 // character if the lexer did not already consume it.
