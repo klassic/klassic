@@ -357,6 +357,8 @@ struct TypeChecker {
     next_binding: u32,
     /// Which names are known not to hold `null` here.
     flow: nullable::Flow,
+    /// Bindings assigned while checking each enclosing match guard.
+    guard_writes: Vec<HashSet<u32>>,
     /// The names that functions in the innermost block assign.
     assigned_by_functions: HashSet<String>,
     substitutions: Substitutions,
@@ -3115,9 +3117,10 @@ impl TypeChecker {
                 let mut arm_type = self.fresh_var();
                 let mut bodies = Vec::with_capacity(arms.len());
                 let mut null_taken = false;
+                let mut subject = self.place(scrutinee);
                 let mut end: Option<nullable::Flow> = None;
                 for arm in arms {
-                    let before = self.flow.clone();
+                    let mut before = self.flow.clone();
                     let is_null =
                         matches!(arm.pattern, klassic_syntax::Pattern::LiteralNull { .. });
                     if is_null {
@@ -3127,23 +3130,18 @@ impl TypeChecker {
                     }
                     let matched = self.matched_type(&arm.pattern, &scrutinee_type, null_taken);
                     if !is_null && !matches!(matched, Type::Nullable(_)) {
-                        self.assume_present(scrutinee);
+                        self.flow.assume_present(&subject);
                     }
                     self.push_scope();
                     self.declare_pattern_bindings(&arm.pattern, &matched)?;
                     if let Some(guard) = &arm.guard {
-                        let guard_type = self.infer_expr(guard)?;
-                        let _ = self.unify(guard_type, Type::Bool, guard.span())?;
-                        self.assume(guard, true);
+                        self.check_match_guard(guard, &mut before, &mut subject)?;
                     }
                     let body_type = self.infer_expr(&arm.body)?;
                     self.pop_scope();
                     bodies.push((&arm.body, body_type));
                     null_taken |= is_null && arm.guard.is_none();
                     let after = std::mem::replace(&mut self.flow, before);
-                    if let Some(guard) = &arm.guard {
-                        self.forget_assigned_in(&[guard]);
-                    }
                     end = Some(match end {
                         Some(end) => end.meet(after),
                         None => after,
@@ -6186,14 +6184,8 @@ impl TypeChecker {
         }
     }
 
-    /// Exhaustiveness and reachability for a `match` over a known enum:
-    /// every variant must be covered by an unguarded arm (a wildcard /
-    /// variable arm covers everything; a constructor arm covers its
-    /// variant), and an arm after an unguarded irrefutable one is dead.
-    /// Guarded arms never count as covering — guards are undecidable.
-    /// Coverage is variant-granular: refutable sub-patterns
-    /// (`case Some(5)` with no other `Some` arm) still fall through to
-    /// the runtime match-failure path, as do non-enum scrutinees.
+    /// Guarded arms can be unreachable, but never rule out later arms:
+    /// their guards might fail. Only unguarded patterns count as covering.
     fn check_match_coverage(
         &mut self,
         scrutinee_type: &Type,
@@ -6206,21 +6198,16 @@ impl TypeChecker {
         let scrutinee = self.resolve(scrutinee_type);
         let may_hold_null = self.mentions(&scrutinee, |ty| matches!(ty, Type::Nullable(_)));
         let scrutinee_type = without_null(&scrutinee);
-        for arm in arms {
+        let covered_at = self.covered_before_last(arms, &scrutinee);
+        for (index, arm) in arms.iter().enumerate() {
             if closed {
                 return Err(type_error(
                     arm.span,
                     "unreachable match arm: a preceding pattern already matches every value",
                 ));
             }
-            // A later unguarded arm for a constructor that an earlier
-            // unguarded arm already matches with irrefutable payloads is
-            // dead (e.g. a second `case None` or `case Some(_)`). An arm
-            // with a refutable payload such as `case Some(1)` does not
-            // close the variant, so `case Some(x)` after it stays live.
-            if arm.guard.is_none()
-                && let klassic_syntax::Pattern::Constructor { name, args, .. } = &arm.pattern
-            {
+            // `Some(1)` leaves `Some(x) if ...` live, but covers `Some(1) if ...`.
+            if let klassic_syntax::Pattern::Constructor { name, args, .. } = &arm.pattern {
                 if closed_variants.contains(name) {
                     return Err(type_error(
                         arm.span,
@@ -6236,24 +6223,41 @@ impl TypeChecker {
                         ),
                     ));
                 }
+                if arm.guard.is_some()
+                    && arms[..index].iter().any(|earlier| {
+                        earlier.guard.is_none() && subsumes(&earlier.pattern, &arm.pattern)
+                    })
+                {
+                    return Err(type_error(
+                        arm.span,
+                        "unreachable match arm: a preceding pattern already matches these values",
+                    ));
+                }
                 // A tuple or a record in it may leave out null.
-                if args.iter().all(is_open_pattern)
-                    || !may_hold_null && args.iter().all(pattern_is_irrefutable)
+                if arm.guard.is_none()
+                    && (args.iter().all(is_open_pattern)
+                        || !may_hold_null && args.iter().all(pattern_is_irrefutable))
                 {
                     closed_variants.insert(name.clone());
                 }
             }
-            // The same is true for a repeated literal pattern: a second
-            // unguarded `case true` or `case 1` can never run because the
-            // first already matches that value. A guarded literal arm does
-            // not close the value, so a later arm for it stays live.
-            if arm.guard.is_none()
-                && let Some(key) = literal_pattern_key(&arm.pattern)
-                && !closed_literals.insert(key.clone())
-            {
+            if let Some(key) = literal_pattern_key(&arm.pattern) {
+                if closed_literals.contains(&key) {
+                    return Err(type_error(
+                        arm.span,
+                        format!(
+                            "unreachable match arm: {key} is already matched by a preceding arm"
+                        ),
+                    ));
+                }
+                if arm.guard.is_none() {
+                    closed_literals.insert(key);
+                }
+            }
+            if covered_at == Some(index) {
                 return Err(type_error(
                     arm.span,
-                    format!("unreachable match arm: {key} is already matched by a preceding arm"),
+                    "unreachable match arm: preceding patterns already match every value",
                 ));
             }
             if arm.guard.is_none()
@@ -6368,6 +6372,45 @@ impl TypeChecker {
                 ),
             ))
         }
+    }
+
+    /// The first arm made unreachable by several earlier arms together.
+    /// Only a failing match needs more than one check of the prefix: coverage
+    /// is monotone, so a binary search locates the first redundant arm.
+    fn covered_before_last(&self, arms: &[klassic_syntax::MatchArm], ty: &Type) -> Option<usize> {
+        if !matches!(
+            without_null(ty),
+            Type::Bool | Type::Enum(..) | Type::Record(..) | Type::List(_)
+        ) {
+            return None;
+        }
+        let (_, prefix) = arms.split_last()?;
+        // A single catch-all and its successors are checked directly.
+        let mut high = prefix
+            .iter()
+            .position(|arm| arm.guard.is_none() && is_open_pattern(&arm.pattern))
+            .unwrap_or(prefix.len());
+        let covers = |len| {
+            let patterns = arms[..len]
+                .iter()
+                .filter(|arm| arm.guard.is_none())
+                .map(|arm| &arm.pattern)
+                .collect::<Vec<_>>();
+            self.patterns_cover(&patterns, ty)
+        };
+        if high < 2 || !covers(high) {
+            return None;
+        }
+        let mut low = 1;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if covers(mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(high)
     }
 
     /// Whether `patterns` cover every value of `ty`.
@@ -8723,6 +8766,32 @@ fn is_open_pattern(pattern: &klassic_syntax::Pattern) -> bool {
     matches!(pattern, Pattern::Wildcard { .. } | Pattern::Variable { .. })
 }
 
+/// Whether a single earlier pattern takes everything the guarded pattern
+/// could take, including when only part of a constructor's payload matches.
+fn subsumes(earlier: &klassic_syntax::Pattern, guarded: &klassic_syntax::Pattern) -> bool {
+    use klassic_syntax::Pattern::*;
+    match (earlier, guarded) {
+        (Wildcard { .. } | Variable { .. }, _) => true,
+        (
+            Constructor { name, args, .. },
+            Constructor {
+                name: other,
+                args: parts,
+                ..
+            },
+        ) => {
+            name == other
+                && args.len() == parts.len()
+                && args.iter().zip(parts).all(|(a, b)| subsumes(a, b))
+        }
+        (LiteralBool { value, .. }, LiteralBool { value: other, .. }) => value == other,
+        (LiteralInt { value, .. }, LiteralInt { value: other, .. }) => value == other,
+        (LiteralString { value, .. }, LiteralString { value: other, .. }) => value == other,
+        (LiteralNull { .. }, LiteralNull { .. }) => true,
+        _ => false,
+    }
+}
+
 /// Whether a pattern matches every value of its scrutinee type but null.
 fn pattern_is_irrefutable(pattern: &klassic_syntax::Pattern) -> bool {
     match pattern {
@@ -9967,6 +10036,17 @@ mod tests {
         let expr = parse_source(&source).expect("program should parse");
         let error = typecheck_program(&expr).expect_err("assignment should fail");
         assert!(error.message.contains("immutable"));
+    }
+
+    #[test]
+    fn a_failed_match_guard_can_change_the_subject() {
+        let program = "mutable x: Int? = 1\nx match {\n  case null => 0\n  \
+            case _ if { x = null; false } => 0\n  case v => x + 1\n}";
+        let source = SourceFile::new("test.kl", program);
+        let expr = parse_source(&source).expect("program should parse");
+        let error = typecheck_program(&expr).expect_err("the new x may be null");
+        assert!(error.message.contains("this may be null, its type is Int?"));
+        assert_eq!(error.span.unwrap().start, program.rfind("x + 1").unwrap());
     }
 
     #[test]

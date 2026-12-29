@@ -85,6 +85,14 @@ pub enum ProgramKind {
     Windowed { icon: Option<PathBuf> },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestOptions {
+    pub name: Option<String>,
+    pub coverage: bool,
+    pub minimum: Option<usize>,
+    pub json: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunAction {
     BuildFile {
@@ -139,10 +147,7 @@ pub enum RunAction {
     /// `test`: run the `@test` functions of these files and directories.
     TestFiles {
         paths: Vec<PathBuf>,
-        /// Only the tests with this text in their name.
-        name: Option<String>,
-        /// Say which lines have run.
-        coverage: bool,
+        options: TestOptions,
     },
     /// `fmt`: lay out these files and directories, or with `--check` only
     /// name the files whose layout would change.
@@ -235,6 +240,7 @@ pub enum CommandLineError {
     /// Arguments don't match any recognised invocation. Driver should
     /// print the standard usage block.
     Usage,
+    InvalidCoverage,
     /// `--target` was given without a value.
     MissingTargetArgument,
     /// `--backend` was given. Klassic only builds through its own native
@@ -553,17 +559,35 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [command, rest @ ..] if command == "test" => {
             let mut paths = rest;
-            let mut name = None;
-            let mut coverage = false;
+            let mut options = TestOptions::default();
             loop {
                 match paths {
-                    [flag, text, rest @ ..] if flag == "--name" => {
-                        name = Some(text.clone());
+                    [flag, text, rest @ ..] if flag == "--name" && !text.starts_with("--") => {
+                        options.name = Some(text.clone());
                         paths = rest;
                     }
                     [flag, rest @ ..] if flag == "--coverage" => {
-                        coverage = true;
+                        options.coverage = true;
                         paths = rest;
+                    }
+                    [flag, rest @ ..] if flag == "--json" => {
+                        options.json = true;
+                        paths = rest;
+                    }
+                    [flag, text, rest @ ..]
+                        if flag == "--min-coverage" && options.minimum.is_none() =>
+                    {
+                        let minimum = text
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&n| n <= 100 && text.bytes().all(|c| c.is_ascii_digit()))
+                            .ok_or(CommandLineError::InvalidCoverage)?;
+                        options.minimum = Some(minimum);
+                        options.coverage = true;
+                        paths = rest;
+                    }
+                    [flag, ..] if flag == "--min-coverage" => {
+                        return Err(CommandLineError::InvalidCoverage);
                     }
                     _ => break,
                 }
@@ -577,8 +601,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 } else {
                     paths.iter().map(PathBuf::from).collect()
                 },
-                name,
-                coverage,
+                options,
             }
         }
         [command, flag, paths @ ..]
@@ -779,7 +802,7 @@ pub fn usage() -> String {
          build [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
-         check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [<path>...] | \
+         check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \
          fmt [--check] <path>... | rename <file>:<line> <name> <new name> | \
          doc [-o <directory> | --brief] [<path or module>...] | \
          doc --search <words> [<path>...] | guide | new [--lib] <directory> | \
@@ -828,7 +851,8 @@ leave no doubt, such as a missing import, with --json report for other programs\
        rename <file>:<line> <name> <new name> : change a name that stands in that line, in every \
 file of the project that means the same thing by it\n\
        test [<path>...]   : run the @test functions of these files and directories \
-(default: the current directory); with --name only those with <text> in their name, with --coverage also say which lines have run\n\
+(default: the current directory); --name filters by name, --coverage reports lines run, \
+--min-coverage requires a percentage of lines run, --json prints the report as data\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
        doc <path>...      : describe the modules among these files and directories in \
@@ -867,6 +891,9 @@ of the program (CommandLine#args())\n",
 pub fn render_command_line_error(error: &CommandLineError) -> String {
     match error {
         CommandLineError::Usage => usage(),
+        CommandLineError::InvalidCoverage => {
+            "error: --min-coverage takes one integer from 0 to 100\n".to_owned()
+        }
         CommandLineError::MissingTargetArgument => {
             format!("error: --target requires an argument\n{}", usage())
         }
@@ -908,7 +935,8 @@ mod tests {
     use crate::profile::Stacks;
 
     use super::{
-        CommandLineError, RunAction, parse_command_line, render_command_line_error, usage,
+        CommandLineError, RunAction, TestOptions, parse_command_line, render_command_line_error,
+        usage,
     };
 
     #[test]
@@ -962,16 +990,21 @@ mod tests {
         let tests = |path: &str, name: Option<&str>| {
             Ok(RunAction::TestFiles {
                 paths: vec![path.into()],
-                name: name.map(str::to_owned),
-                coverage: false,
+                options: TestOptions {
+                    name: name.map(str::to_owned),
+                    ..TestOptions::default()
+                },
             })
         };
         assert_eq!(
             parse(&["test", "--coverage", "--name", "add"]),
             Ok(RunAction::TestFiles {
                 paths: vec![".".into()],
-                name: Some("add".into()),
-                coverage: true,
+                options: TestOptions {
+                    name: Some("add".into()),
+                    coverage: true,
+                    ..TestOptions::default()
+                },
             })
         );
         assert_eq!(parse(&["test"]), tests(".", None));
@@ -982,6 +1015,41 @@ mod tests {
             tests("a.kl", Some("add"))
         );
         assert_eq!(parse(&["test", "--name"]), Err(CommandLineError::Usage));
+        assert_eq!(
+            parse(&[
+                "test",
+                "--json",
+                "--min-coverage",
+                "80",
+                "--name",
+                "one",
+                "src"
+            ]),
+            Ok(RunAction::TestFiles {
+                paths: vec!["src".into()],
+                options: TestOptions {
+                    name: Some("one".into()),
+                    coverage: true,
+                    minimum: Some(80),
+                    json: true
+                },
+            })
+        );
+        for value in ["", "-1", "1.5", "80%", "101", "lots"] {
+            assert_eq!(
+                parse(&["test", "--min-coverage", value]),
+                Err(CommandLineError::InvalidCoverage)
+            );
+        }
+        assert_eq!(
+            parse(&["test", "--min-coverage"]),
+            Err(CommandLineError::InvalidCoverage)
+        );
+        assert_eq!(
+            parse(&["test", "--min-coverage", "0", "--min-coverage", "100"]),
+            Err(CommandLineError::InvalidCoverage)
+        );
+        assert!(parse(&["test", "--min-coverage", "100"]).is_ok());
         assert_eq!(
             parse(&["doc", "-o", "out", "a.kl"]),
             Ok(RunAction::DescribeModules {

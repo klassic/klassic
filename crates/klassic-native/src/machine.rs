@@ -1022,7 +1022,8 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     fn start_collector(&mut self, collector: &Collector<Self>);
     /// Start a thread at `entry` on a copy of the first `frame_bytes` of the
     /// current frame. The slots at `cells` hold RootCell pointers; the new
-    /// thread gets cells of its own holding the same values.
+    /// thread gets cells of its own holding the same values. Return 1 in
+    /// x0 on success, or 0 if all thread records are in use.
     fn spawn_thread(&mut self, spawn: Label, entry: Label, frame_bytes: u32, cells: &[u32]);
     /// First thing at a thread's entry point: make the copied frame the
     /// current one, so that what follows is an ordinary function body whose

@@ -340,7 +340,7 @@ fn ranked(wanted: &str, candidates: &[Candidate]) -> (Vec<usize>, bool) {
     if !has_all {
         // Something for each word: `write json file` takes two modules.
         found.truncate(MOST_RESULTS / 2);
-        for word in 0..asked.len() {
+        for (word, _) in asked.iter().enumerate() {
             let best = (0..candidates.len()).max_by(|a, b| {
                 // Of two that fit equally well, the first.
                 weights[*a][word]

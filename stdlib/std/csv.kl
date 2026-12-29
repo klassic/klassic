@@ -19,26 +19,42 @@ import std.json
 // comma, 10 and 13 are the line breaks.
 private def csvByte(text: String, i: Int): Int = if(i < String#byteLength(text)) String#byteAt(text, i) else -1
 
-// Where the record starting at `from` ends: the index of the first line
-// break outside quotes, or the end of the text.
-private def csvRecordEnd(text: String, from: Int): Int = {
+private def csvQuoteError(row: Int, fieldNumber: Int, message: String): Unit = {
+  val place = if(row == 0) "header" else "row #{row}"
+  __fail("#{place}, field #{fieldNumber}: #{message}")
+}
+
+// Skip quoted fields, including embedded newlines. A negative row keeps
+// parse's permissive treatment of quotes. For decodeCsv, 0 is the header.
+private def csvRecordEnd(text: String, from: Int, row: Int): Int = {
   val n = String#byteLength(text)
   mutable i = from
-  mutable quoted = false
-  mutable found = n
+  mutable fieldNumber = 1
   while(i < n) {
     val c = String#byteAt(text, i)
     if(c == 34) {
-      quoted = if(quoted) false else true
-      i = i + 1
-    } else if((c == 10) && (quoted == false)) {
-      found = i
-      i = n
+      if(row >= 0 && i > from && String#byteAt(text, i - 1) != 44) {
+        csvQuoteError(row, fieldNumber, "quote in unquoted field")
+      }
+      val close = csvClosingQuote(text, i + 1, n)
+      if(close == n) {
+        if(row >= 0) csvQuoteError(row, fieldNumber, "unterminated quoted field")
+        return n
+      }
+      i = close + 1
+      if(row >= 0 && i < n) {
+        val next = String#byteAt(text, i)
+        if(next != 44 && next != 10 && !(next == 13 && csvByte(text, i + 1) == 10)) {
+          csvQuoteError(row, fieldNumber, "unexpected text after closing quote")
+        }
+      }
     } else {
-      i = i + 1
+      if(c == 10) return i
+      if(c == 44) fieldNumber += 1
+      i += 1
     }
   }
-  found
+  n
 }
 
 // The index of the quote that closes a quoted field whose content starts
@@ -101,11 +117,11 @@ private def csvFields(text: String, from: Int, end: Int): List<String> = {
   fields
 }
 
-private def csvRecords(text: String): List<List<String>> = {
+private def csvRecords(text: String, strict: Boolean): List<List<String>> = {
   val records: Array<List<String>> = Array#empty()
   mutable from = 0
   while(from < String#byteLength(text)) {
-    val stop = csvRecordEnd(text, from)
+    val stop = csvRecordEnd(text, from, if(strict) records.size() else -1)
     val end = if((stop > from) && (csvByte(text, stop - 1) == 13)) stop - 1 else stop
     records.push(csvFields(text, from, end))
     from = stop + 1
@@ -174,7 +190,7 @@ def field(line: String, index: Int): String = {
 
 // Parses CSV text into rows of fields. A final line break does not start
 // an empty row.
-def parse(text: String): List<List<String>> = csvRecords(text)
+def parse(text: String): List<List<String>> = csvRecords(text, false)
 
 // Parses one record (no line break) into its fields.
 def parseLine(line: String): List<String> = csvFields(line, 0, String#byteLength(line))
@@ -198,7 +214,7 @@ def format(rows: List<List<String>>): String =
 // `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
 def decodeCsv(text: String): List<'a> where JsonForm<'a> = {
   // Excel puts this mark in front of UTF-8.
-  val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text)
+  val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text, true)
   if(isEmpty(rows)) []
   else fromRows(map(head(rows))((name) => trim(name)), map(tail(rows))((row) => map(row)((cell) => JStr(cell))), true)
 }
@@ -209,13 +225,27 @@ private def csvCell(json: Json): String = json match {
   case other => stringify(other)
 }
 
-// The CSV text for records, with their names of the parts in the first row.
+// A map can present the same keys in a different order for every row.
+private def csvRow(names: List<String>, members: Map<String, Json>, row: Int): List<String> = {
+  val cells = map(names)((name) => {
+    if(!Map#containsKey(members, name)) __fail("row #{row}: missing column #{name}")
+    csvCell(members[name])
+  })
+  if(Map#size(members) > size(names)) {
+    foreach(name in Map#keys(members)) {
+      if(!contains(names, name)) __fail("row #{row}: extra column #{name}")
+    }
+  }
+  cells
+}
+
+// The first value sets the column names and their order for the whole file.
 def encodeCsv(values: List<'a>): String where JsonForm<'a> = {
   val rows: Array<List<String>> = Array#empty()
   foreach(value in values) toJson(value) match {
     case JObj(members) => {
       if(rows.isEmpty()) rows.push(Map#keys(members))
-      rows.push(map(Map#keys(members))((name) => csvCell(members[name])))
+      rows.push(csvRow(rows[0], members, rows.size()))
     }
     case _ => __fail("only records have columns")
   }

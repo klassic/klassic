@@ -308,6 +308,58 @@ fn windows_generational_emits_a_json_summary() {
     assert_cycle_events(&stderr);
 }
 
+/// Hold every worker slot until all checks have run. The limit is
+/// independent of the number of processors and the order threads start.
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn parallel_work_recovers_when_all_thread_slots_are_in_use() {
+    let source = r#"
+        import std.parallel
+        import std.result.{attempt}
+        mutable release = false
+        mutable i = 0
+        while(i < 63) {
+          thread(() => { while(!release) sleep(10) })
+          i += 1
+        }
+        if(!isEmpty(CommandLine#args())) thread(() => println("unexpected"))
+        println(attempt(() => thread(() => println("unexpected"))))
+        val seen = Array#new(4, 0)
+        val result = [0, 2].parallelMap((start) => {
+          [start, start + 1].parallelMap((n) => {
+            seen[n] = seen[n] + 1
+            n * 3
+          }, 2)
+        }, 2)
+        println(result)
+        println(Array#toList(seen))
+        println(attempt(() => [1, 2].parallelMap((n) => if(n == 2) __fail("bad item") else n, 2)))
+        release = true
+    "#;
+    let input = write_source("parallel_capacity", source);
+    let output = temp_path("parallel_capacity", "exe");
+    let result = build(&["--gc=generational"], &input, &output);
+    let _ = fs::remove_file(input);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let timeout = Some(std::time::Duration::from_secs(60));
+    let handled = run_built(&output, &[], timeout);
+    let unhandled = run_built(&output, &["unhandled"], timeout);
+    let _ = fs::remove_file(output);
+    assert!(handled.status.success(), "{handled:?}");
+    assert!(handled.stderr.is_empty(), "{handled:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&handled.stdout),
+        "Err(too many threads)\n[[0, 3], [6, 9]]\n[1, 1, 1, 1]\nErr(bad item)\n"
+    );
+    assert_eq!(unhandled.status.code(), Some(1));
+    assert!(unhandled.stdout.is_empty());
+    assert_eq!(unhandled.stderr, b"klassic: too many threads\n");
+}
+
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[test]
 fn windows_mutators_inherit_literal_roots_and_finish_nested_threads() {

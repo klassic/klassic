@@ -56,6 +56,23 @@ println(size(null) + size("four"))   // 4
 A `match` on such a value without an arm for `null` is an error, and so is a test
 for `null` of a value that always is there.
 
+A `match` reads its value once. If a guard changes the variable, later arms
+still match the original value. Use the name bound by the pattern to read it:
+
+```klassic
+mutable current: Int? = 1
+val answer = current match {
+  case null => 0
+  case _ if { current = null; false } => 0
+  case n => n + 1
+}
+println(answer)                     // 2
+println(current)                    // null
+```
+
+In the last arm, `current + 1` is a type error. The same rule applies when
+matching a field such as `person.email` and a guard replaces `person`.
+
 ## Shorter ways
 
 `x ?? other` is `x`, or `other` if `x` is null. `x?.name` and `x?.f()` go on only if

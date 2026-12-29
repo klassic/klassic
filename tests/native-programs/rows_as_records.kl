@@ -1,4 +1,5 @@
 import std.csv.{decodeCsv, encodeCsv}
+import std.json.{fromRows, JStr, JNum}
 import std.date
 import std.decimal
 import std.result.{attempt}
@@ -55,3 +56,19 @@ failure("")
 val none: List<Person> = decodeCsv("")
 println(none)
 println(encodeCsv(none) == "")
+
+record Id { value: Long }
+val ids: List<Id> = decodeCsv("value\n-9223372036854775808\n9223372036854775807\n")
+val numeric: List<Id> = fromRows(["value"], [[JNum(-9223372036854775808L)], [JNum(9223372036854775807L)]], true)
+assert(ids == numeric)
+assert(head(ids).value == -9223372036854775808L)
+assert(head(tail(ids)).value == 9223372036854775807L)
+foreach(s in ["-9223372036854775809", "9223372036854775808"]) {
+  attempt(() => {
+    val bad: List<Id> = fromRows(["value"], [[JStr(s)]], true)
+    bad
+  }) match {
+    case Ok(_) => assert(false)
+    case Err(message) => assert(startsWith(message, "row 1: value needs a whole number"))
+  }
+}

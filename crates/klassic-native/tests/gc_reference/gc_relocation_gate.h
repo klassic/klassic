@@ -24,7 +24,8 @@ static inline uint64_t gc_relocation_gate_locked(RelocationGate *g,RelocationGat
     if(op==GC_RG_CLOSE){g->closed=1;return g->active?GC_RG_WAIT:GC_RG_OK;}
     if(op==GC_RG_CHECK)return g->closed&&!g->active?GC_RG_OK:GC_RG_WAIT;
     if(op==GC_RG_REOPEN){
-        if(!g->closed)return GC_RG_INVALID;if(g->active)return GC_RG_WAIT;
+        if(!g->closed)return GC_RG_INVALID;
+        if(g->active)return GC_RG_WAIT;
         if(g->epoch==UINT64_MAX)return GC_RG_EXHAUSTED;
         g->epoch++;g->closed=0;return GC_RG_OK;
     }

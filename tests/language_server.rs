@@ -282,6 +282,12 @@ fn it_completes_names_and_members() {
         ("val one = 1\n{ val two = 2 }\no|", "\"one\"", "\"two\""),
         ("import util.text.{shout}\ns|", "\"shout\"", "\"__here\""),
         ("import std.l|", "\"list\"", "\"std.list\""),
+        (
+            "val x = 1; import /* note */ util . t|",
+            "\"text\"",
+            "\"util.text\"",
+        ),
+        ("import util . text . {\n  |", "\"shout\"", "\"foldLeft\""),
         ("import std.math.{|", "\"clamp\"", "\"foldLeft\""),
         ("import std.math as M\nM.|", "\"clamp\"", "\"M\""),
         ("val m = Map#g|", "\"Map#getOrElse\"", "\"Set#add\""),
@@ -567,7 +573,11 @@ fn it_refuses_a_name_that_changes_the_program() {
 
 #[test]
 fn it_offers_fixes() {
-    let mut editor = Editor::new("fixes", &[("lib/shapes.kl", SHAPES)]);
+    let shapes = SHAPES.replace(
+        "module lib.shapes",
+        "// geometry\nmodule /* name */ lib . shapes",
+    );
+    let mut editor = Editor::new("fixes", &[("lib/shapes.kl", &shapes)]);
     for (text, title, edit) in [
         (
             "prinltn(1)",
@@ -681,11 +691,22 @@ fn it_shows_parameters_types_and_what_to_import() {
 #[test]
 fn it_sees_changes_that_are_not_saved() {
     let mut editor = Editor::new("unsaved", &[("lib/a.kl", "module lib.a\ndef one() = 1\n")]);
-    let found = editor.problems("main.kl", "import lib.a\nprintln(two())\n");
+    let found = editor.problems("main.kl", "import /* note */ lib . a\nprintln(two())\n");
     assert!(found.contains("undefined variable `two`"));
-    let first = editor.problems("lib/a.kl", "module lib.a\ndef two() = 2\n");
+    let first = editor.problems("lib/a.kl", "// new\nmodule lib.a\ndef two() = 2\n");
     let found = first + &editor.receive();
     assert_eq!(found.matches("\"diagnostics\":[]").count(), 2, "{found}");
+    editor.notify(
+        "textDocument/didClose",
+        &format!(
+            "{{\"textDocument\":{{\"uri\":\"{}\"}}}}",
+            editor.uri("lib/a.kl")
+        ),
+    );
+    let closed = editor.receive();
+    assert!(closed.contains("lib/a.kl"), "{closed}");
+    let restored = editor.receive();
+    assert!(restored.contains("undefined variable `two`"), "{restored}");
     // To a declaration in the standard library.
     let answer = editor.ask("definition", "main.kl", "import std.list\n[1].head|Or(2)");
     assert!(answer.contains("std/list.kl"), "{answer}");

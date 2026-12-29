@@ -5,6 +5,8 @@ pub use few::Few;
 pub mod arguments;
 pub mod format;
 mod habits;
+mod module_paths;
+pub use module_paths::{ModulePaths, import_prefix, module_paths};
 pub mod names;
 pub mod old_records;
 
@@ -1033,6 +1035,44 @@ pub fn parse_inline_expression(name: &str, text: &str) -> Result<Expr, Diagnosti
     parse_source(&source)
 }
 
+/// Whether a file that failed to parse contains an `@test` attribute.
+/// Read tokens so that whitespace and comments between them are allowed,
+/// and examples in strings and comments do not turn a file into a test.
+pub fn has_test_attribute(source: &SourceFile) -> bool {
+    let mut lexer = Lexer::new(source);
+    lexer.skip_escape_validation = true;
+    let mut after_at = false;
+    while lexer.position < lexer.input.len() {
+        let before = lexer.position;
+        match lexer.next_token() {
+            Ok(token) => match token.kind {
+                TokenKind::Identifier(name) if after_at && name == "test" => return true,
+                kind => after_at = matches!(kind, TokenKind::At),
+            },
+            Err(error) if error.is_incomplete() => {
+                // An unclosed literal or comment can swallow a test all
+                // the way to EOF. Recover at the next attribute inside it,
+                // without revisiting any completed comments or strings.
+                let start = error.span.map_or(before, |span| span.start);
+                let Some(at) = lexer.input[start..].find('@') else {
+                    return false;
+                };
+                lexer.position = start + at + 1;
+                after_at = true;
+            }
+            Err(_) => {
+                // A lexical error can precede a test. Skip an offending
+                // character if the lexer did not already consume it.
+                if lexer.position == before {
+                    lexer.bump_char();
+                }
+                after_at = false;
+            }
+        }
+    }
+    false
+}
+
 /// How a string segment ended while scanning literal content.
 enum SegmentEnd {
     /// The closing `"` of the string literal.
@@ -1044,6 +1084,9 @@ enum SegmentEnd {
 struct Lexer<'a> {
     input: &'a str,
     position: usize,
+    /// When looking for attributes after a syntax error, stay inside
+    /// strings even if they contain a malformed escape.
+    skip_escape_validation: bool,
     /// Brace nesting depth for each currently-open `#{ ... }` hole. While
     /// this is non-empty the lexer is inside an interpolation: `{`/`}`
     /// adjust the top depth, and a `}` at depth 0 closes the hole and
@@ -1056,18 +1099,28 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(source: &'a SourceFile) -> Self {
+        Self::from_text(source.text())
+    }
+
+    fn from_text(input: &'a str) -> Self {
         Self {
-            input: source.text(),
+            input,
             position: 0,
+            skip_escape_validation: false,
             interp_braces: Vec::new(),
             interp_raw: Vec::new(),
         }
     }
 
-    fn lex(mut self) -> Result<Vec<Token>, Diagnostic> {
+    fn lex(self) -> Result<Vec<Token>, Diagnostic> {
         // Room for most texts, so that it is not moved again and again. What is
         // not used costs nothing.
         let mut tokens: Vec<Token> = Vec::with_capacity(self.input.len() / 2);
+        self.lex_into(&mut tokens)?;
+        Ok(tokens)
+    }
+
+    fn lex_into(mut self, tokens: &mut Vec<Token>) -> Result<(), Diagnostic> {
         loop {
             let mut token = self.next_token()?;
             // Behind a `.` or a `def` a keyword is a name like any other:
@@ -1091,7 +1144,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        Ok(tokens)
+        Ok(())
     }
 
     fn next_token(&mut self) -> Result<Token, Diagnostic> {
@@ -1617,6 +1670,10 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') if !raw => {
                     self.bump_char();
+                    if self.skip_escape_validation {
+                        self.bump_char();
+                        continue;
+                    }
                     if self.peek_char() == Some('u') {
                         value.push(self.read_unicode_escape()?);
                         continue;
@@ -1902,17 +1959,17 @@ fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
                     span,
                 }),
                 arms: vec![MatchArm {
-                    pattern: only(pattern, &name),
+                    pattern: only(pattern, name),
                     guard: None,
                     body: Expr::Identifier {
-                        name: name.clone(),
+                        name: name.to_owned(),
                         span,
                     },
                     span,
                 }],
                 span,
             }),
-            name,
+            name: name.to_owned(),
             span,
         })
         .collect()
@@ -1954,15 +2011,47 @@ fn each_combination(
     Ok(combinations.into_iter().map(whole).collect())
 }
 
-fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
+fn pattern_variables<'a>(pattern: &'a Pattern, names: &mut Vec<(&'a str, Span)>) {
     match pattern {
         Pattern::Constructor { args, .. } => {
             args.iter().for_each(|arg| pattern_variables(arg, names));
         }
         Pattern::Field { value, .. } => pattern_variables(value, names),
-        Pattern::Variable { name, span } => names.push((name.clone(), *span)),
+        Pattern::Variable { name, span } => names.push((name, *span)),
         _ => {}
     }
+}
+
+/// Each alternative binds its own names, once each. A wildcard binds none.
+fn check_pattern_bindings(patterns: &[Pattern]) -> Result<(), Diagnostic> {
+    let mut names = Vec::new();
+    let mut alternatives = Vec::new();
+    for pattern in patterns {
+        let start = names.len();
+        pattern_variables(pattern, &mut names);
+        if patterns.len() == 1 && names.len() < 2 {
+            return Ok(());
+        }
+        let mut own = klassic_span::collections::HashSet::default();
+        for &(name, span) in &names[start..] {
+            if !own.insert(name) {
+                return Err(Diagnostic::parse(span, format!("`{name}` is bound twice")));
+            }
+        }
+        if patterns.len() > 1 {
+            alternatives.push(own);
+        }
+    }
+    // The body can count on every name, whichever pattern matched.
+    for own in alternatives {
+        if let Some((name, span)) = names.iter().find(|(name, _)| !own.contains(name)) {
+            return Err(Diagnostic::parse(
+                *span,
+                format!("`{name}` has to be bound in each of these patterns; or use `_`"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `body` with the names of the taken apart parameters declared before it.
@@ -3171,28 +3260,7 @@ impl Parser {
                 _ => return Err(Diagnostic::parse(self.peek().span, "expected `case`")),
             }
             let patterns = self.parse_pattern()?;
-            if patterns.len() > 1 {
-                let mut names = Vec::new();
-                for pattern in &patterns {
-                    pattern_variables(pattern, &mut names);
-                }
-                // The body can count on every name, whichever pattern matched.
-                for pattern in &patterns {
-                    let mut own = Vec::new();
-                    pattern_variables(pattern, &mut own);
-                    let missing = names
-                        .iter()
-                        .find(|(name, _)| !own.iter().any(|(known, _)| known == name));
-                    if let Some((name, span)) = missing {
-                        return Err(Diagnostic::parse(
-                            *span,
-                            format!(
-                                "`{name}` has to be bound in each of these patterns; or use `_`"
-                            ),
-                        ));
-                    }
-                }
-            }
+            check_pattern_bindings(&patterns)?;
             let guard = if matches!(self.peek().kind, TokenKind::If) {
                 self.bump();
                 Some(self.parse_expression()?)
@@ -3394,8 +3462,16 @@ impl Parser {
     fn parse_record_pattern(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
         let (name, start) = self.expect_identifier()?;
         let mut fields = Vec::new();
+        let mut seen = klassic_span::collections::HashSet::default();
         let end = self.parse_record_fields(|parser| {
             let (field, at) = parser.expect_identifier()?;
+            // In `Point { x; x }` the repeated field is the more specific error.
+            if !seen.insert(field.clone()) {
+                return Err(Diagnostic::parse(
+                    at,
+                    format!("the field `{field}` is here twice"),
+                ));
+            }
             let values = if matches!(parser.peek().kind, TokenKind::Assign) {
                 parser.bump();
                 parser.consume_separators();
@@ -3512,16 +3588,15 @@ impl Parser {
         ) || self.record_ahead(at)
     }
 
-    /// The span of `...`, which the lexer reads as three dots.
-    fn expect_ellipsis(&mut self) -> Result<Span, Diagnostic> {
-        let mut span = self.peek().span;
+    /// The lexer reads `...` as three dots.
+    fn expect_ellipsis(&mut self) -> Result<(), Diagnostic> {
         for _ in 0..3 {
             if !matches!(self.peek().kind, TokenKind::Dot) {
                 return Err(Diagnostic::parse(self.peek().span, "expected `...`"));
             }
-            span = span.merge(self.bump().span);
+            self.bump();
         }
-        Ok(span)
+        Ok(())
     }
 
     /// `[]`, `[a, b]` for a list of just these elements, or `[a, ...rest]`
@@ -3542,15 +3617,12 @@ impl Parser {
                 ));
             }
             if matches!(self.peek().kind, TokenKind::Dot) {
-                let dots = self.expect_ellipsis()?;
+                self.expect_ellipsis()?;
                 let (name, span) = self.expect_identifier()?;
                 rest = Some(if name == "_" {
                     Pattern::Wildcard { span }
                 } else {
-                    Pattern::Variable {
-                        name,
-                        span: dots.merge(span),
-                    }
+                    Pattern::Variable { name, span }
                 });
             } else {
                 elements.push(self.parse_pattern()?);
@@ -3951,13 +4023,7 @@ impl Parser {
                 "only names, and tuples and records of names, can stand here; use `match`",
             ));
         }
-        let mut names = Vec::new();
-        pattern_variables(&pattern, &mut names);
-        for (position, (name, span)) in names.iter().enumerate() {
-            if names[..position].iter().any(|(earlier, _)| earlier == name) {
-                return Err(Diagnostic::parse(*span, format!("`{name}` is bound twice")));
-            }
-        }
+        check_pattern_bindings(std::slice::from_ref(&pattern))?;
         Ok(Binding::Parts(pattern))
     }
 
@@ -7904,6 +7970,30 @@ mod tests {
                 assert!(matches!(expressions[1], Expr::Assign { .. }));
             }
             other => panic!("unexpected program: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pattern_cannot_bind_the_same_name_twice() {
+        for program in [
+            "val (x, x) = (1, 2)",
+            "(1, 2) match { case (x, x) => 0 }",
+            "v match { case Some((x, Pair(1, x))) => 0 }",
+            "v match { case Point { x; y = x } => 0 }",
+            "v match { case #Point(x, x) => 0 }",
+            "v match { case [x, x] => 0 }",
+            "v match { case [x, ...x] => 0 }",
+            "v match { case A(x) | B(x, x) => 0 }",
+            "v match { case (x, None | Some(x)) => 0 }",
+        ] {
+            let error = parse_source(&SourceFile::new("test.kl", program)).expect_err(program);
+            assert_eq!(error.message, "`x` is bound twice", "{program}");
+            let start = program.rfind('x').unwrap();
+            assert_eq!(
+                error.span,
+                Some(super::Span::new(start, start + 1)),
+                "{program}"
+            );
         }
     }
 

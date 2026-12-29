@@ -17,7 +17,7 @@ use super::{
 
 /// A name, or a field read from one: `p.address.street`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Place {
+pub(super) struct Place {
     /// The number of the binding.
     binding: u32,
     mutable: bool,
@@ -34,6 +34,11 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    /// Go on where the place matched a non-null pattern.
+    pub(super) fn assume_present(&mut self, place: &Option<Place>) {
+        self.present.extend(place.iter().cloned());
+    }
+
     /// What is known where two ways meet.
     pub(super) fn meet(self, other: Self) -> Self {
         match (self.dead, other.dead) {
@@ -133,7 +138,7 @@ fn assigned_around(expr: &Expr, declared: &mut Vec<String>, names: &mut HashSet<
 impl TypeChecker {
     /// The place `expr` reads, if what it holds stays the same until an
     /// assignment that the checker sees.
-    fn place(&self, expr: &Expr) -> Option<Place> {
+    pub(super) fn place(&self, expr: &Expr) -> Option<Place> {
         match expr {
             Expr::Identifier { name, .. } => {
                 let binding = self.lookup(name)?;
@@ -198,10 +203,30 @@ impl TypeChecker {
         self.forget_places(&assigned);
     }
 
-    /// Go on where `expr` was found not to be `null`.
-    pub(super) fn assume_present(&mut self, expr: &Expr) {
-        let place = self.place(expr);
-        self.flow.present.extend(place);
+    /// A failed guard can change a variable even though the next pattern
+    /// still matches the original value. Keep narrowing the pattern binding,
+    /// but stop narrowing the place if its root was reassigned.
+    pub(super) fn check_match_guard(
+        &mut self,
+        guard: &Expr,
+        fallthrough: &mut Flow,
+        subject: &mut Option<Place>,
+    ) -> Result<(), Diagnostic> {
+        self.guard_writes.push(HashSet::default());
+        let ty = self.infer_expr(guard);
+        let writes = self.guard_writes.pop().expect("checking a guard");
+        self.unify(ty?, Type::Bool, guard.span())?;
+        self.assume(guard, true);
+        fallthrough
+            .present
+            .retain(|place| !writes.contains(&place.binding));
+        if subject
+            .as_ref()
+            .is_some_and(|place| writes.contains(&place.binding))
+        {
+            *subject = None;
+        }
+        Ok(())
     }
 
     fn forget_places(&mut self, names: &HashSet<String>) {
@@ -253,6 +278,9 @@ impl TypeChecker {
             fields: Vec::new(),
         };
         let shared = binding.shared;
+        for writes in &mut self.guard_writes {
+            writes.insert(place.binding);
+        }
         self.flow
             .present
             .retain(|known| known.binding != place.binding);

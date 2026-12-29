@@ -5,6 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../src/json.rs"]
+#[allow(dead_code)]
+mod json;
+
 /// A directory with these files, removed when the test is done.
 struct Project(PathBuf);
 
@@ -46,6 +50,21 @@ impl Project {
 
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    // Read the original bytes. Normalizing path separators would also
+    // replace the backslashes in JSON escapes.
+    fn test_json(&self, args: &[&str], code: i32) -> json::Json {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(self.path())
+            .args(["test", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        json::Json::parse(&stdout).expect("one JSON report")
     }
 }
 
@@ -354,6 +373,210 @@ fn test_runs_each_test_on_its_own() {
     // Outside `klassic test` a test is a function that nobody calls.
     let (code, out, _) = project.run(&["calc.kl"]);
     assert_eq!((code, out.as_str()), (Some(0), ""));
+}
+
+#[test]
+fn test_discovers_attributes_with_whitespace_and_comments() {
+    let project = Project::new(
+        "test-attributes",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            ("b.kl", "@ test def fails_space() = assert(false)\n"),
+            (
+                "c.kl",
+                "@/*note*/test def fails_comment() = assert(false)\n",
+            ),
+            ("d.kl", "// @test\n/* @ test */\ndef unfinished(\n"),
+            ("e.kl", "val example = \"@test\"\ndef unfinished(\n"),
+            ("f.kl", "def unfinished(\n"),
+            ("g.kl", "val x = \"\\q @test\"\n"),
+        ],
+    );
+    for args in [
+        &["test"][..],
+        &["test", "--name", "fails"],
+        &["test", "--coverage"],
+    ] {
+        let (code, out, errors) = project.run(args);
+        assert_eq!((code, errors.as_str()), (Some(1), ""), "{args:?}: {out}");
+        assert!(out.contains("  FAIL  fails_space\n"), "{out}");
+        assert!(out.contains("  FAIL  fails_comment\n"), "{out}");
+        let passes = usize::from(!args.contains(&"--name"));
+        assert!(
+            out.contains(&format!("{passes} passed, 2 failed\n")),
+            "{out}"
+        );
+        assert_eq!(
+            out.contains("Lines run by the tests:"),
+            args.contains(&"--coverage")
+        );
+    }
+}
+
+#[test]
+fn test_reports_broken_test_files() {
+    let project = Project::new(
+        "test-attribute-errors",
+        &[
+            ("a.kl", "@ test def unfinished(\n"),
+            ("b.kl", "@/*note*/test def broken() = \"unfinished\n"),
+            ("c.kl", "val x = $\n@test def another() = ()\n"),
+            ("d.kl", "val x = \"\\q\"\n@ test def after_escape() = ()\n"),
+        ],
+    );
+    let (code, out, errors) = project.run(&["test"]);
+    assert_eq!(code, Some(1));
+    assert!(out.contains("4 files do not compile"), "{out}");
+    for path in ["a.kl:", "b.kl:", "c.kl:", "d.kl:"] {
+        assert!(errors.contains(path), "{errors}");
+    }
+    assert!(errors.contains("unsupported escape sequence"), "{errors}");
+}
+
+#[test]
+fn test_does_not_pass_when_an_unclosed_token_hides_a_test() {
+    let project = Project::new(
+        "test-unclosed",
+        &[
+            ("a.kl", "@test def passing() = ()\n"),
+            (
+                "b.kl",
+                "val label = \"unfinished\n@test def fails() = assert(false)\n",
+            ),
+            (
+                "c.kl",
+                "/* unfinished\n@ /* gap */ test def fails() = assert(false)\n",
+            ),
+            ("d.kl", "/* @test */\nval label = \"unfinished\n"),
+        ],
+    );
+    let result = project.test_json(&[], 1);
+    assert_eq!(result.at(&["ok"]), &json::Json::Bool(false));
+    assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+    let json::Json::Array(errors) = result.at(&["buildErrors"]) else {
+        panic!("{result}");
+    };
+    assert_eq!(errors.len(), 2, "{result}");
+    for path in ["b.kl", "c.kl"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.at(&["file"]).as_str() == Some(path)),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_json_keeps_failures_and_build_errors_distinct() {
+    use json::Json;
+    let project = Project::new(
+        "json-tests",
+        &[
+            (
+                "a.kl",
+                "@test def passes() = ()\n@test def fails() = { println(\"\\\"oops\\\"\\nline\"); assert(false) }\n",
+            ),
+            ("b.kl", "@test def broken() = nope\n"),
+        ],
+    );
+    let run = |args: &[&str], code| project.test_json(args, code);
+    for args in [&[][..], &["--coverage"]] {
+        let result = run(args, 1);
+        assert_eq!(result.at(&["ok"]), &Json::Bool(false));
+        assert_eq!(result.at(&["passed"]).as_index(), Some(1));
+        assert_eq!(result.at(&["failed"]).as_index(), Some(1));
+        let Json::Array(tests) = result.at(&["tests"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(tests.len(), 2);
+        assert_eq!(tests[0].at(&["name"]).as_str(), Some("passes"));
+        assert_eq!(tests[0].at(&["passed"]), &Json::Bool(true));
+        assert_eq!(tests[1].at(&["name"]).as_str(), Some("fails"));
+        assert!(
+            tests[1]
+                .at(&["failure"])
+                .as_str()
+                .unwrap()
+                .starts_with("\"oops\"\nline\n")
+        );
+        let Json::Array(errors) = result.at(&["buildErrors"]) else {
+            panic!("{result}")
+        };
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].at(&["file"]).as_str(), Some("b.kl"));
+        assert!(
+            errors[0]
+                .at(&["message"])
+                .as_str()
+                .unwrap()
+                .contains("nope")
+        );
+    }
+    let filtered = run(&["--name", "passes"], 0);
+    assert_eq!(filtered.at(&["ok"]), &Json::Bool(true));
+    assert_eq!(filtered.at(&["failed"]).as_index(), Some(0));
+    let empty = run(&["--name", "nothing"], 1);
+    assert!(empty.at(&["error"]).as_str().unwrap().contains("nothing"));
+    assert_eq!(empty.at(&["tests"]), &Json::Array(vec![]));
+    let missing = run(&["missing.kl"], 1);
+    assert_eq!(missing.at(&["ok"]), &Json::Bool(false));
+}
+
+#[test]
+fn minimum_coverage_checks_entire_lines_and_untested_files() {
+    let project = Project::new(
+        "minimum-coverage",
+        &[
+            (
+                "calc.kl",
+                "def choose(n: Int): Int = if(n == 0) 1 else 2\ndef unused(): Int = 3\n\
+             @test def yes() = assert(choose(0) == 1)\n@test def no() = assert(choose(1) == 2)\n",
+            ),
+            ("empty.kl", "@test def empty() = ()\n"),
+            ("script.kl", "println(1)\n"),
+            ("bad.kl", "@test def bad() = assert(false)\n"),
+        ],
+    );
+    let (code, text, _) = project.run(&["test", "--min-coverage", "50", "calc.kl"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        text.contains("1 of 2 (50%)") && text.contains("meets the minimum of 50%"),
+        "{text}"
+    );
+    let (code, _, errors) = project.run(&["test", "--min-coverage", "51", "calc.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("at least 51%"), "{errors}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--name",
+        "yes",
+        "--json",
+        "--min-coverage",
+        "1",
+        "calc.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    let result = json::Json::parse(&text).unwrap();
+    let coverage = result.at(&["coverage"]);
+    assert_eq!(coverage.at(&["minimum"]).as_index(), Some(1));
+    assert_eq!(coverage.at(&["meetsMinimum"]), &json::Json::Bool(false));
+    assert_eq!(coverage.at(&["percent"]).as_index(), Some(0));
+    assert!(text.contains("\"missed\":[2],\"partial\":[1]"), "{text}");
+    let (code, text, _) = project.run(&[
+        "test",
+        "--min-coverage",
+        "1",
+        "--json",
+        "calc.kl",
+        "script.kl",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("\"untested\":[\"script.kl\"]"), "{text}");
+    let minimum = |value: &str, file: &str| project.run(&["test", "--min-coverage", value, file]).0;
+    assert_eq!(minimum("1", "empty.kl"), Some(1));
+    assert_eq!(minimum("0", "empty.kl"), Some(0));
+    assert_eq!(minimum("0", "bad.kl"), Some(1));
 }
 
 #[test]
@@ -699,6 +922,242 @@ fn modules_come_from_packages() {
 }
 
 #[test]
+fn git_packages_are_checked_before_reuse() {
+    let project = Project::new(
+        "package-integrity",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n\
+                 local = { path = \"../local\" }\n",
+            ),
+            (
+                "app/main.kl",
+                "import text\nimport local\nprintln(greeting() + suffix())\n",
+            ),
+            (
+                "text/klassic.toml",
+                "[dependencies]\nbase = { git = \"../base\", version = \"1\" }\n",
+            ),
+            (
+                "text/text.kl",
+                "module text\nimport base\ndef greeting(): String = hello()\n",
+            ),
+            (
+                "base/base.kl",
+                "module base\ndef hello(): String = \"hi\"\n",
+            ),
+            (
+                "local/local.kl",
+                "module local\ndef suffix(): String = \"!\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("base"), "v1.0.0");
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    let locked = ["fetch", "--locked"];
+    let good = |args: &[&str]| {
+        let (code, out, errors) = run(args);
+        assert_eq!((code, errors.as_str()), (Some(0), ""), "{args:?}: {out}");
+        out
+    };
+    good(&["fetch"]);
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let cached = |file: &str| {
+        fs::read_dir(root.join("app/.klassic/packages"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join(file))
+            .find(|file| file.is_file())
+            .unwrap()
+    };
+    let text = cached("text.kl");
+    let base = cached("base.kl");
+    let check = ["check", "main.kl"];
+    let rejected = |name: &str| {
+        for args in [&locked, &check] {
+            let (code, _, errors) = run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(errors.contains(&format!("package `{name}`")), "{errors}");
+            assert!(errors.contains("klassic fetch"), "{errors}");
+        }
+        assert_eq!(fs::read(&lock).unwrap(), before);
+    };
+
+    // Intact caches remain usable without either repository. A path
+    // dependency, unlike a checkout, can always be changed.
+    fs::rename(root.join("base"), root.join("base-away")).unwrap();
+    fs::rename(root.join("text"), root.join("text-away")).unwrap();
+    fs::write(
+        root.join("local/local.kl"),
+        "module local\ndef suffix(): String = \"?\"\n",
+    )
+    .unwrap();
+    good(&locked);
+    assert_eq!(good(&["main.kl"]), "hi?\n");
+
+    let original = fs::read_to_string(&text).unwrap();
+    let changed = original.replace("hello()", "\"bye!\" ");
+    fs::write(&text, &changed).unwrap();
+    rejected("text");
+    assert_eq!(fs::read_to_string(&text).unwrap(), changed);
+    fs::write(&text, original).unwrap();
+
+    let original = fs::read(&base).unwrap();
+    fs::remove_file(&base).unwrap();
+    rejected("base");
+    assert!(!base.exists());
+    fs::write(&base, original).unwrap();
+
+    let extra = base.with_file_name("extra.kl");
+    fs::write(&extra, "module extra\n").unwrap();
+    rejected("base");
+    fs::remove_file(&extra).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("local/local.kl"), &extra).unwrap();
+        rejected("base");
+        fs::remove_file(&extra).unwrap();
+    }
+    good(&locked);
+    good(&check);
+}
+
+#[test]
+fn old_package_caches_are_compared_to_the_pinned_checkout() {
+    let project = Project::new(
+        "old-package-cache",
+        &[
+            (
+                "app/klassic.toml",
+                "[dependencies]\ntext = { git = \"../text\", rev = \"v1\" }\n",
+            ),
+            ("app/main.kl", "import text\nprintln(message())\n"),
+            (
+                "text/text.kl",
+                "module text\ndef message(): String = \"old\"\n",
+            ),
+        ],
+    );
+    let root = project.path();
+    commit(&root.join("text"), "v1");
+    let run = |args: &[&str]| project.run_in("app", args);
+    assert_eq!(run(&["fetch"]).0, Some(0));
+    let first = |directory: &str| {
+        fs::read_dir(root.join("app/.klassic").join(directory))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
+    let package = first("packages");
+    let source = package.join("text.kl");
+    let receipt = first("checksums");
+    let lock = root.join("app/klassic.lock");
+    let before = fs::read(&lock).unwrap();
+    let locked = ["fetch", "--locked"];
+
+    // The checkout predates checksums. Even if the tag has moved, only
+    // the exact commit in the lock file can supply the initial checksum.
+    fs::remove_file(&receipt).unwrap();
+    let ignore = root.join("app/.klassic/.gitignore");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+    fs::write(&ignore, "*\n!README.md\n").unwrap();
+    fs::write(
+        root.join("text/text.kl"),
+        "module text\ndef message(): String = \"new\"\n",
+    )
+    .unwrap();
+    commit(&root.join("text"), "v1");
+    let (code, _, errors) = run(&["check", "main.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(0), "{errors}");
+    assert!(receipt.is_file());
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n!README.md\n");
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+
+    // A malformed checksum cannot supply evidence of an intact checkout.
+    fs::write(&receipt, "truncated").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("invalid checksum"), "{errors}");
+
+    // Never accept or replace a local edit when migrating.
+    fs::remove_file(&receipt).unwrap();
+    fs::write(&source, "local changes").unwrap();
+    let (code, _, errors) = run(&locked);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("klassic fetch"), "{errors}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "local changes");
+    assert!(!receipt.exists());
+    fs::rename(&package, root.join("saved")).unwrap();
+    assert_eq!(run(&locked).0, Some(0));
+    assert_eq!(run(&["main.kl"]).1, "old\n");
+    assert_eq!(fs::read(&lock).unwrap(), before);
+}
+
+#[test]
+fn repeated_manifest_tables_are_rejected_before_writing() {
+    let project = Project::new(
+        "repeated-tables",
+        &[
+            ("a/a.kl", "module a\n"),
+            ("b/b.kl", "module b\n"),
+            ("klassic.lock", "# keep this lock\n"),
+        ],
+    );
+    let file = project.path().join("klassic.toml");
+    let lock = project.path().join("klassic.lock");
+    for (table, line, manifest) in [
+        (
+            "dependencies",
+            3,
+            "[dependencies]\r\na = { path = \"a\" }\r\n[ dependencies ] # more\r\nb = { path = \"b\" }\r\n",
+        ),
+        (
+            "package",
+            4,
+            "[package]\nname = \"app\"\n[dependencies]\n[package]\nmain = \"a/a.kl\"\n",
+        ),
+    ] {
+        fs::write(&file, manifest).unwrap();
+        for args in [
+            &["fetch"][..],
+            &["add", "a", "--path", "a"],
+            &["remove", "b"],
+        ] {
+            let (code, _, errors) = project.run(args);
+            assert_eq!(code, Some(1), "{args:?}: {errors}");
+            assert!(
+                errors.ends_with(&format!(
+                    "klassic.toml:{line}: table `[{table}]` is here twice\n"
+                )),
+                "{errors}"
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), manifest);
+            assert_eq!(fs::read_to_string(&lock).unwrap(), "# keep this lock\n");
+        }
+    }
+    fs::write(
+        &file,
+        "[dependencies]\r\n# keep this comment\r\nb = { path = \"b\" }\r\n",
+    )
+    .unwrap();
+    fs::remove_file(&lock).unwrap();
+    let (code, _, errors) = project.run(&["remove", "b"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "[dependencies]\r\n# keep this comment\r\n"
+    );
+}
+
+#[test]
 fn mistakes_in_a_manifest_have_a_place() {
     let project = Project::new(
         "manifest",
@@ -771,6 +1230,35 @@ program.kl:21:1: warning: nothing uses `top`; name it `_top` if that is meant
         "lost.kl:2:3: warning: nothing uses this value; `put` changes nothing, it answers with \
          a new value\n"
     );
+}
+
+#[test]
+fn module_discovery_uses_klassic_tokens() {
+    let project = Project::new(
+        "import-tokens",
+        &[
+            ("util/mark.kl", MARK_MODULE),
+            (
+                "util/text.kl",
+                "// library\nmodule /* header */ util.text\nimport\tutil.mark\ndef shout(s: String) = marked(s) + \"!\"\n",
+            ),
+            ("bad.kl", "module bad\ndef broken = "),
+            (
+                "main.kl",
+                "/*\nimport bad\n*/\nval s = \"\"\"\nimport bad\n\"\"\"\nimport /* one */ util . text . {shout}; import\tutil.mark as M\nprintln(M.marked(shout(\"hey\")))\n",
+            ),
+            ("cycle.kl", "module cycle\nimport /* back */ other\n"),
+            ("other.kl", "module other\nimport\tcycle\n"),
+        ],
+    );
+    let (code, _, errors) = project.run(&["check", "util/text.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    let (code, output, errors) = project.run(&["main.kl"]);
+    assert_eq!(code, Some(0), "{errors}");
+    assert_eq!(output, "hey?!?\n");
+    let (code, _, errors) = project.run(&["check", "cycle.kl"]);
+    assert_eq!(code, Some(1));
+    assert!(errors.contains("import cycle"), "{errors}");
 }
 
 /// A module means its own variables, types and classes, whatever the program
@@ -1200,6 +1688,159 @@ fn versions_of_packages_fit_together() {
     assert_eq!(good(&["main.kl"]), "2.0 b2.0\n");
     assert!(bad(&["remove", "other"]).contains("names no package `other`"));
     assert!(bad(&["add", "x", "--git", "../nowhere"]).starts_with("error: ../nowhere: "));
+}
+
+#[test]
+fn build_output_refuses_to_replace_any_input() {
+    let project = Project::new(
+        "build-inputs",
+        &[
+            (
+                "klassic.toml",
+                "[package]\nname = \"Demo\"\nmain = \"main.kl\"\n",
+            ),
+            ("klassic.lock", "# keep this lock\n"),
+            (
+                "main.kl",
+                "import lib.hello\nprintln(hello() + Map#keys(Dir#embedded(\"assets\")))\n",
+            ),
+            (
+                "lib/hello.kl",
+                "module lib.hello\nimport lib.message\ndef hello() = message()\n",
+            ),
+            (
+                "lib/message.kl",
+                "module lib.message\ndef message() = FileInput#embedded(\"note.txt\")\n",
+            ),
+            ("lib/note.txt", "hello"),
+            // An adjacent import does not need to parse this manifest.
+            ("lib/klassic.toml", "[unfinished"),
+            ("assets/data.txt", "keep"),
+        ],
+    );
+    let picture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/gui/checks.png");
+    fs::copy(picture, project.path().join("picture.png")).unwrap();
+    fs::hard_link(project.path().join("main.kl"), project.path().join("alias")).unwrap();
+    let refuses = |args: &[&str], output: &str| {
+        let path = project.path().join(output);
+        let saved = fs::read(&path).unwrap();
+        let (code, _, error) = project.run(&[args, &["-o", output]].concat());
+        assert_eq!(fs::read(&path).unwrap(), saved, "{output}");
+        assert_eq!(code, Some(1), "{output}: {error}");
+        assert!(
+            error.contains("refusing to overwrite build input") && error.contains(output),
+            "{error}"
+        );
+    };
+    for output in [
+        "./main.kl",
+        "lib/../main.kl",
+        "lib/hello.kl",
+        "lib/message.kl",
+        "lib/note.txt",
+        "lib/klassic.toml",
+        "assets/data.txt",
+        "alias",
+    ] {
+        refuses(&["build", "main.kl"], output);
+    }
+    refuses(&["build"], "main.kl");
+    refuses(&["build"], "klassic.toml");
+    refuses(&["build"], "klassic.lock");
+    refuses(&["build", "main.kl"], "klassic.toml");
+    refuses(&["build", "main.kl"], "klassic.lock");
+    refuses(
+        &[
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "build",
+            "--icon",
+            "picture.png",
+            "main.kl",
+        ],
+        "picture.png",
+    );
+    #[cfg(unix)]
+    {
+        let link = project.path().join("linked");
+        std::os::unix::fs::symlink("main.kl", &link).unwrap();
+        let saved = fs::read(&link).unwrap();
+        let (code, _, error) = project.run(&["build", "main.kl", "-o", "linked"]);
+        assert_eq!(code, Some(1));
+        assert!(error.contains("linked"), "{error}");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(link).unwrap(), saved);
+    }
+}
+
+#[test]
+fn build_output_replaces_only_a_finished_executable() {
+    let project = Project::new(
+        "build-publish",
+        &[("main.kl", "println(1)\n"), ("program", "previous")],
+    );
+    let output = project.path().join("program");
+    let previous = project.path().join("old");
+    fs::hard_link(&output, &previous).unwrap();
+    for _ in 0..2 {
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(0), "{errors}");
+        assert_eq!(fs::read(&previous).unwrap(), b"previous");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            output.metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    let saved = fs::read(&output).unwrap();
+    #[cfg(windows)]
+    {
+        // Force a rename failure after the entire replacement was written.
+        use std::os::windows::fs::OpenOptionsExt;
+        let _in_use = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&output)
+            .unwrap();
+        let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+        assert_eq!(code, Some(1), "{errors}");
+        assert!(errors.contains("program"), "{errors}");
+        assert_eq!(fs::read(&output).unwrap(), saved);
+    }
+    fs::write(project.path().join("main.kl"), "println(1 + true)\n").unwrap();
+    let (code, _, errors) = project.run(&["build", "main.kl", "-o", "program"]);
+    assert_eq!(code, Some(1), "{errors}");
+    assert_eq!(fs::read(output).unwrap(), saved);
+    assert_eq!(fs::read_dir(project.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn build_output_keeps_the_previous_app_when_a_resource_fails() {
+    let project = Project::new(
+        "build-app",
+        &[
+            ("main.kl", "println(1)\n"),
+            ("Demo.app/Contents/MacOS/Demo", "old image"),
+            ("Demo.app/Contents/Info.plist/unrelated", "keep"),
+        ],
+    );
+    let (code, _, error) = project.run(&[
+        "--target",
+        "aarch64-apple-darwin",
+        "build",
+        "--windowed",
+        "main.kl",
+        "-o",
+        "Demo",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(error.contains("Demo.app/Contents/Info.plist"), "{error}");
+    let bin = project.path().join("Demo.app/Contents/MacOS");
+    assert_eq!(fs::read(bin.join("Demo")).unwrap(), b"old image");
+    assert_eq!(fs::read_dir(bin).unwrap().count(), 1);
 }
 
 /// `--windowed` and `--icon`, or `klassic.toml`, make an application.

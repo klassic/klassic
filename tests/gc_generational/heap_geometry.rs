@@ -182,6 +182,9 @@ fn an_array_of_five_million_strings_survives_old_marking() {
 /// Old while a Young collection moves objects.
 #[test]
 fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
+    // Give the first Young trace four million remembered slots in an Old
+    // array to visit. With only the trees, the worker can consistently
+    // finish tracing before the mutator fills the initial semispace.
     let run = || {
         let run = build_and_run_host(
             "allocation_beside_collection",
@@ -194,6 +197,7 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
             "enum Tree { case Leaf; case Node(left: Tree, right: Tree, value: Int) }\n\
              def make(depth: Int): Tree = if(depth == 0) Leaf else Node(make(depth - 1), make(depth - 1), depth)\n\
              def sum(t: Tree): Int = t match { case Leaf => 0; case Node(l, r, v) => v + sum(l) + sum(r) }\n\
+             val roots = Array#new(4000000, make(15))\n\
              val more = range(0, 64).map((n) => make(15))\n\
              val kept = make(20)\n\
              val arrays: Array<Array<Tree>> = Array#empty()\n\
@@ -206,11 +210,11 @@ fn allocation_goes_on_while_a_large_tree_is_traced_and_moved() {
                i += 1\n\
              }\n\
              foreach(a in arrays) { total += sum(a[0]) + sum(a[19999]) }\n\
-             println(\"#{total} #{sum(kept)} #{more.size()}\")\n",
+             println(\"#{total} #{sum(kept)} #{more.size()} #{sum(roots[3999999])}\")\n",
         );
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"6199560 2097130 64\n");
+        assert_eq!(run.stdout, b"6199560 2097130 64 65519\n");
         gc_stats(&stderr)["young_extensions"]
     };
     // How far the trace is by then depends on how the threads ran.

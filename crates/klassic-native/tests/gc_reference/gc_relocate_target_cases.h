@@ -84,7 +84,8 @@ static void gc_run_relocate_target_cases(RelocateTarget step){
         case 22:a.q.stage=3;break;case 23:if(op)a.q.destination++;else a.q.cursor=1;break;
         case 24:a.q.destination_limit++;break;case 25:if(op)a.q.stage=1;else a.q.destination=48;break;
         case 26:atomic_store(&a.p.state,GC_PAGE_CLOSED);atomic_store(&a.p.allocated_top,8192);
-            if(op)a.q.destination=8224;expected=GC_TARGET_REFILL;break;
+            if(op)a.q.destination=8224;
+            expected=GC_TARGET_REFILL;break;
         case 27:atomic_store(&a.starts[0],4);break;case 28:a.p.forward_table=0;expected=GC_TARGET_METADATA_REFILL;break;
         case 29:a.p.forward_table++;break;case 30:a.table.cells=0;break;case 31:a.table.cells++;break;
         case 32:a.table.capacity=0;break;case 33:a.table.capacity=UINT64_MAX;break;

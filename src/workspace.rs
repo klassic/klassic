@@ -251,10 +251,10 @@ impl<'a> Workspace<'a> {
         let own = real_path(path);
         let changed = |file: &Path| self.texts.get(&real_path(file)).cloned();
         let text = text_of(self.texts, &own).unwrap_or_default();
-        let header = text
-            .lines()
-            .next()
-            .filter(|line| line.starts_with("module "));
+        let header = klassic_syntax::module_paths(&text)
+            .header
+            .map(|name| format!("module {name}\n"))
+            .unwrap_or_default();
         let mut found = Vec::new();
         for other in self.paths().iter().filter(|other| **other != own) {
             let Some(unit) = self.unit(other) else {
@@ -264,9 +264,11 @@ impl<'a> Workspace<'a> {
                 continue;
             };
             let written = &unit.source.text()[span.start..span.end];
-            let name = written.trim_start_matches("module").trim().to_string();
+            let Some(name) = klassic_syntax::module_paths(written).header else {
+                continue;
+            };
             // The file has to be where an import looks for it.
-            let program = format!("{}\nimport {name}\n", header.unwrap_or_default());
+            let program = format!("{header}import {name}\n");
             let leads_here = find_modules_with(&own, &program, &changed).is_ok_and(|modules| {
                 modules
                     .iter()

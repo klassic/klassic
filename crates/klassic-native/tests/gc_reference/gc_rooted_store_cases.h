@@ -73,7 +73,8 @@ static void gc_run_rooted_store_cases(RootedStorer candidate){
             if(scenario==10&&q.stage==GC_RS_OBSERVE&&!injected){q.observation.byte_offset=8;injected=true;}
             if(scenario==11&&q.stage==GC_RS_ATTEMPT&&q.attempt.stage==2&&!injected){(void)step(NULL,&q,GC_RLOAD_CANCEL);cancelled=true;injected=true;}
             uint64_t r=step(action==GC_RLOAD_HEAP?&f.pool:NULL,&q,action);ticks++;
-            if(r==GC_RLOAD_INVALID||r==GC_RLOAD_RESTART)fprintf(stderr,"store step impl=%u active=%u scenario=%u boundary=%u ticks=%u stage=%llu op=%llu r=%llu child=%llu\n",impl,active,scenario,boundary,ticks,(unsigned long long)q.stage,(unsigned long long)action,(unsigned long long)r,(unsigned long long)q.last);assert(r!=GC_RLOAD_INVALID&&r!=GC_RLOAD_RESTART);
+            if(r==GC_RLOAD_INVALID||r==GC_RLOAD_RESTART)fprintf(stderr,"store step impl=%u active=%u scenario=%u boundary=%u ticks=%u stage=%llu op=%llu r=%llu child=%llu\n",impl,active,scenario,boundary,ticks,(unsigned long long)q.stage,(unsigned long long)action,(unsigned long long)r,(unsigned long long)q.last);
+            assert(r!=GC_RLOAD_INVALID&&r!=GC_RLOAD_RESTART);
             if(q.stage<GC_RS_COMPLETE)assert(atomic_load(&f.ctx.private_producers)>=1);
             if(q.stage==GC_RS_RETRY){
                 retries++;assert(!atomic_load(&f.ctx.access_epoch));

@@ -215,6 +215,7 @@ klassic --target windows-x86_64 build program.kl -o out.exe
 klassic check src                  # report mistakes without running anything
 klassic check --fix src            # add missing imports, correct misspelled names
 klassic test                       # run the @test functions in this directory
+klassic test --json --min-coverage 80 src tests   # CI report and coverage check
 klassic fmt src                    # lay out the source files in the standard way
 klassic doc -o doc src             # describe the modules in Markdown
 klassic doc --search "sort by"     # look something up in the standard library

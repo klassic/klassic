@@ -21,7 +21,9 @@ static void metadata_fixture(MetadataFixture *f,unsigned capacity) {
 static uint64_t metadata_normalize(MetadataFixture *dst,const MetadataFixture *src) {
     uint64_t mask=0;for(unsigned i=0;i<sizeof(metadata_pointers)/8;i++) {
         unsigned char *p=(unsigned char *)dst+metadata_pointers[i];uint64_t v;memcpy(&v,p,8);
-        if(v>=(uintptr_t)src&&v-(uintptr_t)src<sizeof(*src)){v-=(uintptr_t)src;mask|=UINT64_C(1)<<i;memcpy(p,&v,8);}
+        /* The invalid page in two cases is one past the last page.
+         * Rebase that sentinel too, even when the fixtures are adjacent. */
+        if(v>=(uintptr_t)src&&v-(uintptr_t)src<=sizeof(*src)){v-=(uintptr_t)src;mask|=UINT64_C(1)<<i;memcpy(p,&v,8);}
     }return mask;
 }
 static void metadata_copy(MetadataFixture *dst,const MetadataFixture *src) {
@@ -86,7 +88,9 @@ static void gc_run_metadata_cases(MetadataStep step) {
         case 25:a.q.incarnation++;break;case 26:atomic_store(&a.pages[0].state,GC_PAGE_RUN_TAIL);break;
         case 27:a.pages[0].run_head=1;break;case 28:a.pages[0].metadata_leases=UINT64_MAX;expected=GC_ML_EXHAUSTED;break;
         case 29:a.q.page=(uintptr_t)&a.pages[3];break;}
-        metadata_copy(&c,&a);META(op,expected);
+        metadata_copy(&c,&a);
+        if(fault==29)assert(c.q.page==(uintptr_t)&c.pages[3]);
+        META(op,expected);
     }
     for(unsigned fault=0;fault<12;fault++) {
         metadata_fixture(&a,2);assert(step(&a.g,&a.q,0)==0);
@@ -95,7 +99,9 @@ static void gc_run_metadata_cases(MetadataStep step) {
         case 4:a.q.page++;break;case 5:a.q.incarnation++;break;case 6:a.pages[0].metadata_leases=0;break;
         case 7:a.pages[0].incarnation++;break;case 8:a.slots[0].next_free=1;break;case 9:a.slots[0].page=0;break;
         case 10:a.slots[0].incarnation=0;break;case 11:a.slots[0].page=(uintptr_t)&a.pages[3];break;}
-        metadata_copy(&c,&a);META(1,1);
+        metadata_copy(&c,&a);
+        if(fault==11)assert(c.slots[0].page==(uintptr_t)&c.pages[3]);
+        META(1,1);
     }
     if(metadata_vectors){assert(fclose(metadata_vectors)==0);metadata_vectors=NULL;}
     printf("metadata leases %u C/candidate token, retention and reuse cases PASS\n",metadata_cases);

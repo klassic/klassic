@@ -461,7 +461,8 @@ static uint64_t graph_offer_try(MarkGraph *g,MutatorContext *ctx,uint64_t refere
     if(accessed!=GRAPH_ACCESS_READY){assert(!lease.token&&!guard.page);return accessed;}
     *canonical=guard.request.reference;
     uint64_t offered=graph_offer_guarded(g,ctx,&guard,lease);
-    if(offered!=GRAPH_ACCESS_READY)*canonical=0;return offered;
+    if(offered!=GRAPH_ACCESS_READY)*canonical=0;
+    return offered;
 }
 // Coordinator/control callers currently require immediately available capacity.
 static uint64_t graph_offer(MarkGraph *g,MutatorContext *ctx,uint64_t reference){
@@ -638,7 +639,8 @@ static uint64_t graph_audit_roots_mode(MarkGraph *g,MutatorContext *ctx,ThreadRe
         RootWalkItem item={(uintptr_t)walk,walk->lease.serial,0};
         for(;;){
             uint64_t result=g->lifecycle.walk_item(&item,GC_RWI_CAPTURE);
-            if(result==GC_RWI_DONE)break;assert(result==GC_RWI_ITEM&&walk->pending==1);
+            if(result==GC_RWI_DONE)break;
+            assert(result==GC_RWI_ITEM&&walk->pending==1);
             for(unsigned i=0;i<range_count;i++){
                 uint64_t offset=walk->pending_observed>>16;
                 if(offset>=ranges[i].start&&offset<ranges[i].limit){findings++;break;}
@@ -658,7 +660,8 @@ static uint64_t graph_audit_roots_mode(MarkGraph *g,MutatorContext *ctx,ThreadRe
         if(segment->journal){RootLease lease={0};RootChange entry;
             RootJournalRequest q={.registration=(uintptr_t)registration,.lease=(uintptr_t)&lease,.scope=registration->scope,.output=(uintptr_t)&entry,.capacity=1};
             for(;;){metadata_lock(&g->m);uint64_t result=g->lifecycle.journal(&g->root_registry,&q,GC_RJ_CLAIM);metadata_unlock(&g->m);
-                if(result==GC_RJ_EMPTY)break;assert(result==GC_RJ_OK);
+                if(result==GC_RJ_EMPTY)break;
+                assert(result==GC_RJ_OK);
                 assert(g->lifecycle.journal(&g->root_registry,&q,GC_RJ_COPY)==GC_RJ_OK&&q.written==1);
                 uint64_t phase=(entry.phase>>(g->queue.generation*4))&15;
                 if(phase>=1&&phase<=3){graph_offer_leased(g,ctx,participant,&q,&entry.previous);graph_offer_leased(g,ctx,participant,&q,&entry.next);}
@@ -1514,10 +1517,12 @@ static void gc_run_mark_graph(const GraphLifecycle *lifecycle,const GraphRemembe
         metadata_unlock(&g.m);
         assert(graph_worker_call(&g,&owner,GC_WK_POLL)==GC_WK_PARK);
         for(;;){metadata_lock(&g.m);uint64_t result=lifecycle->phase(&g.root_registry,&g.phase_control,GC_MP_ACTIVATE);metadata_unlock(&g.m);
-            if(result==GC_MP_ADVANCED)break;assert(result==GC_MP_WAIT);metadata_yield();}
+            if(result==GC_MP_ADVANCED)break;
+            assert(result==GC_MP_WAIT);metadata_yield();}
         assert(graph_worker_call(&g,&owner,GC_WK_POLL)==GC_WK_PARK);
         for(;;){metadata_lock(&g.m);uint64_t result=lifecycle->phase(&g.root_registry,&g.phase_control,GC_MP_RELEASE);metadata_unlock(&g.m);
-            if(result==GC_MP_MARKING)break;assert(result==GC_MP_WAIT);metadata_yield();}
+            if(result==GC_MP_MARKING)break;
+            assert(result==GC_MP_WAIT);metadata_yield();}
         store_phase=g.root_registry.phase;graph_poll(&g,&owner);
         RootCell cell={0};RootChange changes[2];BufferCursor journal={.entries=(uintptr_t)changes,.capacity=2};
         RootSegment segment={.owner=g.m.ctx.thread_id,.cells=(uintptr_t)&cell,.capacity=1,.journal=(uintptr_t)&journal};
@@ -1584,7 +1589,8 @@ static void gc_run_mark_graph(const GraphLifecycle *lifecycle,const GraphRemembe
         assert(lifecycle->handshake(&g.handshake,NULL,GC_HS_BEGIN)==GC_HS_OK);metadata_unlock(&g.m);
         assert(graph_worker_call(&g,&owner,GC_WK_POLL)==GC_WK_PARK);
         for(;;){metadata_lock(&g.m);uint64_t result=lifecycle->handshake(&g.handshake,NULL,GC_HS_END);metadata_unlock(&g.m);
-            if(result==GC_HS_OK)break;assert(result==GC_HS_INCOMPLETE);metadata_yield();}
+            if(result==GC_HS_OK)break;
+            assert(result==GC_HS_INCOMPLETE);metadata_yield();}
         metadata_lock(&g.m);assert(g.handshake.native==1&&!g.handshake.active);metadata_unlock(&g.m);
         atomic_store_explicit(&g.native_gate,1,memory_order_release);
         graph_poll(&g,&owner);assert(atomic_load(&g.m.ctx.adopted_phase)==store_phase);

@@ -42,7 +42,8 @@ static inline uint64_t gc_pending_mark_cleanup(MetadataLeasePool *pool,PendingMa
         if(!q->current.lease.page||(q->current.lease.page&7)||a->scope.context!=q->context||
             a->scope.incarnation!=q->current.lease.incarnation||!a->scope.held)return GC_RF_INVALID;
         uint64_t result=gc_resolve_access((void *)(uintptr_t)q->current.lease.page,a,GC_RESOLVE_EXIT);
-        if(result==GC_RESOLVE_OK)*a=(ResolveRequest){0};return result;
+        if(result==GC_RESOLVE_OK)*a=(ResolveRequest){0};
+        return result;
     }
     if(!pool||((uintptr_t)pool&7)||a->reference||a->destination||a->scope.context||a->scope.source_offset||a->scope.incarnation||a->scope.held||a->scope.ticket||
         atomic_load_explicit(&ctx->access_epoch,memory_order_acquire))return GC_RF_INVALID;

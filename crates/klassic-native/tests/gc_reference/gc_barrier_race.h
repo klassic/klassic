@@ -39,7 +39,8 @@ static void gc_run_guarded_store_races(GuardedStorer store,SourceAccess access){
 #else
         for(unsigned i=0;i<2;i++)assert(pthread_create(&threads[i],NULL,store_actor,&actors[i])==0);
 #endif
-        while(atomic_load_explicit(&ready,memory_order_acquire)!=2)metadata_yield();atomic_store_explicit(&go,1,memory_order_release);
+        while(atomic_load_explicit(&ready,memory_order_acquire)!=2)metadata_yield();
+        atomic_store_explicit(&go,1,memory_order_release);
 #ifdef _WIN32
         for(unsigned i=0;i<2;i++){assert(WaitForSingleObject(threads[i],30000)==WAIT_OBJECT_0);assert(CloseHandle(threads[i]));}
 #else
