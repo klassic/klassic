@@ -11056,6 +11056,13 @@ impl<M: Machine> Emitter<M> {
                         .map(|slot| slot.offset)
                         .collect();
                     self.asm.spawn_thread(spawn, entry, frame_bytes, &offsets);
+                    let started = self.asm.new_label();
+                    self.asm
+                        .branch(started, BranchKind::CompareNonZero(Reg::X0));
+                    self.emit_raise_text("too many threads");
+                    self.emit_native_output(STDERR_FD, b"klassic: too many threads\n");
+                    self.emit_end_after_failure();
+                    self.asm.bind(started);
                     self.spawned_threads.push(SpawnedThread {
                         entry,
                         lambda: index,

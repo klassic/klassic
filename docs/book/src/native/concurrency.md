@@ -36,8 +36,10 @@ println("main #{count}")    // main 11
   can be read by a thread, but assigning it once a thread shares it is a
   build error (`assigning ... once a native thread shares it`): the thread
   works on its own copy of such values, taken when it starts.
-- At most 63 threads exist at a time besides the main program
-  (`klassic: too many threads`). Deep recursion on a thread's 8 MiB stack
+- At most 63 threads exist at a time besides the main program. At this
+  limit, `attempt(() => thread(job))` returns `Err(too many threads)`
+  to the caller. An unhandled error ends the program with
+  `klassic: too many threads`. Deep recursion on a thread's 8 MiB stack
   is reported as `klassic: stack overflow`.
 - A runtime error on a thread ends the program.
 
@@ -158,6 +160,11 @@ work on all elements takes some milliseconds. A second argument,
 `words.parallelMap(f, 16)`, says how many threads to use: more than there are
 processors when the work is mostly waiting, such as for a server. `processors()` is
 how many can compute at once, fewer in a container that is limited.
+
+The caller takes part in the work. If the program reaches the thread limit,
+the caller and any workers already started finish the remaining parts. This
+also applies to nested calls. A failure in the function you pass to
+`parallelMap`, `parallelFilter` or `parallelForeach` still reaches the caller.
 
 ## Sleep
 

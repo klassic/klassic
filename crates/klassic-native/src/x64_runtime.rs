@@ -403,9 +403,6 @@ pub(crate) struct GcTestProgram {
 }
 
 /// The M-G1 `--gc=generational` routines' labels and data.
-pub(crate) const TOO_MANY_THREADS_TEXT: &[u8] = b"klassic: too many threads
-";
-
 pub(crate) struct GenerationalRuntime {
     pub(crate) labels: gc_codegen::production::Labels<TextLabel>,
     pub(crate) data: gc_codegen::production::Data<DataLabel>,
@@ -440,7 +437,6 @@ pub(crate) struct GenerationalThreads {
     pub(crate) join: TextLabel,
     /// Internal native entry/exit for an existing OS thread.
     pub(crate) foreign: Option<(TextLabel, TextLabel)>,
-    pub(crate) too_many_text: DataLabel,
 }
 
 pub(crate) struct X64Runtime {
@@ -2443,7 +2439,6 @@ impl X64Runtime {
                 .mutators
                 .is_some()
                 .then(|| (self.asm.create_text_label(), self.asm.create_text_label())),
-            too_many_text: self.asm.data_label_with_bytes(TOO_MANY_THREADS_TEXT),
         });
         self.gc_gen = Some(GenerationalRuntime {
             labels,
@@ -3237,6 +3232,14 @@ impl X64Runtime {
             self.asm.jcc_label(Condition::Equal, child);
             self.asm.jcc_label(Condition::Less, failed);
         }
+        // Capacity is recoverable: no record was claimed or published.
+        // Return to the parent only after releasing the registry gate.
+        let returning = self.asm.create_text_label();
+        self.asm.mov_imm64(Reg::Rax, 1);
+        self.asm.jmp_label(returning);
+        self.asm.bind_text_label(too_many);
+        self.asm.mov_imm64(Reg::Rax, 0);
+        self.asm.bind_text_label(returning);
         if let Some(h) = hooks {
             self.asm.call_label(h.leave_gate);
         }
@@ -3313,13 +3316,6 @@ impl X64Runtime {
             self.asm.bind_text_label(done);
             self.emit_win_shim_epilogue();
         }
-        self.asm.bind_text_label(too_many);
-        self.emit_write_data_raw(
-            self.platform.stderr_fd(),
-            t.too_many_text,
-            TOO_MANY_THREADS_TEXT.len(),
-        );
-        self.asm.jmp_label(failed);
         self.asm.bind_text_label(too_many_roots);
         const TOO_MANY_ROOTS: &[u8] = b"generational GC: too many native thread roots\n";
         let message = self.asm.data_label_with_bytes(TOO_MANY_ROOTS);
