@@ -540,25 +540,31 @@ fn thread_records_are_reused_and_the_limit_is_reported() {
 fn static_storage_is_private_to_each_thread() {
     // The backend keeps an interpolated string, a record, a list and the
     // pieces of a split in static storage, one buffer per site. Three
-    // threads run the same sites and sleep while holding the values: each
-    // must find its own again (they all read the last writer's before).
+    // threads run the same sites and hold the values at a barrier. Require
+    // all three to arrive before reading them in a deterministic order.
     let source = "record Point { x: Int; y: Int }\n\
+                  mutable ready1 = false\n\
+                  mutable ready2 = false\n\
+                  mutable ready3 = false\n\
+                  mutable turn = 1\n\
                   def show(n: Int): Unit = {\n\
                     val s = \"n=#{n} sq=#{n * n}\"\n\
                     val p = Point { x = n; y = n * 2 }\n\
                     val xs = [n, n * 3]\n\
                     val parts = \"a,b,#{n}\".split(\",\")\n\
-                    sleep(600)\n\
+                    if(n == 1) { ready1 = true } else if(n == 2) { ready2 = true } else { ready3 = true }\n\
+                    while(!ready1 || !ready2 || !ready3 || turn != n) { sleep(1) }\n\
                     println(s)\n\
                     println(p.x + p.y)\n\
                     println(xs)\n\
                     println(parts)\n\
                     println(s.substring(0, 3) + xs.size().toString())\n\
+                    turn += 1\n\
                   }\n\
                   thread(() => { show(1) })\n\
-                  thread(() => { sleep(200); show(2) })\n\
-                  thread(() => { sleep(400); show(3) })\n\
-                  sleep(1500)\n\
+                  thread(() => { show(2) })\n\
+                  thread(() => { show(3) })\n\
+                  while(turn != 4) { sleep(1) }\n\
                   println(\"done\")\n";
     assert_eq!(
         matches_direct_run("thr_static", source),
