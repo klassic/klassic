@@ -1,6 +1,4 @@
-# Klassic
-
-<img align="right" src="./docs/book/src/images/pico.png" width="128" height="128" alt="Klassic のマスコット、シマエナガの Pico" title="Pico">
+# <img src="./docs/book/src/images/pico.png" width="56" height="56" align="middle" alt="" title="Pico"> Klassic
 
 <table>
   <tr>
