@@ -941,15 +941,15 @@ fn git_packages_are_checked_before_reuse() {
             ),
             (
                 "text/text.kl",
-                "module text\nimport base\ndef greeting(): String = hello()\n",
+                "module text\nimport base\nexport def greeting(): String = hello()\n",
             ),
             (
                 "base/base.kl",
-                "module base\ndef hello(): String = \"hi\"\n",
+                "module base\nexport def hello(): String = \"hi\"\n",
             ),
             (
                 "local/local.kl",
-                "module local\ndef suffix(): String = \"!\"\n",
+                "module local\nexport def suffix(): String = \"!\"\n",
             ),
         ],
     );
@@ -992,7 +992,7 @@ fn git_packages_are_checked_before_reuse() {
     fs::rename(root.join("text"), root.join("text-away")).unwrap();
     fs::write(
         root.join("local/local.kl"),
-        "module local\ndef suffix(): String = \"?\"\n",
+        "module local\nexport def suffix(): String = \"?\"\n",
     )
     .unwrap();
     good(&locked);
@@ -1037,7 +1037,7 @@ fn old_package_caches_are_compared_to_the_pinned_checkout() {
             ("app/main.kl", "import text\nprintln(message())\n"),
             (
                 "text/text.kl",
-                "module text\ndef message(): String = \"old\"\n",
+                "module text\nexport def message(): String = \"old\"\n",
             ),
         ],
     );
@@ -1068,7 +1068,7 @@ fn old_package_caches_are_compared_to_the_pinned_checkout() {
     fs::write(&ignore, "*\n!README.md\n").unwrap();
     fs::write(
         root.join("text/text.kl"),
-        "module text\ndef message(): String = \"new\"\n",
+        "module text\nexport def message(): String = \"new\"\n",
     )
     .unwrap();
     commit(&root.join("text"), "v1");
@@ -1239,7 +1239,7 @@ fn module_discovery_uses_klassic_tokens() {
             ("util/mark.kl", MARK_MODULE),
             (
                 "util/text.kl",
-                "// library\nmodule /* header */ util.text\nimport\tutil.mark\ndef shout(s: String) = marked(s) + \"!\"\n",
+                "// library\nmodule /* header */ util.text\nimport\tutil.mark\nexport def shout(s: String): String = marked(s) + \"!\"\n",
             ),
             ("bad.kl", "module bad\ndef broken = "),
             (
@@ -1741,11 +1741,11 @@ fn build_output_refuses_to_replace_any_input() {
             ),
             (
                 "lib/hello.kl",
-                "module lib.hello\nimport lib.message\ndef hello() = message()\n",
+                "module lib.hello\nimport lib.message\nexport def hello(): String = message()\n",
             ),
             (
                 "lib/message.kl",
-                "module lib.message\ndef message() = FileInput#embedded(\"note.txt\")\n",
+                "module lib.message\nexport def message(): String = FileInput#embedded(\"note.txt\")\n",
             ),
             ("lib/note.txt", "hello"),
             // An adjacent import does not need to parse this manifest.

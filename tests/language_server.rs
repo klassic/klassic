@@ -699,7 +699,10 @@ fn it_sees_changes_that_are_not_saved() {
     );
     let found = editor.problems("main.kl", "import /* note */ lib . a\nprintln(two())\n");
     assert!(found.contains("undefined variable `two`"));
-    let first = editor.problems("lib/a.kl", "// new\nmodule lib.a\nexport def two(): Int = 2\n");
+    let first = editor.problems(
+        "lib/a.kl",
+        "// new\nmodule lib.a\nexport def two(): Int = 2\n",
+    );
     let found = first + &editor.receive();
     assert_eq!(found.matches("\"diagnostics\":[]").count(), 2, "{found}");
     editor.notify(
