@@ -552,6 +552,18 @@ the desktop or another program onto a window. `clipboard()` and
 program has the clipboard open, both retry briefly. If it stays busy,
 `clipboard()` returns `""` and `setClipboard(text)` leaves the clipboard alone.
 
+Use `setClipboardImage(image)` to copy an [`Image`](stdlib-modules.md#stdimage)
+and `clipboardImage()` to paste one. Both use independent copies of straight
+RGBA pixels. `clipboardImage()` returns `None` if the clipboard has no image.
+Use `attempt(() => clipboardImage())` from `std.result` to distinguish a busy
+clipboard or an image that cannot be read from a successful `Ok(None)`.
+
+Windows publishes PNG and a 32-bit DIBV5 with straight BGRA channels and
+explicit alpha. It can also paste ordinary CF_DIB screenshots. On macOS the
+clipboard uses PNG and accepts TIFF on input. GTK exchanges RGB or RGBA
+pixels. On Linux, keep the GUI event loop running to serve other applications
+while the program owns the clipboard. Images are limited to 100 million pixels.
+
 `openLink("https://...")` shows a page in the user's browser, or begins a mail for
 a `mailto:` address. `openDocument(path)` opens a file or a folder in the program
 the user has for it, as a double click does; that starts a file that is a
@@ -613,6 +625,49 @@ canvas. GTK reads the device and axes of its primary button and motion events
 A driver that supplies only mouse input gets the mouse defaults. The last of
 `onPointer`, `onMouse` and `onPress` registered on a canvas handles the stream.
 Use `pointerAt(area, event)` to replay a sample in a test.
+
+### Updating a bitmap
+
+Use `surface(image)` for pixels that change while the window is open. A canvas
+retains each `drawSurface` command. Call `updateSurface` after editing the
+image and all canvases that display it will repaint on the next event loop
+iteration. The drawing stays in place when the window is covered and shown
+again.
+
+```klassic,norun
+import std.gui
+import std.image
+
+val win = window("Pixels", 320, 320)
+val paper = canvas(win, 256, 256)
+val pixels = newImage(32, 32)
+using (val layer = surface(pixels)) {
+  drawSurface(paper, layer, 0, 0, 256, 256)
+  pixels.put(1, 1, Pixel { red = 255; green = 70; blue = 20; alpha = 128 })
+  updateSurface(layer, pixels, 1, 1, 1, 1)
+  show(win)
+  run()
+}
+```
+
+- `surface(image)` copies straight RGBA into a native buffer with premultiplied
+  alpha. Editing the original `Image` has no effect until you update the surface.
+  Images must have positive dimensions, at most 100 million pixels and exactly
+  four bytes per pixel.
+- `updateSurface(layer, image, x, y, width, height)` copies only the indicated
+  rectangle from a same-size image, using the same coordinates in both.
+  Omit the rectangle to copy the whole image.
+- `drawSurface(paper, layer, x, y, width, height, sourceX, sourceY, sourceWidth,
+  sourceHeight, smooth)` maps source pixels into logical canvas coordinates.
+  The default source is the whole image. A zero source extent means the
+  remaining pixels to that edge. A zero destination extent uses the corresponding
+  source extent. The default scaling is nearest neighbour for sharp pixels.
+  Set `smooth = true` for interpolation.
+- A surface can outlive a canvas and can be shared by several canvases.
+  `clear` and closing a window remove their drawings. Use `using` as above,
+  `layer.close()` or `disposeSurface(layer)` to release the buffer. Closing
+  twice is safe. Existing drawings stop painting the closed surface and new
+  updates or draws on it report an error.
 
 ## Embedding a native child on Windows
 

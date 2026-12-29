@@ -1,0 +1,48 @@
+// Only run on an isolated clipboard. A second process requests pixels while
+// the first one delivers GTK selection events.
+import std.gui
+import std.image
+import std.process.{startProcess}
+import std.result.{attempt, isErr}
+
+val mode = head(CommandLine#args())
+val pixels = Array#fromList([
+  255B, 12B, 23B, 128B, 4B, 5B, 6B, 255B, 0B, 0B, 0B, 0B,
+  14B, 15B, 16B, 71B, 44B, 55B, 66B, 255B, 254B, 1B, 9B, 200B
+])
+def checkImage(): Unit = clipboardImage() match {
+  case Some(image) => {
+    assert(image.width == 3 && image.height == 2)
+    assert(image.pixels == pixels)
+    image.pixels[0] = 0B
+  }
+  case None => assert(false)
+}
+if(mode == "read") {
+  checkImage()
+  println("copied")
+  Process#exit(0)
+}
+setClipboard("text only")
+assert(clipboardImage() == None)
+assert(isErr(attempt(() => setClipboardImage(Image { width = 2; height = 3; pixels = Array#empty() }))))
+assert(clipboard() == "text only")
+val image = Image { width = 3; height = 2; pixels = pixels.slice(0, pixels.size()) }
+setClipboardImage(image)
+image.pixels[0] = 0B
+checkImage()
+checkImage()
+val reader = startProcess(mode, ["read"])
+{
+  while(reader.isRunning()) {
+    step(false)
+    sleep(5)
+  }
+  assert(reader.readLine() == Some("copied"))
+} finally {
+  reader.close()
+  assert(reader.wait() == 0)
+}
+setClipboard("text again")
+assert(clipboardImage() == None)
+println("ok")

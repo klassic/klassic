@@ -1,0 +1,79 @@
+// Sample the actual GTK window in the isolated display used by CI.
+import std.gui
+import std.image
+
+extern "libgtk-3.so.0" def topLevels(): Long = "gtk_window_list_toplevels"
+extern "libgtk-3.so.0" def titleAt(window: Long): Long = "gtk_window_get_title"
+extern "libgdk-3.so.0" def snapshot(window: Long, x: Int, y: Int, width: Int, height: Int): Long = "gdk_pixbuf_get_from_window"
+extern "libgdk_pixbuf-2.0.so.0" def startOf(picture: Long): Long = "gdk_pixbuf_get_pixels"
+extern "libgdk_pixbuf-2.0.so.0" def strideOf(picture: Long): Int = "gdk_pixbuf_get_rowstride"
+extern "libgdk_pixbuf-2.0.so.0" def channelsOf(picture: Long): Int = "gdk_pixbuf_get_n_channels"
+
+def testWindow(): Long = {
+  val windows = topLevels()
+  mutable node = windows
+  mutable found = 0L
+  while(node != 0L) {
+    val gtk = __peekWord(node)
+    val title = titleAt(gtk)
+    if(title != 0L && __stringAt(title) == "Raster samples") found = gtk
+    node = __peekWord(node + 8L)
+  }
+  gListFree(windows)
+  assert(found != 0L)
+  found
+}
+
+def checkColors(red: Int, green: Int): Unit = {
+  mutable i = 0
+  while(i < 4) { step(false); sleep(20); i += 1 }
+  val gtk = testWindow()
+  val width = gtkWidgetGetAllocatedWidth(gtk)
+  val height = gtkWidgetGetAllocatedHeight(gtk)
+  val picture = snapshot(gtkWidgetGetWindow(gtk), 0, 0, width, height)
+  assert(picture != 0L)
+  val start = startOf(picture)
+  val stride = long(strideOf(picture))
+  val channels = long(channelsOf(picture))
+  mutable reds = 0
+  mutable greens = 0
+  mutable y = 0
+  while(y < height) {
+    mutable at = start + long(y) * stride
+    mutable x = 0
+    while(x < width) {
+      val r = __peekByte(at)
+      val g = __peekByte(at + 1L)
+      val b = __peekByte(at + 2L)
+      if(r == 255 && g == 0 && b == 0) reds += 1
+      if(r == 0 && g == 128 && b == 0) greens += 1
+      at += channels
+      x += 1
+    }
+    y += 1
+  }
+  gObjectUnref(picture)
+  assertResult(red)(reds)
+  assertResult(green)(greens)
+}
+
+val win = window("Raster samples", 220, 160)
+val area = canvas(win, 170, 110)
+clear(area, "#000000")
+val source = newImage(2, 2, Pixel { red = 255; green = 0; blue = 0; alpha = 255 })
+val raster = surface(source)
+drawSurface(area, raster, 0, 0, 80, 80)
+drawSurface(area, raster, 100, 0, 40, 40, sourceX = 1, sourceY = 1, smooth = true)
+source.put(0, 0, Pixel { red = 0; green = 0; blue = 255; alpha = 255 })
+show(win)
+checkColors(8000, 0)
+source.put(1, 1, Pixel { red = 0; green = 255; blue = 0; alpha = 128 })
+updateSurface(raster, source, 1, 1, 1, 1)
+checkColors(4800, 3200)
+hide(win)
+show(win)
+checkColors(4800, 3200)
+disposeSurface(raster)
+checkColors(0, 0)
+close(win)
+println("ok")

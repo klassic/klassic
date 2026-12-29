@@ -10,6 +10,7 @@ def guiForgetContent(id: Int): Unit = {
   }
   guiKids[id] = Array#empty()
   if(guiIsCanvas(guiKind(id))) {
+    guiDetachSurfaces(id)
     if(id < guiShapes.size()) guiShapes[id] = Array#empty()
     guiTakeOut(guiUnpainted, id)
     if(guiMakesChart) guiForgetChart(id)

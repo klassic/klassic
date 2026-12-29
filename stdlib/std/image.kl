@@ -4,7 +4,7 @@ import std.bytes.{bytesOf, rawText}
 import std.compress.{huffmanLengths, unzlib, zlib}
 import std.hash.{crc32}
 
-// Pictures in memory: reading and writing PNG and JPEG files, and changing the size.
+// Pictures in memory: reading and writing PNG, JPEG and BMP files, and changing the size.
 //
 //   import std.image
 //
@@ -70,10 +70,11 @@ def imagePutLong(out: Array<Byte>, n: Long): Unit = {
 
 // ---------- any format -----------------------------------------------------------------------
 
-// What the bytes of a file begin like: "png", "jpeg", or "" for anything else.
+// What the bytes of a file begin like: "png", "jpeg", "bmp", or "" for anything else.
 export def imageFormat(bytes: Array<Byte>): String =
   if(bytes.size() > 7 && imageLong(bytes, 0) == 2303741511L && imageLong(bytes, 4) == 218765834L) "png"
   else if(bytes.size() > 2 && bytes[0] == 255B && bytes[1] == 216B && bytes[2] == 255B) "jpeg"
+  else if(bytes.size() >= 2 && bytes[0] == 66B && bytes[1] == 77B) "bmp"
   else ""
 
 // The width and height of the image in a file, found without reading all of it.
@@ -83,16 +84,20 @@ export def imageSize(bytes: Array<Byte>): (Int, Int) = {
     val head = pngHead(bytes)
     (head[0], head[1])
   } else if(format == "jpeg") jpegSize(bytes)
-  else imageFail("is neither a PNG nor a JPEG file")
+  else if(format == "bmp") {
+    val rows = bmpHead(bytes, 14)
+    (rows.width, rows.height)
+  } else imageFail("is not a PNG, JPEG or BMP file")
 }
 
-// The image in a PNG or JPEG file. One with more than `most` pixels is refused, before any
+// The image in a PNG, JPEG or BMP file. One with more than `most` pixels is refused, before any
 // memory is taken for it. A photo that a camera noted as turned comes out upright.
 export def decodeImage(bytes: Array<Byte>, most: Int = 100000000): Image = {
   val format = imageFormat(bytes)
   if(format == "png") pngDecode(bytes, most)
   else if(format == "jpeg") jpegDecode(bytes, most)
-  else imageFail("is neither a PNG nor a JPEG file")
+  else if(format == "bmp") bmpDecode(bytes, 14, most)
+  else imageFail("is not a PNG, JPEG or BMP file")
 }
 
 def imageMost(width: Int, height: Int, most: Int): Unit =
@@ -100,14 +105,167 @@ def imageMost(width: Int, height: Int, most: Int): Unit =
 
 export def readImage(path: String, most: Int = 100000000): Image = decodeImage(bytesOf(FileInput#all(path)), most)
 
-// The ending of `path` chooses the format: .png, .jpg or .jpeg. `quality`, 1 to 100, is only
+// The ending of `path` chooses the format: .png, .bmp, .jpg or .jpeg. `quality`, 1 to 100, is only
 // for JPEG.
 export def writeImage(path: String, image: Image, quality: Int = 85): Unit = {
   val name = toLowerCase(path)
   val bytes = if(endsWith(name, ".png")) encodePng(image)
+    else if(endsWith(name, ".bmp")) encodeBmp(image)
     else if(endsWith(name, ".jpg") || endsWith(name, ".jpeg")) encodeJpeg(image, quality)
-    else __fail("an image file ends in .png, .jpg or .jpeg, not like \"#{path}\"")
+    else __fail("an image file ends in .png, .bmp, .jpg or .jpeg, not like \"#{path}\"")
   FileOutput#write(path, rawText(bytes))
+}
+
+// ---------- Windows bitmaps ------------------------------------------------------------------
+
+def bmpShort(bytes: Array<Byte>, at: Int): Int = int(bytes[at]) | (int(bytes[at + 1]) << 8)
+
+def bmpLong(bytes: Array<Byte>, at: Int): Long = long(bmpShort(bytes, at)) | (long(bmpShort(bytes, at + 2)) << 16)
+
+def bmpPut(bytes: Array<Byte>, at: Int, value: Long): Unit = {
+  bytes[at] = uint8(value & 255L)
+  bytes[at + 1] = uint8((value >> 8) & 255L)
+  bytes[at + 2] = uint8((value >> 16) & 255L)
+  bytes[at + 3] = uint8((value >> 24) & 255L)
+}
+
+record BitmapRows { width: Int; height: Int; down: Boolean; first: Int; step: Int; alpha: Boolean }
+
+// A file has a 14-byte header before the DIB. The clipboard has the DIB alone.
+// Read unsigned lengths into Long, including heights too negative to negate as Int.
+def bmpHead(bytes: Array<Byte>, base: Int): BitmapRows = {
+  if(bytes.size() < base + 40) imageFail("has a short BMP header")
+  val head = bmpLong(bytes, base)
+  if((head != 40L && head != 52L && head != 56L && head != 108L && head != 124L) || head > long(bytes.size() - base)) {
+    imageFail("has an unsupported BMP header")
+  }
+  val width = bmpLong(bytes, base + 4)
+  val rows = bmpLong(bytes, base + 8)
+  val down = rows >= 2147483648L
+  val height = if(down) 4294967296L - rows else rows
+  if(width == 0L || width > 2147483647L || height == 0L || height > 2147483647L) imageFail("has invalid BMP dimensions")
+  val bits = bmpShort(bytes, base + 14)
+  val mode = bmpLong(bytes, base + 16)
+  val masks = bits == 32 && (mode == 3L || mode == 6L)
+  if(bmpShort(bytes, base + 12) != 1 || (bits != 24 && bits != 32) || (mode != 0L && !masks)) {
+    imageFail("needs an uncompressed 24-bit or 32-bit BMP")
+  }
+  // With a 40-byte header the channel masks immediately follow it. V4/V5
+  // headers include them. BI_RGB always reserves the high byte.
+  val minimum = if(!masks) 40 else if(mode == 6L) 56 else 52
+  val header = if(head == 40L) minimum else int(head)
+  if(header < minimum || bytes.size() < base + header) imageFail("has a short BMP header")
+  val alpha = if(masks && header >= 56) bmpLong(bytes, base + 52) else 0L
+  if(masks && (bmpLong(bytes, base + 40) != 16711680L || bmpLong(bytes, base + 44) != 65280L ||
+    bmpLong(bytes, base + 48) != 255L || (alpha != 0L && alpha != 4278190080L))) {
+    imageFail("has unsupported BMP channel masks")
+  }
+  val after = long(base + header) + bmpLong(bytes, base + 32) * 4L
+  val first = if(base == 0) after else bmpLong(bytes, 10)
+  if(first < after || first > 2147483647L) imageFail("has an invalid BMP pixel offset")
+  BitmapRows { width = int(width); height = int(height); down; first = int(first); step = bits / 8; alpha = alpha != 0L }
+}
+
+def bmpDecode(bytes: Array<Byte>, base: Int, most: Int): Image = {
+  val rows = bmpHead(bytes, base)
+  val width = rows.width
+  val height = rows.height
+  imageMost(width, height, most)
+  val stride = (long(width) * long(rows.step) + 3L) / 4L * 4L
+  val end = long(rows.first) + stride * long(height)
+  val stated = if(base == 0) 0L else bmpLong(bytes, 2)
+  if(end > long(bytes.size()) || (stated != 0L && (stated < end || stated > long(bytes.size())))) {
+    imageFail("has truncated BMP rows")
+  }
+  val pixels = imageRoom(width, height)
+  mutable y = 0
+  mutable to = 0
+  while(y < height) {
+    val row = if(rows.down) y else height - 1 - y
+    mutable from = rows.first + row * int(stride)
+    mutable x = 0
+    while(x < width) {
+      pixels[to] = bytes[from + 2]
+      pixels[to + 1] = bytes[from + 1]
+      pixels[to + 2] = bytes[from]
+      pixels[to + 3] = if(rows.alpha) bytes[from + 3] else 255B
+      from += rows.step
+      to += 4
+      x += 1
+    }
+    y += 1
+  }
+  Image { width; height; pixels }
+}
+
+def bmpWhite(color: Byte, opacity: Int): Byte = uint8((int(color) * opacity + 255 * (255 - opacity) + 127) / 255)
+
+// Write a portable 24-bit file or a packed 32-bit DIBV5 with straight alpha.
+def bmpEncode(image: Image, dib: Boolean): Array<Byte> = {
+  val pixels = imageChecked(image)
+  val width = image.width
+  val height = image.height
+  val step = if(dib) 4 else 3
+  val stride = (long(width) * long(step) + 3L) / 4L * 4L
+  val base = if(dib) 0 else 14
+  val head = if(dib) 124 else 40
+  val first = base + head
+  val total = long(first) + stride * long(height)
+  if(total > 2147483647L) imageFail("is too large for BMP")
+  val out: Array<Byte> = Array#new(int(total), 0B)
+  if(dib) {
+    bmpPut(out, 16, 3L) // BI_BITFIELDS
+    bmpPut(out, 40, 16711680L)
+    bmpPut(out, 44, 65280L)
+    bmpPut(out, 48, 255L)
+    bmpPut(out, 52, 4278190080L)
+    bmpPut(out, 56, 0x73524742L) // LCS_sRGB
+    bmpPut(out, 108, 4L) // LCS_GM_IMAGES
+  } else {
+    out[0] = 66B
+    out[1] = 77B
+    bmpPut(out, 2, total)
+    bmpPut(out, 10, long(first))
+  }
+  bmpPut(out, base, long(head))
+  bmpPut(out, base + 4, long(width))
+  bmpPut(out, base + 8, long(height))
+  out[base + 12] = 1B
+  out[base + 14] = uint8(step * 8)
+  bmpPut(out, base + 20, total - long(first))
+  mutable y = 0
+  mutable from = 0
+  while(y < height) {
+    mutable to = first + (height - 1 - y) * int(stride)
+    mutable x = 0
+    while(x < width) {
+      val alpha = int(pixels[from + 3])
+      if(!dib && alpha != 255) {
+        out[to] = bmpWhite(pixels[from + 2], alpha)
+        out[to + 1] = bmpWhite(pixels[from + 1], alpha)
+        out[to + 2] = bmpWhite(pixels[from], alpha)
+      } else {
+        out[to] = pixels[from + 2]
+        out[to + 1] = pixels[from + 1]
+        out[to + 2] = pixels[from]
+        if(dib) out[to + 3] = pixels[from + 3]
+      }
+      from += 4
+      to += step
+      x += 1
+    }
+    y += 1
+  }
+  out
+}
+
+export {
+  // A 24-bit Windows bitmap file. White shows through transparent colors.
+  def encodeBmp(image: Image): Array<Byte> = bmpEncode(image, false)
+
+  // Packed Windows clipboard bitmaps, without the 14-byte file header.
+  def encodeDib(image: Image): Array<Byte> = bmpEncode(image, true)
+  def decodeDib(bytes: Array<Byte>, most: Int = 100000000): Image = bmpDecode(bytes, 0, most)
 }
 
 // ---------- PNG ------------------------------------------------------------------------------

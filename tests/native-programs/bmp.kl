@@ -1,0 +1,67 @@
+import std.image
+import std.result.{attempt, isErr}
+import std.file.{temporaryFile, delete}
+
+val source = Image { width = 3; height = 2; pixels = Array#fromList([
+  255B, 0B, 0B, 255B, 0B, 255B, 0B, 128B, 7B, 3B, 2B, 0B,
+  10B, 20B, 30B, 255B, 40B, 50B, 60B, 255B, 70B, 80B, 90B, 255B
+]) }
+val bytes = encodeBmp(source)
+assert(imageFormat(bytes) == "bmp")
+assert(imageSize(bytes) == (3, 2))
+assert(bytes.size() == 78)
+assert(bytes[10] == 54B && bytes[28] == 24B)
+// Two bottom-up BGR rows, each with three bytes of padding.
+assert(bytes.slice(54, 78) == Array#fromList([
+  30B, 20B, 10B, 60B, 50B, 40B, 90B, 80B, 70B, 0B, 0B, 0B,
+  0B, 0B, 255B, 127B, 255B, 127B, 255B, 255B, 255B, 0B, 0B, 0B
+]))
+val opaque = decodeImage(bytes)
+assert(opaque.at(0, 1) == source.at(0, 1))
+assert(opaque.at(1, 0) == Pixel { red = 127; green = 255; blue = 127; alpha = 255 })
+val path = temporaryFile("bitmap-", ".BMP")
+{
+  writeImage(path, source)
+  assert(readImage(path).pixels == opaque.pixels)
+} finally { delete(path) }
+
+val upsideDown = bytes.slice(0, bytes.size())
+upsideDown[22] = 254B
+upsideDown[23] = 255B
+upsideDown[24] = 255B
+upsideDown[25] = 255B
+assert(decodeImage(upsideDown).pixels == opaque.flip().pixels)
+
+// A packed V5 DIB uses BGRA and explicit masks, including transparent RGB.
+val dib = encodeDib(source)
+assert(dib.size() == 148 && dib[0] == 124B && dib[14] == 32B)
+assert(decodeDib(dib).pixels == source.pixels)
+assert(isErr(attempt(() => decodeDib(dib, 5))))
+// A 32-bit BI_RGB screenshot has an unused fourth byte.
+dib[16] = 0B
+val screenshot = decodeDib(dib)
+assert(screenshot.at(2, 0) == Pixel { red = 7; green = 3; blue = 2; alpha = 255 })
+val file = bytes.slice(0, 14)
+file[2] = 162B
+file[10] = 138B
+foreach(b in dib) file.push(b)
+assert(decodeImage(file).pixels == screenshot.pixels)
+
+def rejects(data: Array<Byte>): Unit = assert(isErr(attempt(() => decodeImage(data))))
+def change(at: Int, value: Byte): Unit = {
+  val bad = bytes.slice(0, bytes.size())
+  bad[at] = value
+  rejects(bad)
+}
+change(10, 53B)
+change(10, 255B)
+change(14, 250B)
+change(26, 2B)
+change(28, 16B)
+change(30, 1B)
+change(21, 127B)
+change(25, 128B)
+rejects(bytes.slice(0, 18))
+rejects(bytes.slice(0, 77))
+assert(isErr(attempt(() => decodeImage(bytes, 5))))
+println("ok")

@@ -1,6 +1,9 @@
 // ---- drawing
 
 export {
+  // A reusable, explicitly closed copy of an Image.
+  record Surface { id: Int }
+
   // What is drawn on a canvas. A path is a list of steps, each a number and the
   // places it needs: 0 begins at (x, y), 1 draws a line to (x, y), 2 a curve to
   // (x, y) by two more points, which come first, and 3 closes the figure. A
@@ -10,6 +13,7 @@ export {
     case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
     case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
     case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
+    case GuiRaster(x: Double, y: Double, width: Double, height: Double, surface: Surface, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean)
   }
 
   // The mouse on a canvas. `action` is "press", "release", "move", "drag",
@@ -99,6 +103,7 @@ def guiPaint(): Unit = while(guiUnpainted.size() > 0) {
 export def clear(canvas: Widget, color: String): Unit = {
   val id = guiCanvasOf(canvas)
   guiInts[id][pFill] = guiRgb(color)
+  guiDetachSurfaces(id)
   guiShapes[id] = Array#empty()
   if(!guiContains(guiUnpainted, id)) {
     guiUnpainted.push(id)
@@ -264,6 +269,138 @@ export {
     guiCanvasOf(canvas)
     val (wide, tall) = guiPictureSize(path, width, height)
     guiDraw(canvas, GuiPicture(double(x), double(y), double(wide), double(tall), path))
+  }
+}
+
+// ---- Reusable RGBA surfaces
+
+// Commands keep only the id. Native pointers never enter a public value. The
+// table holds live buffers only and a closed id never refers to a new buffer.
+record GuiBuffer { id: Int; width: Int; height: Int; address: Long; canvases: Array<Int> }
+val guiBuffers: Array<GuiBuffer> = Array#empty()
+mutable guiNextBuffer = 0
+
+def guiBufferIndex(handle: Surface): Int = {
+  mutable i = 0
+  while(i < guiBuffers.size()) {
+    if(guiBuffers[i].id == handle.id) return i
+    i += 1
+  }
+  -1
+}
+
+def guiBuffer(handle: Surface): GuiBuffer = {
+  val at = guiBufferIndex(handle)
+  if(at < 0) __fail("gui: this surface is closed")
+  guiBuffers[at]
+}
+
+def guiDetachSurfaces(id: Int): Unit = foreach(buffer in guiBuffers) {
+  guiTakeOut(buffer.canvases, id)
+}
+
+def guiRefreshBuffer(buffer: GuiBuffer): Unit = foreach(id in buffer.canvases) {
+  if(guiAlive(id) && !guiContains(guiUnpainted, id)) guiUnpainted.push(id)
+}
+
+def guiSurfaceExtent(start: Int, size: Int, limit: Int): Int = {
+  if(start < 0 || start >= limit || size < 0 || size > limit - start) {
+    __fail("gui: rectangle outside the surface")
+  }
+  if(size == 0) limit - start else size
+}
+
+// All three backends take premultiplied BGRA on little-endian targets.
+// Copy only the changed rows and columns. A surface never borrows a moving
+// Klassic array, even when a paint event triggers a collection.
+def guiCopyPixels(buffer: GuiBuffer, pixels: Array<Byte>, x: Int, y: Int, width: Int, height: Int): Unit = {
+  mutable row = y
+  while(row < y + height) {
+    mutable at = (row * buffer.width + x) * 4
+    val end = at + width * 4
+    while(at < end) {
+      val to = buffer.address + long(at)
+      val a = int(pixels[at + 3])
+      __pokeByte(to, (int(pixels[at + 2]) * a + 127) / 255)
+      __pokeByte(to + 1L, (int(pixels[at + 1]) * a + 127) / 255)
+      __pokeByte(to + 2L, (int(pixels[at]) * a + 127) / 255)
+      __pokeByte(to + 3L, a)
+      at += 4
+    }
+    row += 1
+  }
+}
+
+export {
+  // Retain a copy of the pixels until disposeSurface or Surface.close().
+  def surface(image: Image): Surface = {
+    guiCheckImage(image)
+    guiStart()
+    guiNextBuffer += 1
+    // A cropped view starts part-way through a row. Include enough padding
+    // for an API that reads a whole stride after the last row's first pixel.
+    val count = long(image.pixels.size()) + long(image.width) * 4L
+    val address = backendPixelRoom(count)
+    if(address == 0L) __fail("gui: could not allocate the surface")
+    val buffer = GuiBuffer { id = guiNextBuffer; width = image.width; height = image.height; address; canvases = Array#empty() }
+    guiCopyPixels(buffer, image.pixels, 0, 0, image.width, image.height)
+    guiBuffers.push(buffer)
+    Surface { id = buffer.id }
+  }
+
+  // The source has the same dimensions as the surface. An omitted width or
+  // height runs to the corresponding edge. Existing drawings follow updates.
+  def updateSurface(surface: Surface, image: Image, x: Int = 0, y: Int = 0, width: Int = 0, height: Int = 0): Unit = {
+    val buffer = guiBuffer(surface)
+    guiCheckImage(image)
+    if(buffer.width != image.width || buffer.height != image.height) __fail("gui: image and surface sizes differ")
+    val wide = guiSurfaceExtent(x, width, buffer.width)
+    val tall = guiSurfaceExtent(y, height, buffer.height)
+    guiCopyPixels(buffer, image.pixels, x, y, wide, tall)
+    guiRefreshBuffer(buffer)
+  }
+
+  // Source units are pixels. Destination units are the logical coordinates of
+  // the canvas. Omit a destination extent for the corresponding source extent.
+  def drawSurface(canvas: Widget, surface: Surface, x: Int, y: Int, width: Int = 0, height: Int = 0,
+    sourceX: Int = 0, sourceY: Int = 0, sourceWidth: Int = 0, sourceHeight: Int = 0, smooth: Boolean = false): Unit = {
+    val id = guiCanvasOf(canvas)
+    val buffer = guiBuffer(surface)
+    val columns = guiSurfaceExtent(sourceX, sourceWidth, buffer.width)
+    val rows = guiSurfaceExtent(sourceY, sourceHeight, buffer.height)
+    if(width < 0 || height < 0) __fail("gui: negative surface drawing size")
+    val wide = if(width == 0) columns else width
+    val tall = if(height == 0) rows else height
+    guiDraw(canvas, GuiRaster(double(x), double(y), double(wide), double(tall), surface, sourceX, sourceY, columns, rows, smooth))
+    if(!guiContains(buffer.canvases, id)) buffer.canvases.push(id)
+  }
+
+  // A retained command stops painting when the surface is closed.
+  def disposeSurface(surface: Surface): Unit = {
+    val at = guiBufferIndex(surface)
+    if(at >= 0) {
+      val buffer = guiBuffers[at]
+      val last = guiBuffers.pop()
+      if(at < guiBuffers.size()) guiBuffers[at] = last
+      backendPixelFree(buffer.address)
+      guiRefreshBuffer(buffer)
+    }
+  }
+
+  extension (this: Surface) {
+    def close(): Unit = disposeSurface(this)
+  }
+}
+
+def guiPaintRaster(context: Long, x: Double, y: Double, width: Double, height: Double,
+  surface: Surface, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean): Unit = {
+  val index = guiBufferIndex(surface)
+  if(index >= 0) {
+    val buffer = guiBuffers[index]
+    if(left >= 0 && top >= 0 && columns > 0 && rows > 0 && columns <= buffer.width - left && rows <= buffer.height - top) {
+      val start = buffer.address + long((top * buffer.width + left) * 4)
+      backendPaintPixels(context, start, buffer.width * 4, columns, rows, x, y, width, height, smooth)
+    }
   }
 }
 

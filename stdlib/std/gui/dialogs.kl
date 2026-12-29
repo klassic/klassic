@@ -226,6 +226,29 @@ export {
     guiStart()
     backendSetClipboard(text)
   }
+
+  // No available image is None. Access and conversion errors can be caught with attempt.
+  def clipboardImage(): Option<Image> = {
+    guiStart()
+    backendClipboardImage()
+  }
+
+  def setClipboardImage(image: Image): Unit = {
+    guiCheckImage(image)
+    guiStart()
+    backendSetClipboardImage(image)
+  }
+}
+
+def guiImageSize(width: Int, height: Int): Unit = {
+  if(width < 1 || height < 1 || long(width) * long(height) > 100000000L) {
+    __fail("gui: invalid image size #{width} by #{height}")
+  }
+}
+
+def guiCheckImage(image: Image): Unit = {
+  guiImageSize(image.width, image.height)
+  if(image.pixels.size() != image.width * image.height * 4) __fail("gui: invalid RGBA pixel count")
 }
 
 // ---- windows that open at a widget and close when the user turns elsewhere
