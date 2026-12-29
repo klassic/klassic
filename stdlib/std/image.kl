@@ -80,7 +80,7 @@ export def imageFormat(bytes: Array<Byte>): String =
   else if(bytes.size() > 2 && bytes[0] == 255B && bytes[1] == 216B && bytes[2] == 255B) "jpeg"
   else if(bytes.size() >= 2 && bytes[0] == 66B && bytes[1] == 77B) "bmp"
   else if(bytes.size() >= 6 && imageLong(bytes, 0) == 1195984440L &&
-    (imageShort(bytes, 4) == 14177 || imageShort(bytes, 4) == 14689)) "gif"
+      (imageShort(bytes, 4) == 14177 || imageShort(bytes, 4) == 14689)) "gif"
   else if(bytes.size() >= 4 && (imageLong(bytes, 0) == 1229531648L || imageLong(bytes, 0) == 1296891946L)) "tiff"
   else if(bytes.size() >= 12 && wordAt(bytes, 0) == 1179011410 && wordAt(bytes, 8) == 1346520407) "webp"
   else ""
