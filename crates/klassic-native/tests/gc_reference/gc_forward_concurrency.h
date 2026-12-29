@@ -18,6 +18,14 @@ typedef struct {
     _Atomic uint64_t ready,go,half,finish,losers,cleaned,users_in,release_users,selected;
 } ForwardRace;
 typedef struct {ForwardRace *r;unsigned ticket;} ForwardActor;
+static void forward_check_payload(const ForwardRace *r,const unsigned char *bytes,unsigned round) {
+    for(uint64_t i=0;i<r->payload;i++){
+        unsigned char expected=(unsigned char)(i*37+round);
+        if(r->payload>=16&&i<16)expected=((const unsigned char *)r->scalar_after)[i];
+        else if(r->payload<16&&i<2)expected=(unsigned char)(0xe0+i);
+        assert(bytes[i]==expected);
+    }
+}
 #ifdef _WIN32
 static DWORD WINAPI forward_source_user(void *argument)
 #else
@@ -161,7 +169,9 @@ static void gc_run_forward_races(ForwardStep step,SourceAccess access,Resolver r
             assert(atomic_load_explicit(&dest->state,memory_order_acquire)==GC_OBJECT_PUBLISHED);
             assert(dest->payload_bytes==source->payload_bytes&&dest->descriptor_id==source->descriptor_id&&dest->mark_record==source->mark_record);
             assert(((MarkRecord *)(uintptr_t)dest->mark_record)->old_epoch==10);
-            assert(!memcmp((unsigned char *)dest+sizeof(*dest),bytes,(size_t)r.payload));
+            // Check the published copy immediately against the expected writes.
+            // Read the writers' source bytes in C only after joining them below.
+            forward_check_payload(&r,(const unsigned char *)dest+sizeof(*dest),round);
         }
         for(unsigned i=0;i<2;i++){
 #ifdef _WIN32
@@ -171,12 +181,7 @@ static void gc_run_forward_races(ForwardStep step,SourceAccess access,Resolver r
 #endif
         }
         assert(atomic_load(&r.losers)==1&&atomic_load(&r.cleaned)==(r.retain?2:1));
-        for(uint64_t i=0;i<r.payload;i++){
-            unsigned char expected=(unsigned char)(i*37+round);
-            if(r.payload>=16&&i<16)expected=((unsigned char *)r.scalar_after)[i];
-            else if(r.payload<16&&i<2)expected=(unsigned char)(0xe0+i);
-            assert(bytes[i]==expected);
-        }
+        forward_check_payload(&r,bytes,round);
         pool_vm_release(r.mapping,4*GC_HEAP_PAGE_BYTES);
     }
     assert(scalar_rounds==32);
