@@ -304,6 +304,9 @@ jobs:
       - name: Show runner architecture
         run: uname -m  # must be arm64; the aarch64 backend executes here
 
+      - name: Check native Core Text outlines
+        run: cargo test --locked --test font
+
       - name: Test
         env:
           KLASSIC_GC_ACCEPTANCE_LOG_DIR: ${{ runner.temp }}/klassic-gc-acceptance

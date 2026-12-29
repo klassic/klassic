@@ -1,8 +1,6 @@
 import std.font
 import std.result.{attempt, isErr}
 
-// The signed areas of A's two loops have opposite signs, so even non-zero
-// winding fills leave the counter empty. Endpoints suffice for this letter.
 def endpoint(c: OutlineCommand): (Double, Double) = c match {
   case OutlineMove(x, y) => (x, y)
   case OutlineLine(x, y) => (x, y)
@@ -11,25 +9,74 @@ def endpoint(c: OutlineCommand): (Double, Double) = c match {
   case OutlineClose => (0.0, 0.0)
 }
 
-def cross(a: (Double, Double), b: (Double, Double)): Double = a._1 * b._2 - a._2 * b._1
-
-val single = textOutline("A", 48.0)
-val areas: Array<Double> = Array#empty()
-mutable start = (0.0, 0.0)
-mutable previous = start
-mutable sum = 0.0
-foreach(command in single.commands.toList()) {
-  command match {
-    case OutlineMove(x, y) => { start = (x, y); previous = start; sum = 0.0 }
-    case OutlineClose => { areas.push(sum + cross(previous, start)) }
-    case _ => {
-      val next = endpoint(command)
-      sum += cross(previous, next)
-      previous = next
+// A font may draw A as overlapping strokes, or as an outer loop with a
+// reversed inner loop. Test the fill, independent of contour order. The
+// straight sides of A allow us to approximate curved corners by chords.
+def hasCounter(glyph: TextOutline): Boolean = {
+  val commands = glyph.commands.toList()
+  mutable top = 0.0
+  mutable bottom = -1000.0
+  mutable left = 1000.0
+  mutable right = -1000.0
+  mutable closed = 0
+  foreach(command in commands) {
+    command match {
+      case OutlineClose => { closed += 1 }
+      case _ => {
+        val (x, y) = endpoint(command)
+        if(x < left) left = x
+        if(x > right) right = x
+        if(y < top) top = y
+        if(y > bottom) bottom = y
+      }
     }
   }
+  if(closed == 0) return false
+  val middle = (left + right) / 2.0
+  mutable cap = false
+  mutable hole = false
+  mutable row = 0
+  while(row < 24) {
+    val y = top + (bottom - top) * (double(row) + 0.5) / 24.0
+    mutable first = (0.0, 0.0)
+    mutable a = first
+    mutable winding = 0
+    mutable leftHits = 0
+    mutable rightHits = 0
+    foreach(command in commands) {
+      val b = command match {
+        case OutlineMove(x, y0) => { first = (x, y0); a = first; first }
+        case OutlineClose => first
+        case _ => endpoint(command)
+      }
+      if((a._2 <= y && b._2 > y) || (a._2 > y && b._2 <= y)) {
+        val x = a._1 + (y - a._2) * (b._1 - a._1) / (b._2 - a._2)
+        if(x > middle) {
+          winding += (if(b._2 > a._2) 1 else -1)
+          rightHits += 1
+        } else leftHits += 1
+      }
+      a = b
+    }
+    // At the midpoint we must see ink, then a bounded gap, then the bar.
+    if(winding != 0) {
+      if(hole) return true
+      cap = true
+    } else if(cap && leftHits >= 2 && rightHits >= 2) hole = true
+    row += 1
+  }
+  false
 }
-assert(areas.size() >= 2 && areas[0] * areas[1] < 0.0)
+
+val single = textOutline("A", 48.0)
+if(!hasCounter(single)) {
+  println(single.family)
+  println(single.commands.toList())
+  assert(false)
+}
+// Bahnschrift uses overlapping strokes on Windows. Other systems can
+// substitute their default family if this face is unavailable.
+assert(hasCounter(textOutline("A", 48.0, family = "Bahnschrift")))
 val pair = textOutline("AA", 48.0)
 assert(pair.commands.size() == 2 * single.commands.size())
 assert(endpoint(pair.commands[single.commands.size()])._1 > endpoint(pair.commands[0])._1)

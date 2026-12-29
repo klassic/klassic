@@ -38,7 +38,8 @@ fn offline_text_keeps_the_counter_and_moves_the_baseline() {
         let _ = fs::remove_file(binary);
         assert!(
             run.status.success(),
-            "{flags:?}: {}",
+            "{flags:?}: {}{}",
+            String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );
         assert_eq!(run.stdout, b"ok\n");
