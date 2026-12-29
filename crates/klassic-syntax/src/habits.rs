@@ -77,8 +77,8 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
          special kind of function for it",
     ),
     (
-        &["public", "pub", "export", "static", "protected", "internal"],
-        "definitions are public unless `private` stands in front of them",
+        &["public", "pub", "static", "protected", "internal"],
+        "module definitions are private by default. Use `export` to make a declaration public",
     ),
     (&["not"], "write `!condition`"),
 ];
@@ -535,7 +535,7 @@ mod tests {
         ("from a import b", "from", "`import std.list`"),
         ("use a::b", "use", "`import std.list`"),
         ("import a.{b as c}", "as", "`import std.list as L`"),
-        ("public def f() = 1", "public", "`private`"),
+        ("public def f() = 1", "public", "`export`"),
         ("# text\n1", "#", "`//`"),
     ];
 

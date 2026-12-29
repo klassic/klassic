@@ -814,6 +814,15 @@ mod tests {
     }
 
     #[test]
+    fn export_groups_and_single_declarations() {
+        let text = "module demo\nexport{\ndef f(x:Int):Int=x\n}\nexport val x:Int=f(1)";
+        let expected =
+            "module demo\nexport {\n  def f(x: Int): Int = x\n}\nexport val x: Int = f(1)\n";
+        assert_eq!(formatted(text), expected);
+        assert_eq!(formatted(expected), expected);
+    }
+
+    #[test]
     fn spaces_inside_a_line() {
         for (written, expected) in [
             ("val  x=1+2 *3", "val x = 1 + 2 * 3"),

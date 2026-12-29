@@ -156,7 +156,7 @@ fn a_statement_travels_apart_from_its_values() {
          import std.result\n\
          val db = connectMysql(\"mysql://me:secret@127.0.0.1:\" + CommandLine#args()[0] + \"/shop\")\n\
          val nothing: String? = null\n\
-         val bytes = mysqlBytes(Array#fromList([255BY]))\n\
+         val bytes = mysqlBytes(Array#fromList([255B]))\n\
          foreach(row in db.query(\"select ?, ?, ?\", [\"it\", nothing, bytes])) {\n\
            println(row.columns().map((name) => \"#{row.get(name)}\"))\n\
          }\n\

@@ -321,8 +321,9 @@ When adding syntax or semantics:
 - `val` (immutable) / `mutable` (reassignable) bindings.
 - Numeric types: `Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, `Float64`.
   Aliases: `Byte`=`UInt8`, `Int`=`Int32`, `Long`=`Int64`, `Float`=`Float32`,
-  `Double`=`Float64` (there is no `Short`). Literal suffixes `BY` / `U` / `UL` /
-  `L` / `F`; an unsuffixed literal adapts to the type its context expects.
+  `Double`=`Float64` (there is no `Short`). Literal suffixes are `B` / `U` / `UL` /
+  `L` / `F`. The old `BY` suffix is deprecated. A final `B` in a hexadecimal
+  literal remains a digit. An unsuffixed literal adapts to its context.
   Integer arithmetic is overflow-checked in every width; conversions are explicit
   calls (`long(x)`, `uint8(x)`) that fail when the value does not fit. `%` is the
   remainder, `<<` / `>>` shift; all three take integers only.
@@ -360,8 +361,11 @@ When adding syntax or semantics:
 - `cleanup { ... }` clauses run after the associated expression.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased. It is looked
-  for next to the program, then in the packages of `klassic.toml`. `private` in
-  front of a top-level `def`, `val` or `mutable` hides it from importers.
+  for next to the program, then in the packages of `klassic.toml`.
+  Definitions are private by default. Group the public API in `export { ... }`
+  or export one declaration with `export def ...`. Exported top-level functions
+  require parameter and result types, and exported bindings require a type.
+  The old `private` modifier is deprecated.
 - The modules in `EVERYDAY_MODULES` (`std.list`, `std.string`, ...) need no import: a program
   that fails for a name of theirs is compiled again with it (`everyday.rs` in
   `klassic-native`).

@@ -1,6 +1,6 @@
 // ---------- Windows ------------------------------------------------------------------
 
-private def fileSystemOpen(name: Long, kind: Int): Long = {
+def fileSystemOpen(name: Long, kind: Int): Long = {
   // GENERIC_READ and GENERIC_WRITE. Appending has every right of writing but the
   // one to change what is there, so that each write goes to the end; a lock asks for
   // the one to read.
@@ -15,23 +15,23 @@ private def fileSystemOpen(name: Long, kind: Int): Long = {
   __net("CreateFileA", name, access, 7L, 0L, how, 128L, 0L)
 }
 
-private def fileSystemRead(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
+def fileSystemRead(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
   val answer = __net("ReadFile", handle, memory, count, scratch, 0L)
   // The end of a pipe is an error here.
   if(answer == -109L) 0L else if(answer < 0L) answer else __peekWord(scratch) & 4294967295L
 }
 
-private def fileSystemWrite(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
+def fileSystemWrite(handle: Long, memory: Long, count: Long, scratch: Long): Long = {
   val answer = __net("WriteFile", handle, memory, count, scratch, 0L)
   if(answer < 0L) answer else __peekWord(scratch) & 4294967295L
 }
 
-private def fileSystemSeek(handle: Long, offset: Long, from: Long, scratch: Long): Long = {
+def fileSystemSeek(handle: Long, offset: Long, from: Long, scratch: Long): Long = {
   val answer = __net("SetFilePointerEx", handle, offset, scratch, from)
   if(answer < 0L) answer else __peekWord(scratch)
 }
 
-private def fileSystemTruncate(handle: Long, size: Long, scratch: Long): Long = {
+def fileSystemTruncate(handle: Long, size: Long, scratch: Long): Long = {
   val here = fileSystemSeek(handle, 0L, 1L, scratch)
   val there = fileSystemSeek(handle, size, 0L, scratch)
   if(there < 0L) there
@@ -42,8 +42,8 @@ private def fileSystemTruncate(handle: Long, size: Long, scratch: Long): Long = 
   }
 }
 
-private def fileSystemSync(handle: Long): Long = __net("FlushFileBuffers", handle)
-private def fileSystemClose(handle: Long): Unit = {
+def fileSystemSync(handle: Long): Long = __net("FlushFileBuffers", handle)
+def fileSystemClose(handle: Long): Unit = {
   __net("CloseHandle", handle)
   ()
 }
@@ -51,25 +51,25 @@ private def fileSystemClose(handle: Long): Unit = {
 // A lock here keeps others from the bytes themselves. One far behind the end of
 // every file only says that somebody has it. `scratch` holds an `OVERLAPPED`
 // with that place.
-private def fileLockPlace(scratch: Long): Unit = {
+def fileLockPlace(scratch: Long): Unit = {
   __pokeWord(scratch, 0L)
   __pokeWord(scratch + 8L, 0L)
   __pokeWord(scratch + 16L, 2147483647L << 32)
   __pokeWord(scratch + 24L, 0L)
 }
-private def fileSystemLock(handle: Long, wait: Boolean, scratch: Long): Long = {
+def fileSystemLock(handle: Long, wait: Boolean, scratch: Long): Long = {
   fileLockPlace(scratch)
   __net("LockFileEx", handle, if(wait) 2L else 3L, 0L, 1L, 0L, scratch)
 }
-private def fileSystemUnlock(handle: Long, scratch: Long): Long = {
+def fileSystemUnlock(handle: Long, scratch: Long): Long = {
   fileLockPlace(scratch)
   __net("UnlockFileEx", handle, 0L, 1L, 0L, scratch)
 }
-private def fileSystemIsLocked(error: Int): Boolean = error == 33 || error == 997
+def fileSystemIsLocked(error: Int): Boolean = error == 33 || error == 997
 
 // A `BY_HANDLE_FILE_INFORMATION`, and 64 bytes on the attributes with the kind
 // of link. The handle is one that also directories have.
-private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long = {
+def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Long = {
   val handle = __net("CreateFileA", name, 128L, 7L, 0L, 3L, if(followLinks) 33554432L else 35651584L, 0L)
   if(handle < 0L) handle
   else {
@@ -81,7 +81,7 @@ private def fileSystemStatus(name: Long, memory: Long, followLinks: Boolean): Lo
   }
 }
 
-private def fileSystemInfo(path: String, memory: Long): FileInfo = {
+def fileSystemInfo(path: String, memory: Long): FileInfo = {
   val attributes = __peekWord(memory)
   // IO_REPARSE_TAG_SYMLINK and IO_REPARSE_TAG_MOUNT_POINT
   val tag = __peekWord(memory + 64L) >> 32 & 4294967295L
@@ -94,7 +94,7 @@ private def fileSystemInfo(path: String, memory: Long): FileInfo = {
   FileInfo { path; size; modified; isFile = !isDirectory && !isLink; isDirectory = isDirectory && !isLink; isLink; permissions = permissions + permissions + permissions }
 }
 
-private def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = {
+def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = {
   val answer = __net("GetFileAttributesExA", name, 0L, memory)
   if(answer < 0L) answer
   else {
@@ -104,7 +104,7 @@ private def fileSystemSetMode(name: Long, mode: Long, memory: Long): Long = {
   }
 }
 
-private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
+def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
   val handle = __net("CreateFileA", name, 256L, 7L, 0L, 3L, 33554432L, 0L)
   if(handle < 0L) handle
   else {
@@ -115,13 +115,13 @@ private def fileSystemSetTimes(name: Long, millis: Long, memory: Long): Long = {
   }
 }
 
-private def fileSystemMove(from: Long, to: Long): Long = __net("MoveFileExA", from, to, 9L)
-private def fileSystemMakeDirectory(name: Long): Long = __net("CreateDirectoryA", name, 0L)
+def fileSystemMove(from: Long, to: Long): Long = __net("MoveFileExA", from, to, 9L)
+def fileSystemMakeDirectory(name: Long): Long = __net("CreateDirectoryA", name, 0L)
 
-private def fileSystemIsAbsent(error: Int): Boolean = error == 2 || error == 3
-private def fileSystemIsPresent(error: Int): Boolean = error == 80 || error == 183
+def fileSystemIsAbsent(error: Int): Boolean = error == 2 || error == 3
+def fileSystemIsPresent(error: Int): Boolean = error == 80 || error == 183
 
-private def fileSystemReason(error: Int): String =
+def fileSystemReason(error: Int): String =
   if(error == 2) "no such file or directory"
   else if(error == 3) "a part of the path does not exist"
   else if(error == 4) "too many open files"

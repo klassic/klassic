@@ -16,7 +16,7 @@ def msg(f) = attempt(f) match {
 println(db.execute("create temporary table t(id int auto_increment primary key, name varchar(100), price decimal(10,2), at datetime(3), ok boolean, raw blob, x double, constraint big unique(name))"))
 val none: String? = null
 val add = "insert into t(name, price, at, ok, raw, x) values (?, ?, ?, ?, ?, ?)"
-println(db.execute(add, ["x'; drop table t; -- 猫", "12.50", "2026-01-31 00:30:00.125", "1", mysqlBytes(Array#fromList([0BY 255BY])), "1e300"]))
+println(db.execute(add, ["x'; drop table t; -- 猫", "12.50", "2026-01-31 00:30:00.125", "1", mysqlBytes(Array#fromList([0B 255B])), "1e300"]))
 println(db.lastId())
 println(db.execute(add, [none, none, none, none, none, none]))
 println(db.lastId())
@@ -31,8 +31,8 @@ show(db.query("select * from t where id < ? order by id", ["10"]))
 // Every type, and the ends of its range.
 db.execute("create temporary table k(a tinyint, b tinyint unsigned, c smallint, d smallint unsigned, e mediumint, f mediumint unsigned, g int, h int unsigned, i bigint, j bigint unsigned, k float, l double, m date, n datetime(6), o time(2), p year, q bit(1), r enum('x','y'), s set('p','q'), u text, w char(3), z timestamp null)")
 val into = "insert into k values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-db.execute(into, ["-128" "0" "-32768" "0" "-8388608" "0" "-2147483648" "0" "-9223372036854775808" "0" "-1.5" "-2.2250738585072014e-308" "1000-01-01" "1000-01-01 00:00:00" "-838:59:59" "1901" mysqlBytes(Array#fromList([0BY])) "x" "" "" "" "1970-01-02 00:00:00"])
-db.execute(into, ["127" "255" "32767" "65535" "8388607" "16777215" "2147483647" "4294967295" "9223372036854775807" "18446744073709551615" "0.1" "1.7976931348623157e308" "9999-12-31" "9999-12-31 23:59:59.999999" "838:59:58.25" "2155" mysqlBytes(Array#fromList([1BY])) "y" "p,q" "é猫😀" "abc" "2037-12-31 23:59:59"])
+db.execute(into, ["-128" "0" "-32768" "0" "-8388608" "0" "-2147483648" "0" "-9223372036854775808" "0" "-1.5" "-2.2250738585072014e-308" "1000-01-01" "1000-01-01 00:00:00" "-838:59:59" "1901" mysqlBytes(Array#fromList([0B])) "x" "" "" "" "1970-01-02 00:00:00"])
+db.execute(into, ["127" "255" "32767" "65535" "8388607" "16777215" "2147483647" "4294967295" "9223372036854775807" "18446744073709551615" "0.1" "1.7976931348623157e308" "9999-12-31" "9999-12-31 23:59:59.999999" "838:59:58.25" "2155" mysqlBytes(Array#fromList([1B])) "y" "p,q" "é猫😀" "abc" "2037-12-31 23:59:59"])
 val sent = db.query("select * from k where 1 = ?", ["1"])
 val plain = db.query("select * from k")
 foreach(row in sent) println(row.columns().map((name) => if(name == "q") "#{row.boolean(name)}" else row.text(name)))

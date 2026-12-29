@@ -19,20 +19,22 @@ import std.tls.{connectTlsFor}
 // A call that fails is a run-time error whose message begins with one of the names below, as in
 // "NOT_FOUND: no such book".
 
-private val grpcCodes = ["OK" "CANCELLED" "UNKNOWN" "INVALID_ARGUMENT" "DEADLINE_EXCEEDED" "NOT_FOUND" "ALREADY_EXISTS" "PERMISSION_DENIED"
+val grpcCodes = ["OK" "CANCELLED" "UNKNOWN" "INVALID_ARGUMENT" "DEADLINE_EXCEEDED" "NOT_FOUND" "ALREADY_EXISTS" "PERMISSION_DENIED"
   "RESOURCE_EXHAUSTED" "FAILED_PRECONDITION" "ABORTED" "OUT_OF_RANGE" "UNIMPLEMENTED" "INTERNAL" "UNAVAILABLE" "DATA_LOSS" "UNAUTHENTICATED"]
 
-// End a call with the code `code`, such as "NOT_FOUND". In the function of a server, the client gets both.
-def grpcFail(code: String, message: String): 'a =
-  if(contains(grpcCodes, code) && code != "OK") __fail(code + ": " + message) else __fail("`#{code}` is not a code of gRPC")
+export {
+  // End a call with the code `code`, such as "NOT_FOUND". In the function of a server, the client gets both.
+  def grpcFail(code: String, message: String): 'a =
+    if(contains(grpcCodes, code) && code != "OK") __fail(code + ": " + message) else __fail("`#{code}` is not a code of gRPC")
 
-// The code of the error `message`, "UNKNOWN" if it has none.
-def grpcCode(message: String): String = {
-  foreach(code in grpcCodes) if(code != "OK" && startsWith(message, code + ": ")) return code
-  "UNKNOWN"
+  // The code of the error `message`, "UNKNOWN" if it has none.
+  def grpcCode(message: String): String = {
+    foreach(code in grpcCodes) if(code != "OK" && startsWith(message, code + ": ")) return code
+    "UNKNOWN"
+  }
 }
 
-private def grpcNumber(code: String): Int = {
+def grpcNumber(code: String): Int = {
   mutable i = 0
   foreach(each in grpcCodes) {
     if(each == code) return i
@@ -41,26 +43,26 @@ private def grpcNumber(code: String): Int = {
   2
 }
 
-private def grpcRest(message: String, code: String): String =
+def grpcRest(message: String, code: String): String =
   if(startsWith(message, code + ": ")) String#byteSlice(message, String#byteLength(code) + 2, String#byteLength(message)) else message
 
 // ---------- messages one behind the other ----------------------------------------------------
 
 // A message with its length in front.
-private def grpcWrap(message: Array<Byte>): String = {
+def grpcWrap(message: Array<Byte>): String = {
   val n = message.size()
-  rawText(Array#fromList([0BY, uint8(n >> 24 & 255), uint8(n >> 16 & 255), uint8(n >> 8 & 255), uint8(n & 255)])) + rawText(message)
+  rawText(Array#fromList([0B, uint8(n >> 24 & 255), uint8(n >> 16 & 255), uint8(n >> 8 & 255), uint8(n & 255)])) + rawText(message)
 }
 
 // What has arrived and was not taken yet: `held[0]` from `at[0]` on, and then `parts`, which have
 // `at[1]` bytes. `more` waits for more, and answers "" at the end.
-record GrpcInput { held: Array<Array<Byte>>; at: Array<Int>; parts: Array<String>; more: () => String; packed: Boolean; most: Int }
+export record GrpcInput { held: Array<Array<Byte>>; at: Array<Int>; parts: Array<String>; more: () => String; packed: Boolean; most: Int }
 
-private def grpcInput(more: () => String, encoding: String, most: Int): GrpcInput =
-  GrpcInput { held = Array#new(1, Array#new(0, 0BY)); at = Array#new(2, 0); parts = Array#empty(); more; packed = encoding == "gzip"; most }
+def grpcInput(more: () => String, encoding: String, most: Int): GrpcInput =
+  GrpcInput { held = Array#new(1, Array#new(0, 0B)); at = Array#new(2, 0); parts = Array#empty(); more; packed = encoding == "gzip"; most }
 
 // Whether `count` bytes are there, after waiting for them. They are in `held[0]` then.
-private def grpcHas(input: GrpcInput, count: Int): Boolean = {
+def grpcHas(input: GrpcInput, count: Int): Boolean = {
   val left = input.held[0].size() - input.at[0]
   if(left >= count) return true
   mutable text = "-"
@@ -80,7 +82,7 @@ private def grpcHas(input: GrpcInput, count: Int): Boolean = {
 }
 
 // The next message, or null behind the last one.
-private def grpcTake(input: GrpcInput): Array<Byte>? = {
+def grpcTake(input: GrpcInput): Array<Byte>? = {
   if(!grpcHas(input, 5)) {
     if(input.held[0].size() > input.at[0]) grpcFail("INTERNAL", "a message ends early")
     return null
@@ -88,7 +90,7 @@ private def grpcTake(input: GrpcInput): Array<Byte>? = {
   val at = input.at[0]
   val h = input.held[0]
   val size = long(h[at + 1]) * 16777216L + long(h[at + 2]) * 65536L + long(h[at + 3]) * 256L + long(h[at + 4])
-  val isPacked = h[at] != 0BY
+  val isPacked = h[at] != 0B
   if(size > long(input.most)) grpcFail("RESOURCE_EXHAUSTED", "a message of #{size} bytes is too long")
   if(isPacked && !input.packed) grpcFail("UNIMPLEMENTED", "a message is compressed in an unknown way")
   input.at[0] = at + 5
@@ -100,16 +102,16 @@ private def grpcTake(input: GrpcInput): Array<Byte>? = {
 }
 
 // Text in a header: what is not plain ASCII stands as `%` and two digits.
-private def grpcQuote(text: String): String = {
+def grpcQuote(text: String): String = {
   val out: Array<Byte> = Array#empty()
-  foreach(b in bytesOf(text)) if(b >= 32BY && b <= 126BY && b != 37BY) out.push(b) else {
-    out.push(37BY)
+  foreach(b in bytesOf(text)) if(b >= 32B && b <= 126B && b != 37B) out.push(b) else {
+    out.push(37B)
     foreach(digit in [int(b) / 16, int(b) % 16]) out.push(uint8(if(digit < 10) 48 + digit else 55 + digit))
   }
   rawText(out)
 }
 
-private def grpcUnquote(text: String): String = {
+def grpcUnquote(text: String): String = {
   val bytes = bytesOf(text)
   val out: Array<Byte> = Array#empty()
   def digit(i: Int): Int = {
@@ -118,7 +120,7 @@ private def grpcUnquote(text: String): String = {
   }
   mutable i = 0
   while(i < bytes.size()) {
-    if(bytes[i] == 37BY && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
+    if(bytes[i] == 37B && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
       out.push(uint8(digit(i + 1) * 16 + digit(i + 2)))
       i += 3
     } else {
@@ -132,11 +134,11 @@ private def grpcUnquote(text: String): String = {
 // ---------- the client -----------------------------------------------------------------------
 
 // A server to call. Several threads can use it at once, over one connection.
-record GrpcClient { schema: ProtoSchema; host: String; port: Int; secure: Boolean; roots: String; headers: Map<String, String>; most: Int; guard: Lock; open: Array<Http2Client> }
+export record GrpcClient { schema: ProtoSchema; host: String; port: Int; secure: Boolean; roots: String; headers: Map<String, String>; most: Int; guard: Lock; open: Array<Http2Client> }
 
 // `url` is like "https://example.org" or "http://localhost:50051". `headers` go with each call, `roots` is as for
 // `connectTls`, and `most` is how many bytes an answer may have. The connection is made by the first call.
-def grpcClient(url: String, schema: ProtoSchema, headers: Map<String, String> = %[], roots: String = "", most: Int = 16777216): GrpcClient = {
+export def grpcClient(url: String, schema: ProtoSchema, headers: Map<String, String> = %[], roots: String = "", most: Int = 16777216): GrpcClient = {
   val isSecure = startsWith(url, "https://")
   if(!isSecure && !startsWith(url, "http://")) __fail("`#{url}` does not begin with http:// or https://")
   val rest = String#byteSlice(url, if(isSecure) 8 else 7, String#byteLength(url))
@@ -152,7 +154,7 @@ def grpcClient(url: String, schema: ProtoSchema, headers: Map<String, String> = 
   GrpcClient { schema; host; port = String#parseInt(port); secure = isSecure; roots; headers = lower; most; guard = lock(); open = Array#empty() }
 }
 
-private def grpcConnection(client: GrpcClient, timeout: Int): Http2Client = client.guard.hold(() => {
+def grpcConnection(client: GrpcClient, timeout: Int): Http2Client = client.guard.hold(() => {
   if(client.open.size() > 0 && !client.open[0].isOpen()) client.open.pop()
   if(client.open.size() == 0) {
     val made = attempt(() => {
@@ -172,7 +174,7 @@ private def grpcConnection(client: GrpcClient, timeout: Int): Http2Client = clie
   client.open[0]
 })
 
-private def grpcMethod(schema: ProtoSchema, name: String): (String, ProtoMethod) = {
+def grpcMethod(schema: ProtoSchema, name: String): (String, ProtoMethod) = {
   val at = String#byteLastIndexOf(name, "/")
   val service = if(at < 0) "" else String#byteSlice(name, 0, at)
   foreach((full, methods) in schema.services) if(full == service || endsWith(full, "." + service)) {
@@ -182,9 +184,9 @@ private def grpcMethod(schema: ProtoSchema, name: String): (String, ProtoMethod)
 }
 
 // A call under way.
-record GrpcCall { client: GrpcClient; connection: Http2Client; call: Http2Call; method: ProtoMethod; input: GrpcInput }
+export record GrpcCall { client: GrpcClient; connection: Http2Client; call: Http2Call; method: ProtoMethod; input: GrpcInput }
 
-private def grpcBegin(client: GrpcClient, name: String, timeout: Int): GrpcCall = {
+def grpcBegin(client: GrpcClient, name: String, timeout: Int): GrpcCall = {
   val (path, method) = grpcMethod(client.schema, name)
   val until = if(timeout <= 0) 0L else nowMillis() + long(timeout)
   val authority = (if(contains(client.host, ":")) "[" + client.host + "]" else client.host) + (if(client.port == (if(client.secure) 443 else 80)) "" else ":#{client.port}")
@@ -208,19 +210,19 @@ private def grpcBegin(client: GrpcClient, name: String, timeout: Int): GrpcCall 
 }
 
 // The result of `f`, whose failure is one of the connection.
-private def grpcTried(f: () => 'a): Result<'a, String> = attempt(f) match {
+def grpcTried(f: () => 'a): Result<'a, String> = attempt(f) match {
   case Ok(value) => Ok(value)
   case Err("the answer did not come in time") => Err("DEADLINE_EXCEEDED: the answer did not come in time")
   case Err(message) => Err(if(grpcCode(message) == "UNKNOWN") "UNAVAILABLE: " + message else message)
 }
 
-private def grpcOf(result: Result<'a, String>): 'a = result match {
+def grpcOf(result: Result<'a, String>): 'a = result match {
   case Ok(value) => value
   case Err(message) => __fail(message)
 }
 
 // Wait for more of the answer, "" at its end, where the server says whether all went well.
-private def grpcMore(h: Http2Client, call: Http2Call): String = {
+def grpcMore(h: Http2Client, call: Http2Call): String = {
   val headers = grpcOf(grpcTried(() => h.headersOf(call)))
   val status = grpcField(headers, ":status")
   if(status != "200") {
@@ -246,12 +248,12 @@ private def grpcMore(h: Http2Client, call: Http2Call): String = {
   text
 }
 
-private def grpcField(fields: List<(String, String)>, name: String): String = {
+def grpcField(fields: List<(String, String)>, name: String): String = {
   foreach((key, value) in fields) if(key == name) return value
   ""
 }
 
-private def grpcSend(c: GrpcCall, message: Array<Byte>, isLast: Boolean): Unit = {
+def grpcSend(c: GrpcCall, message: Array<Byte>, isLast: Boolean): Unit = {
   // A server that has ended the call says more than the failure to send.
   grpcTried(() => c.connection.send(c.call, grpcWrap(message), isLast)) match {
     case Ok(_) => ()
@@ -263,7 +265,7 @@ private def grpcSend(c: GrpcCall, message: Array<Byte>, isLast: Boolean): Unit =
 }
 
 // The only message of an answer.
-private def grpcOnly(c: GrpcCall): Array<Byte> = {
+def grpcOnly(c: GrpcCall): Array<Byte> = {
   val first = grpcTake(c.input)
   if(first == null) return grpcFail("INTERNAL", "the server sent no answer")
   if(grpcTake(c.input) != null) {
@@ -274,7 +276,7 @@ private def grpcOnly(c: GrpcCall): Array<Byte> = {
 }
 
 // Give the call up if `f` fails.
-private def grpcHolding(c: GrpcCall, f: () => 'a): 'a = attempt(f) match {
+def grpcHolding(c: GrpcCall, f: () => 'a): 'a = attempt(f) match {
   case Ok(value) => {
     c.connection.stop(c.call)
     value
@@ -287,7 +289,7 @@ private def grpcHolding(c: GrpcCall, f: () => 'a): 'a = attempt(f) match {
 
 // Call `method`, as "demo.Book/Find", with `request` and wait for the answer, for at most `timeout`
 // milliseconds unless that is 0.
-def callGrpc(client: GrpcClient, method: String, request: 'a, timeout: Int = 30000): 'b where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpc(client: GrpcClient, method: String, request: 'a, timeout: Int = 30000): 'b where JsonForm<'a>, JsonForm<'b> = {
   val message = encodeProto(client.schema, grpcMethod(client.schema, method)._2.input, request)
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
@@ -297,7 +299,7 @@ def callGrpc(client: GrpcClient, method: String, request: 'a, timeout: Int = 300
 }
 
 // The same for a method that answers with any number of messages: `each` gets them as they come.
-def callGrpcEach(client: GrpcClient, method: String, request: 'a, each: ('b) => Unit, timeout: Int = 0): Unit where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcEach(client: GrpcClient, method: String, request: 'a, each: ('b) => Unit, timeout: Int = 0): Unit where JsonForm<'a>, JsonForm<'b> = {
   val message = encodeProto(client.schema, grpcMethod(client.schema, method)._2.input, request)
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
@@ -311,7 +313,7 @@ def callGrpcEach(client: GrpcClient, method: String, request: 'a, each: ('b) => 
 }
 
 // The same for a method that takes any number of messages: `write` sends them with the function that it gets.
-def callGrpcMany(client: GrpcClient, method: String, write: (('a) => Unit) => Unit, timeout: Int = 0): 'b where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcMany(client: GrpcClient, method: String, write: (('a) => Unit) => Unit, timeout: Int = 0): 'b where JsonForm<'a>, JsonForm<'b> = {
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
     write((message) => grpcSend(c, encodeProto(client.schema, c.method.input, message), false))
@@ -320,15 +322,15 @@ def callGrpcMany(client: GrpcClient, method: String, write: (('a) => Unit) => Un
   })
 }
 
-private def grpcEnd(c: GrpcCall): Unit = grpcOf(grpcTried(() => c.connection.send(c.call, "", true)))
+def grpcEnd(c: GrpcCall): Unit = grpcOf(grpcTried(() => c.connection.send(c.call, "", true)))
 
 // The two sides of a call in which both send any number of messages. `send` sends one, `end` says that
 // no more follow, and `receive` waits for the next one of the server, null behind the last.
-record GrpcTalk<a, b> { send: (a) => Unit; end: () => Unit; receive: () => b? }
+export record GrpcTalk<a, b> { send: (a) => Unit; end: () => Unit; receive: () => b? }
 
 // The same for a method where both sides send any number of messages, in any order. `talk` does it; the call ends
 // with it. One thread may send while another receives.
-def callGrpcTalk(client: GrpcClient, method: String, talk: (GrpcTalk<'a, 'b>) => 'c, timeout: Int = 0): 'c where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcTalk(client: GrpcClient, method: String, talk: (GrpcTalk<'a, 'b>) => 'c, timeout: Int = 0): 'c where JsonForm<'a>, JsonForm<'b> = {
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => talk(GrpcTalk { send = (message) => grpcSend(c, encodeProto(client.schema, c.method.input, message), false); end = () => grpcEnd(c); receive = () => {
     val some = grpcTake(c.input)
@@ -336,7 +338,7 @@ def callGrpcTalk(client: GrpcClient, method: String, talk: (GrpcTalk<'a, 'b>) =>
   } }))
 }
 
-extension (this: GrpcClient) {
+export extension (this: GrpcClient) {
   def close(): Unit = this.guard.hold(() => while(this.open.size() > 0) {
     val h = this.open.pop()
     attempt(() => h.close())
@@ -347,31 +349,33 @@ extension (this: GrpcClient) {
 // ---------- the server -----------------------------------------------------------------------
 
 // What does a method: `next` waits for a message of the client, null behind the last, and `send` sends one.
-record GrpcMethod { run: (ProtoSchema, ProtoMethod, () => Array<Byte>?, (Array<Byte>) => Unit) => Unit; many: Boolean }
+export record GrpcMethod { run: (ProtoSchema, ProtoMethod, () => Array<Byte>?, (Array<Byte>) => Unit) => Unit; many: Boolean }
 
 // The only message of the client.
-private def grpcSingle(next: () => Array<Byte>?): Array<Byte> = {
+def grpcSingle(next: () => Array<Byte>?): Array<Byte> = {
   val first = next()
   if(first == null) return grpcFail("INTERNAL", "the method takes one message, and none came")
   if(next() != null) grpcFail("INTERNAL", "the method takes one message, and more came")
   first
 }
 
-private def grpcRead(schema: ProtoSchema, name: String, message: Array<Byte>): 'a where JsonForm<'a> = attempt(() => protoToJson(schema, name, message)) match {
+def grpcRead(schema: ProtoSchema, name: String, message: Array<Byte>): 'a where JsonForm<'a> = attempt(() => protoToJson(schema, name, message)) match {
   case Ok(json) => fromJson(json)
   case Err(problem) => grpcFail("INVALID_ARGUMENT", problem)
 }
 
-// A method that answers one message with another.
-def answering(f: ('a) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
-  GrpcMethod { run = (schema, method, next, send) => send(encodeProto(schema, method.output, f(grpcRead(schema, method.input, grpcSingle(next))))); many = false }
+export {
+  // A method that answers one message with another.
+  def answering(f: ('a) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+    GrpcMethod { run = (schema, method, next, send) => send(encodeProto(schema, method.output, f(grpcRead(schema, method.input, grpcSingle(next))))); many = false }
 
-// A method that answers with any number of messages: `f` sends them with its second argument.
-def answeringEach(f: ('a, ('b) => Unit) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
-  GrpcMethod { run = (schema, method, next, send) => f(grpcRead(schema, method.input, grpcSingle(next)), (answer) => send(encodeProto(schema, method.output, answer))); many = false }
+  // A method that answers with any number of messages: `f` sends them with its second argument.
+  def answeringEach(f: ('a, ('b) => Unit) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+    GrpcMethod { run = (schema, method, next, send) => f(grpcRead(schema, method.input, grpcSingle(next)), (answer) => send(encodeProto(schema, method.output, answer))); many = false }
+}
 
 // A method that takes any number of messages. It runs once the client has sent the last one.
-def answeringMany(f: (List<'a>) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+export def answeringMany(f: (List<'a>) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
   GrpcMethod { run = (schema, method, next, send) => {
     val all: Array<'a> = Array#empty()
     mutable goesOn = true
@@ -384,7 +388,7 @@ def answeringMany(f: (List<'a>) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<
 
 // A method where both sides send any number of messages, in any order. The answer ends when `f` does,
 // so `end` has nothing to do here.
-def answeringTalk(f: (GrpcTalk<'b, 'a>) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+export def answeringTalk(f: (GrpcTalk<'b, 'a>) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
   GrpcMethod { run = (schema, method, next, send) => f(GrpcTalk { send = (answer) => send(encodeProto(schema, method.output, answer)); end = () => (); receive = () => {
     val message = next()
     if(message == null) null else grpcRead(schema, method.input, message)
@@ -392,7 +396,7 @@ def answeringTalk(f: (GrpcTalk<'b, 'a>) => Unit): GrpcMethod where JsonForm<'a>,
 
 // A handler for `serve` and `serveTls` of std.http that answers the calls of `methods`, which are named as in
 // "demo.Book/Find". Calls of others fail with "UNIMPLEMENTED". `most` is how many bytes a message may have.
-def grpcHandler(schema: ProtoSchema, methods: Map<String, GrpcMethod>, most: Int = 16777216): (Request) => Response = {
+export def grpcHandler(schema: ProtoSchema, methods: Map<String, GrpcMethod>, most: Int = 16777216): (Request) => Response = {
   mutable known: Map<String, (ProtoMethod, GrpcMethod)> = %[]
   foreach((name, method) in methods) {
     val (path, declared) = grpcMethod(schema, name)

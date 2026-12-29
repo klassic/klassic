@@ -94,14 +94,13 @@ impl Aliases {
                 }
             }
             Expr::InstanceDeclaration {
-                for_type,
                 for_type_annotation,
                 ..
-            } if self.by_name.contains_key(for_type.as_str()) => {
+            } if self.by_name.contains_key(for_type_annotation.name.as_str()) => {
                 let is_part = |c: char| c.is_alphanumeric() || c == '_';
                 let text = for_type_annotation.text.trim_start_matches(|c| !is_part(c));
                 let end = text.find(|c| !is_part(c)).unwrap_or(text.len());
-                *for_type = text[..end].to_owned().into();
+                for_type_annotation.name = text[..end].to_owned();
             }
             Expr::RecordConstructor { name, .. } => {
                 if let Some(record) = self.record_of(name) {

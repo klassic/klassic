@@ -469,6 +469,7 @@ impl<'a> Workspace<'a> {
                     };
                     found.name == name
                         && found.top_level
+                        && module.names.is_exported(found)
                         && of_kind(found)
                         && (is_type || found.kind == NameKind::Variant || in_class())
                 })?;
@@ -490,14 +491,12 @@ impl<'a> Workspace<'a> {
     ) -> Option<Declared> {
         let (_, file) = unit.modules.iter().find(|(path, _)| path == import)?;
         let module = self.at(file)?;
-        if module.names.private.iter().any(|private| private == name) {
-            return None;
-        }
-        let found = module
-            .names
-            .names
-            .iter()
-            .find(|found| found.top_level && found.name == name && wanted(found))?;
+        let found = module.names.names.iter().find(|found| {
+            found.top_level
+                && found.name == name
+                && wanted(found)
+                && module.names.is_exported(found)
+        })?;
         Some(Declared {
             name: found.clone(),
             unit: module.clone(),
@@ -514,6 +513,7 @@ impl<'a> Workspace<'a> {
             let names = &unit.names.names;
             let owner = names.iter().find(|owner| {
                 matches!(owner.kind, NameKind::Record | NameKind::Enum)
+                    && (path.is_none() || unit.names.is_exported(owner))
                     && (owner.name == ty
                         || path.is_some_and(|path| separate_name(path, &owner.name) == ty))
             })?;
@@ -533,6 +533,7 @@ impl<'a> Workspace<'a> {
                     };
                     method.kind == NameKind::Method
                         && method.name == name
+                        && (path.is_none() || unit.names.is_exported(method))
                         && (usual_type_name(owner) == ty
                             || path.is_some_and(|path| separate_name(path, owner) == ty)
                             || owner == klassic_syntax::written_name(ty))

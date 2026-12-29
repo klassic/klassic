@@ -70,7 +70,7 @@
     },
     "numbers": {
       "name": "constant.numeric.klassic",
-      "match": "(?<![A-Za-z0-9_'])(?:0[xX][0-9A-Fa-f][0-9A-Fa-f_]*(?:UL|U|L)?|0b[01][01_]*(?:UL|U|L)?|[0-9][0-9_]*(?:(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)F?|\\.[0-9][0-9_]*F?|BY|UL|U|L)?)"
+      "match": "(?<![A-Za-z0-9_'])(?:0[xX][0-9A-Fa-f][0-9A-Fa-f_]*(?:UL|U|L)?|0b[01][01_]*(?:BY?|UL|U|L)?|[0-9][0-9_]*(?:(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)F?|\\.[0-9][0-9_]*F?|BY?|UL|U|L)?)"
     },
     "declarations": {
       "patterns": [
@@ -126,7 +126,7 @@
         },
         {
           "name": "storage.modifier.klassic",
-          "match": "(?<![\\w'.])private(?=\\s+(?:def|val|mutable)(?![\\w']))"
+          "match": "(?<![\\w'.])(?:private(?=\\s+(?:def|val|mutable)(?![\\w']))|export(?=\\s*(?:\\{|@|(?:def|val|mutable|record|enum|type|typeclass|extension|instance|extern|theorem|axiom)(?![\\w']))))"
         },
         {
           "name": "storage.type.klassic",

@@ -6,13 +6,15 @@ import std.result.{attempt}
 // the StandardInput builtins. All members delegate to the existing
 // builtin so error semantics and native coverage are unchanged.
 
-def args(): List<String> = CommandLine#args()
+export {
+  def args(): List<String> = CommandLine#args()
 
-def stdinAll(): String = stdin()
+  def stdinAll(): String = stdin()
 
-def stdinLines(): List<String> = StandardInput#lines()
+  def stdinLines(): List<String> = StandardInput#lines()
 
-def exitWith(code: Int): Unit = Process#exit(code)
+  def exitWith(code: Int): Unit = Process#exit(code)
+}
 
 // ---------- programs beside this one -------------------------------------------------
 
@@ -20,7 +22,7 @@ def exitWith(code: Int): Unit = Process#exit(code)
 // its exit code once that is known, whether its input and its output are still
 // open, and which of `lines` is next; `rest` holds what has been read behind
 // the last of them.
-record ChildProcess {
+export record ChildProcess {
   process: Long
   input: Long
   output: Long
@@ -29,15 +31,15 @@ record ChildProcess {
   rest: Array<String>
 }
 
-private val childUnknown: Long = -3L
-private val childRunning: Long = -2L
+val childUnknown: Long = -3L
+val childRunning: Long = -2L
 
 // Start `program`, looked up as by `Process#run`, and go on without waiting for
 // it. What it writes to its error stream appears where this program's own does,
 // or with `joinErrors` among its output. It begins in `directory` and finds the
 // variables of `environment` beside those of this program, or with
 // `inheritEnvironment = false` no others. Fails if it cannot be started.
-def startProcess(program: String, arguments: List<String> = [], joinErrors: Boolean = false, directory: String = "", environment: Map<String, String> = %[], inheritEnvironment: Boolean = true): ChildProcess = {
+export def startProcess(program: String, arguments: List<String> = [], joinErrors: Boolean = false, directory: String = "", environment: Map<String, String> = %[], inheritEnvironment: Boolean = true): ChildProcess = {
   if(contains(directory, "\u0000") || directory != "" && !Dir#isDirectory(directory)) __fail("cannot start `#{program}`: there is no directory `#{directory}`")
   val changed = !inheritEnvironment || !Map#isEmpty(environment)
   val variables = if(changed) childEnvironment(environment, inheritEnvironment) else []
@@ -46,13 +48,13 @@ def startProcess(program: String, arguments: List<String> = [], joinErrors: Bool
   ChildProcess { process = started[0]; input = started[1]; output = started[2]; state; lines = Array#empty(); rest = Array#empty() }
 }
 
-private def childVariable(line: String): String = {
+def childVariable(line: String): String = {
   // Windows keeps some whose names begin with `=`.
   val at = String#byteIndexOf(String#byteSlice(line, 1, String#byteLength(line)), "=")
   if(at < 0) line else String#byteSlice(line, 0, at + 1)
 }
 
-private def childEnvironment(given: Map<String, String>, inherits: Boolean): List<String> = {
+def childEnvironment(given: Map<String, String>, inherits: Boolean): List<String> = {
   val lines = if(inherits) Environment#vars() else []
   mutable present: Set<String> = %()
   foreach(line in lines) if(line != "") present = Set#add(present, childVariable(line))
@@ -74,7 +76,7 @@ private def childEnvironment(given: Map<String, String>, inherits: Boolean): Lis
 }
 
 // Read once more; false at the end.
-private def childMore(child: ChildProcess): Boolean =
+def childMore(child: ChildProcess): Boolean =
   if(child.state[2] == 0L) {
     false
   } else {
@@ -89,14 +91,14 @@ private def childMore(child: ChildProcess): Boolean =
     }
   }
 
-private def childTakeRest(child: ChildProcess): String = {
+def childTakeRest(child: ChildProcess): String = {
   val text = join(child.rest.toList(), "")
   while(child.rest.size() > 0) { child.rest.pop() }
   text
 }
 
 // Make lines of `rest`, except of what stands behind the last end of a line.
-private def childCutLines(child: ChildProcess): Unit =
+def childCutLines(child: ChildProcess): Unit =
   if(child.rest[child.rest.size() - 1].contains("\n")) {
     val pieces = Array#fromList(split(childTakeRest(child), "\n"))
     while(child.lines.size() > 0) { child.lines.pop() }
@@ -113,11 +115,11 @@ private def childCutLines(child: ChildProcess): Unit =
     }
   }
 
-private def childLine(text: String): Option<String> =
+def childLine(text: String): Option<String> =
   Some(if(endsWith(text, "\r")) substring(text, 0, length(text) - 1) else text)
 
 // What has been read and not handed out yet.
-private def childPending(child: ChildProcess): String = {
+def childPending(child: ChildProcess): String = {
   val parts: Array<String> = Array#empty()
   while(child.state[3] < long(child.lines.size())) {
     parts.push(child.lines[int(child.state[3])])
@@ -128,36 +130,36 @@ private def childPending(child: ChildProcess): String = {
   join(parts.toList(), "")
 }
 
-private def childEnd(child: ChildProcess, code: Long): Int = {
+def childEnd(child: ChildProcess, code: Long): Int = {
   child.state[0] = code
   int(code)
 }
 
-private def childRuns(child: ChildProcess): Boolean =
+def childRuns(child: ChildProcess): Boolean =
   child.state[0] == childUnknown && {
     val code = __childEnded(child.process)
     if(code != childRunning) childEnd(child, code)
     code == childRunning
   }
 
-private def childWriteText(child: ChildProcess, text: String): Unit = {
+def childWriteText(child: ChildProcess, text: String): Unit = {
   if(child.state[1] == 0L) __fail("the input of the program is closed")
   if(text != "") __childWrite(child.input, text)
 }
 
-private def childCloseInput(child: ChildProcess): Unit =
+def childCloseInput(child: ChildProcess): Unit =
   if(child.state[1] != 0L) {
     child.state[1] = 0L
     __childClose(child.input)
   }
 
-private def childReadAll(child: ChildProcess): String = {
+def childReadAll(child: ChildProcess): String = {
   val pending = childPending(child)
   while(childMore(child)) { () }
   pending + childTakeRest(child)
 }
 
-extension (this: ChildProcess) {
+export extension (this: ChildProcess) {
   // Send text to its input. Fails if the program no longer reads.
   def write(text: String): Unit = childWriteText(this, text)
 

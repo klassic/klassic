@@ -147,13 +147,7 @@ pub(crate) fn explain(
             !EVERYDAY_MODULES.contains(&module.path) && imports(file.text(), module.path)
         });
         for module in modules {
-            let mut names: Vec<&str> = module
-                .source
-                .lines()
-                .filter_map(|line| line.strip_prefix("def "))
-                .filter_map(|rest| rest.split(['(', '<', ':', ' ']).next())
-                .collect();
-            names.dedup();
+            let names = klassic_types::stdlib_function_names(module.path);
             diagnostic.message += &if names.len() > MOST_NAMES || names.is_empty() {
                 format!(
                     "; `klassic doc --brief {}` lists what is there",
@@ -184,7 +178,12 @@ pub(crate) fn take_all(program: ProgramTexts<'_>) -> Vec<TakenModule> {
             let file = klassic_span::SourceFile::new(*module, source);
             let parsed = parse_source(&file).ok()?;
             let mut names = module_member_names(module, &parsed);
-            names.retain(|name| program.user.contains(name.as_str()) && !builtins.contains(name));
+            let hidden = crate::private_names(&parsed);
+            names.retain(|name| {
+                program.user.contains(name.as_str())
+                    && !builtins.contains(name)
+                    && !hidden.contains(name)
+            });
             Some(TakenModule {
                 importer: None,
                 module,

@@ -88,9 +88,9 @@ def main():
 // for each zone with its names, a `|`, the rule for the future, the first offset, and
 // pairs of when it changed, counted from the change before, and to what. Numbers are
 // in base 36.
-def zoneDataVersion(): String = "{version}"
+export def zoneDataVersion(): String = "{version}"
 
-def zoneData(): String = \"\"\"{lines}\"\"\"
+export def zoneData(): String = \"\"\"{lines}\"\"\"
 """
     )
     print(f"{len(names)} names, {len(same)} zones, {len(text)} bytes, {len(data)} in the file")

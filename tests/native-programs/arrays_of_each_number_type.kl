@@ -3,8 +3,8 @@ enum Held { case Bytes(data: Array<Byte>); case Shorts(data: Array<Int16>) }
 def filled(n: Int, v) = Array#new(n, v)
 def totalOf(a) = { mutable t = 0L; foreach(x in a) { t = t + long(x) }; t }
 def swap(a, i: Int, j: Int): Unit = { val t = a[i]; a[i] = a[j]; a[j] = t }
-val b: Array<Byte> = Array#new(5, 200BY)
-b[1] = 255BY; b[4] = 0BY
+val b: Array<Byte> = Array#new(5, 200B)
+b[1] = 255B; b[4] = 0B
 println(b)
 val i8: Array<Int8> = Array#new(9, int8(-128)); i8[8] = int8(127); println(i8)
 val i16: Array<Int16> = Array#new(5, int16(-32768)); i16[4] = int16(32767); println(i16)
@@ -15,18 +15,18 @@ val i64: Array<Long> = Array#new(3, -9223372036854775807L); i64[1] = 5000000000L
 val u64: Array<UInt64> = Array#new(3, 18446744073709551615UL); println(u64)
 val f32: Array<Float> = Array#new(3, 0.1F); f32[1] = -3.5F; println(f32)
 val f64: Array<Double> = Array#new(3, 0.1); println(f64)
-val c = filled(3, 100BY); swap(c, 0, 1); println(totalOf(c)); println(totalOf(filled(4, 100000)))
+val c = filled(3, 100B); swap(c, 0, 1); println(totalOf(c)); println(totalOf(filled(4, 100000)))
 println(totalOf(filled(2, 5000000000L)))
 val g: Array<Byte> = Array#empty()
 mutable k = 0
 while(k < 300) { g.push(uint8(k % 256)); k = k + 1 }
 println(g.size()); println(g[255]); println(g[299]); println(g.pop()); println(g.size()); println(totalOf(g))
-val p = Picture { width = 3; pixels = Array#fromList([1BY 2BY 250BY]) }; println(p); println(p.pixels[2])
-val h = Bytes(Array#fromList([7BY 8BY])); println(h)
+val p = Picture { width = 3; pixels = Array#fromList([1B 2B 250B]) }; println(p); println(p.pixels[2])
+val h = Bytes(Array#fromList([7B 8B])); println(h)
 println(h match { case Bytes(d) => int(d[1]); case Shorts(d) => int(d[0]) })
 val nested: Array<Array<Byte>> = Array#empty(); nested.push(b); nested.push(g); println(nested[0][1])
-println(Array#fromList([1BY 2BY]) == Array#fromList([1BY 2BY]))
+println(Array#fromList([1B 2B]) == Array#fromList([1B 2B]))
 val makers: List<(List<Byte>) => Array<Byte>> = [Array#fromList]
-println(head(makers)([9BY 10BY]))
+println(head(makers)([9B 10B]))
 val m: Map<String, Array<Int16>> = %["a": i16]; println(m["a"][4])
 println(b.toList().map((x) => int(x) + 1))

@@ -75,9 +75,9 @@ impl Drop for Project {
 }
 
 const TEXT_MODULE: &str = "module util.text\nimport util.mark\n\
-     def shout(s: String): String = marked(s) + \"!\"\n\
+     export def shout(s: String): String = marked(s) + \"!\"\n\
      @test def shouts() = assertResult(\"a?!\")(shout(\"a\"))\n";
-const MARK_MODULE: &str = "module util.mark\ndef marked(s: String): String = s + \"?\"\n";
+const MARK_MODULE: &str = "module util.mark\nexport def marked(s: String): String = s + \"?\"\n";
 
 /// What one file defines is unknown in the next, before its own definition
 /// of the name as well.
@@ -587,15 +587,15 @@ fn coverage_names_the_lines_no_test_runs() {
             (
                 "util/calc.kl",
                 "module util.calc\n\n\
-                 def fizz(n: Int): String =\n\
+                 export def fizz(n: Int): String =\n\
                  \x20 if(n % 3 == 0) \"Fizz\"\n\
                  \x20 else if(n % 5 == 0) \"Buzz\"\n\
                  \x20 else toString(n)\n\n\
-                 def never(x: Int): Int = {\n\
+                 export def never(x: Int): Int = {\n\
                  \x20 val y = x + 1\n\n\
                  \x20 y * 2\n\
                  }\n\n\
-                 def total(xs: List<Int>): Int = {\n\
+                 export def total(xs: List<Int>): Int = {\n\
                  \x20 mutable sum = 0\n\
                  \x20 foreach(x in xs) {\n\
                  \x20   if(x < 0) return -1\n\
@@ -644,7 +644,7 @@ fn coverage_names_the_lines_no_test_runs() {
 fn a_reader_may_stop_early() {
     // More than a pipe holds, so that the write meets the closed end for certain.
     let comment = "// A line about the function.\n".repeat(5000);
-    let text = format!("module long\n\n{comment}def twice(x: Int): Int = x + x\n");
+    let text = format!("module long\n\n{comment}export def twice(x: Int): Int = x + x\n");
     let project = Project::new("pipe", &[("long.kl", &text)]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_klassic"))
         .args(["doc", "long.kl"])
@@ -671,15 +671,15 @@ fn doc_describes_modules() {
                  import util.text\n\n\
                  // Not about `Point`.\n\n\
                  // A place.\n\
-                 record Point { x: Int; y: Int }\n\n\
-                 private def hidden(x) = x\n\
-                 // How far, `scale` times.\n\
-                 @deprecated(\"use `far`\")\n\
-                 def distance(a: Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
-                 def add(x, y) = x + y\n\
-                 val origin = Point { x = 0; y = 0 }\n\
+                 export record Point { x: Int; y: Int }\n\n\
+                 def hidden(x) = x\n\
+                 export {\n  // How far, `scale` times.\n\
+                 \x20 @deprecated(\"use `far`\")\n\
+                 \x20 def distance(a: Point, scale: Int = 1): Int = (a.x + a.y) * scale\n\n\
+                 \x20 def add(x: Int, y: Int): Int = x + y\n\
+                 \x20 val origin: Point = Point { x = 0; y = 0 }\n}\n\
                  @test def adds() = assertResult(3)(add(1, 2))\n\
-                 extension <a>(this: List<a>) {\n\
+                 export extension <a>(this: List<a>) {\n\
                  \x20 // The second one.\n\
                  \x20 def second() = head(tail(this))\n\
                  }\n",
@@ -687,7 +687,7 @@ fn doc_describes_modules() {
             ("util/text.kl", TEXT_MODULE),
             ("util/mark.kl", MARK_MODULE),
             ("program.kl", "// No module.\nprintln(1)\n"),
-            ("broken/a.kl", "module a\ndef f( = 1\n"),
+            ("broken/a.kl", "module a\nexport def f( = 1\n"),
         ],
     );
     let (code, out, errors) = project.run(&["doc", "geo.kl", "program.kl"]);
@@ -710,7 +710,7 @@ fn doc_describes_modules() {
          How far, `scale` times.\n\n\
          **Deprecated**: use `far`\n\n\
          ### add\n\n\
-         ```klassic\ndef add(x, y)\n// ('a, 'a) => 'a\n```\n\n\
+         ```klassic\ndef add(x: Int, y: Int): Int\n```\n\n\
          ## Methods of `List<a>`\n\n\
          ### second\n\n\
          ```klassic\ndef second()\n// () => a\n```\n\n\
@@ -849,11 +849,11 @@ fn modules_come_from_packages() {
             ),
             (
                 "shapes/shapes/square.kl",
-                "module shapes.square\nimport shapes.util\ndef area(x: Int): Int = times(x, x)\n",
+                "module shapes.square\nimport shapes.util\nexport def area(x: Int): Int = times(x, x)\n",
             ),
             (
                 "shapes/shapes/util.kl",
-                "module shapes.util\ndef times(a: Int, b: Int): Int = a * b\n",
+                "module shapes.util\nexport def times(a: Int, b: Int): Int = a * b\n",
             ),
             (
                 "text/klassic.toml",
@@ -861,11 +861,11 @@ fn modules_come_from_packages() {
             ),
             (
                 "text/src/shout.kl",
-                "module shout\nimport basics.{mark}\ndef shout(s: String): String = s + mark()\n",
+                "module shout\nimport basics.{mark}\nexport def shout(s: String): String = s + mark()\n",
             ),
             (
                 "basics/basics.kl",
-                "module basics\ndef mark(): String = \"!\"\n",
+                "module basics\nexport def mark(): String = \"!\"\n",
             ),
         ],
     );
@@ -891,7 +891,7 @@ fn modules_come_from_packages() {
     // The lock holds on to a commit, though the tag has moved.
     fs::write(
         basics.join("basics.kl"),
-        "module basics\ndef mark(): String = \"?\"\n",
+        "module basics\nexport def mark(): String = \"?\"\n",
     )
     .expect("source should write");
     commit(&basics, "v1");
@@ -904,7 +904,7 @@ fn modules_come_from_packages() {
     // A file next to the program goes first, two packages are at odds.
     fs::write(
         project.path().join("shapes/shout.kl"),
-        "module shout\ndef shout(s: String): String = s\n",
+        "module shout\nexport def shout(s: String): String = s\n",
     )
     .expect("source should write");
     let (status, _, stderr) = run();
@@ -1187,8 +1187,7 @@ fn mistakes_in_a_manifest_have_a_place() {
 /// its type are left alone.
 #[test]
 fn check_warns_of_code_that_does_nothing() {
-    let quiet = "module util.quiet\nval limit = 3\ndef put(x: Int): Int = { println(x); x }\n\
-         extension (this: Int) { def trim(): Int = { println(this); this } }\n";
+    let quiet = "module util.quiet\nexport {\n  val limit: Int = 3\n  def put(x: Int): Int = { println(x); x }\n  extension (this: Int) { def trim(): Int = { println(this); this } }\n}\n";
     let program = "import std.path\nimport std.option.{some, none}\nimport util.quiet as Q\n\
          import util.quiet\n\
          def f(x: Int): Int = {\n  val lost = x + 1\n  val _meant = x\n  mutable n = 0\n  n += 1\n\
@@ -1270,34 +1269,52 @@ fn modules_keep_their_names_apart() {
         &[
             (
                 "area/one.kl",
-                "module area.one\n\
-                 val scale = 10\nmutable calls = 0\n\
-                 record Spot { x: Int; y: Int }\n\
-                 enum Shape { case Round(r: Int); case Flat }\n\
-                 typeclass Show<a> where { show: (a) => String }\n\
-                 instance Show<Shape> where {\n\
-                 def show(s: Shape): String = s match { case Round(r) => \"one \" + r; case Flat => \"one flat\" }\n}\n\
-                 def size(n: Int): Int = {\n  calls += 1\n  n * scale\n}\n\
-                 def used(): Int = calls\n\
-                 def first(): Int = {\n  val spot = Spot { x = 1; y = 2 }\n  spot.x\n}\n\
-                 def texts(): String = show(Round(3)) + \", \" + show(Flat)\n\
-                 def round(): Shape = Round(4)\n",
+                r#"module area.one
+export {
+  val scale: Int = 10
+  mutable calls: Int = 0
+  record Spot { x: Int; y: Int }
+  enum Shape { case Round(r: Int); case Flat }
+  typeclass Show<a> where { show: (a) => String }
+  instance Show<Shape> where {
+    def show(s: Shape): String = s match { case Round(r) => "one " + r; case Flat => "one flat" }
+  }
+  def size(n: Int): Int = {
+    calls += 1
+    n * scale
+  }
+  def used(): Int = calls
+  def first(): Int = {
+    val spot = Spot { x = 1; y = 2 }
+    spot.x
+  }
+  def texts(): String = show(Round(3)) + ", " + show(Flat)
+  def round(): Shape = Round(4)
+}
+"#,
             ),
             (
                 "area/two.kl",
-                "module area.two\n\
-                 val scale = 100\n\
-                 record Spot { y: Int; x: Int }\n\
-                 enum Shape { case Flat(name: String); case Round(name: String); case Thin }\n\
-                 typeclass Show<a> where { show: (a) => String }\n\
-                 instance Show<Shape> where {\n\
-                 def show(s: Shape): String = s match { case Round(r) => \"two \" + r; case _ => \"two flat\" }\n}\n\
-                 def second(): Int = {\n  val spot = Spot { y = 1; x = 2 }\n  spot.x * scale\n}\n\
-                 def words(): String = show(Round(\"x\")) + \", \" + show(Thin)\n",
+                r#"module area.two
+export {
+  val scale: Int = 100
+  record Spot { y: Int; x: Int }
+  enum Shape { case Flat(name: String); case Round(name: String); case Thin }
+  typeclass Show<a> where { show: (a) => String }
+  instance Show<Shape> where {
+    def show(s: Shape): String = s match { case Round(r) => "two " + r; case _ => "two flat" }
+  }
+  def second(): Int = {
+    val spot = Spot { y = 1; x = 2 }
+    spot.x * scale
+  }
+  def words(): String = show(Round("x")) + ", " + show(Thin)
+}
+"#,
             ),
             // Joined with `_`, the paths and names of these would be the same.
-            ("a.kl", "module a\ndef b_c(): Int = 1\n"),
-            ("a/b.kl", "module a.b\ndef c(): Int = 2\n"),
+            ("a.kl", "module a\nexport def b_c(): Int = 1\n"),
+            ("a/b.kl", "module a.b\nexport def c(): Int = 2\n"),
             (
                 "main.kl",
                 "import area.one\nimport area.two as T\nimport a\nimport a.b\n\
@@ -1351,14 +1368,22 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
     let project = Project::new(
         "declared",
         &[
-            ("w.kl", "module w\nval base = 10\n"),
+            ("w.kl", "module w\nexport val base: Int = 10\n"),
             (
                 "v.kl",
-                "module v\nimport w\nval parts = map([1 2])((x) => x + 1)\n\
-                 val base = base + 1\nval map = %[\"a\": 1]\n\
-                 def table(): Int = map.size() + base\n\
-                 def twice(n: Int): Int = n * 2\n\
-                 extension (this: Int) {\n  def twice(): Int = twice(this)\n}\n",
+                r#"module v
+import w
+export {
+  val parts: List<Int> = map([1 2])((x) => x + 1)
+  val base: Int = base + 1
+  val map: Map<String, Int> = %["a": 1]
+  def table(): Int = map.size() + base
+  def twice(n: Int): Int = n * 2
+  extension (this: Int) {
+    def twice(): Int = twice(this)
+  }
+}
+"#,
             ),
             (
                 "main.kl",
@@ -1366,7 +1391,7 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
             ),
             (
                 "late.kl",
-                "module late\ndef f(): Int = later\nval later = 1\n",
+                "module late\nexport def f(): Int = later\nexport val later: Int = 1\n",
             ),
             ("early.kl", "import late\nprintln(f())\n"),
         ],
@@ -1377,7 +1402,7 @@ fn a_variable_of_a_module_begins_at_its_declaration() {
     assert_eq!(project.run(&["check", "v.kl"]).0, Some(0));
     assert_eq!(
         messages(&project.run(&["early.kl"]).2),
-        "late:2:16: undefined variable `later` -- it is made further down; a function can use it if it is written below it\n"
+        "late:2:23: undefined variable `later` -- it is made further down; a function can use it if it is written below it\n"
     );
 }
 
@@ -1389,14 +1414,11 @@ fn fields_of_modules_have_default_values() {
         &[
             (
                 "conf.kl",
-                "module conf\nprivate def port(): Int = 8080\n\
-                 record Options { host: String; port: Int = port() }\n\
-                 record Same { x: Int = 1 }\n",
+                "module conf\ndef port(): Int = 8080\nexport {\n  record Options { host: String; port: Int = port() }\n  record Same { x: Int = 1 }\n}\n",
             ),
             (
                 "other.kl",
-                "module other\nrecord Same { x: Int = 2; y: String = \"o\" }\n\
-                 def make(): Same = Same {}\n",
+                "module other\nexport {\n  record Same { x: Int = 2; y: String = \"o\" }\n  def make(): Same = Same {}\n}\n",
             ),
             (
                 "main.kl",
@@ -1420,16 +1442,24 @@ fn a_name_of_two_modules_must_be_said() {
         &[
             (
                 "one.kl",
-                "module one\nrecord Spot { x: Int }\nenum E { case Same }\ndef same(): Int = 1\n",
+                "module one\nexport {\n  record Spot { x: Int }\n  enum E { case Same }\n  def same(): Int = 1\n}\n",
             ),
             (
                 "two.kl",
-                "module two\nrecord Spot { y: Int }\nenum F { case Same }\ndef same(): Int = 2\n",
+                "module two\nexport {\n  record Spot { y: Int }\n  enum F { case Same }\n  def same(): Int = 2\n}\n",
             ),
             (
                 "loud.kl",
-                "module loud\nextension (this: String) {\n  def shout(): String = this + \"!\"\n}\n\
-                 extension (this: List<Int>) {\n  def total(): Int = 1\n}\n",
+                r#"module loud
+export {
+  extension (this: String) {
+    def shout(): String = this + "!"
+  }
+  extension (this: List<Int>) {
+    def total(): Int = 1
+  }
+}
+"#,
             ),
             ("function.kl", "import one\nimport two\nprintln(same())\n"),
             ("constructor.kl", "import one\nimport two\nprintln(Same)\n"),
@@ -1485,12 +1515,12 @@ fn private_definitions_stay_in_their_module() {
         &[
             (
                 "box.kl",
-                "module box\nprivate val limit = 10\nprivate mutable calls = 0\n\
-                 private val (low, high) = (1, 9)\n\
-                 private def clamp(n: Int, extra: Int = 1): Int = {\n  calls += 1\n  \
+                "module box\nval limit = 10\nmutable calls = 0\n\
+                 val (low, high) = (1, 9)\n\
+                 def clamp(n: Int, extra: Int = 1): Int = {\n  calls += 1\n  \
                  if(n < low) low else if(n > high) high else n + extra\n}\n\
-                 private def forgotten(): Int = 3\n\
-                 def size(n: Int): Int = clamp(n) * limit\ndef used(): Int = calls\n",
+                 def forgotten(): Int = 3\n\
+                 export {\n  def size(n: Int): Int = clamp(n) * limit\n  def used(): Int = calls\n}\n",
             ),
             (
                 "main.kl",
@@ -1510,7 +1540,7 @@ fn private_definitions_stay_in_their_module() {
             ("program.kl", "private def f(): Int = 1\nprintln(f())\n"),
             (
                 "inner.kl",
-                "module inner\ndef f(): Int = {\n  private val x = 1\n  x\n}\n",
+                "module inner\nexport def f(): Int = {\n  private val x = 1\n  x\n}\n",
             ),
             // Elsewhere it is a name like any other.
             ("name.kl", "val private = 2\nprintln(private + 1)\n"),
@@ -1523,17 +1553,22 @@ fn private_definitions_stay_in_their_module() {
     for (file, expected) in [
         (
             "said.kl",
-            "said.kl:1:1: `clamp` is private to the module `box`\n",
+            "said.kl:1:1: `clamp` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
         (
             "alias.kl",
-            "alias.kl:3:9: `limit` is private to the module `box`\n\
-             alias.kl:4:9: `calls` is private to the module `box`\n",
+            "alias.kl:3:9: `limit` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n\
+             alias.kl:4:9: `calls` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
-        ("bare.kl", "bare.kl:2:9: undefined variable `forgotten`\n"),
+        // A reference to a private name cannot make an import useful.
+        (
+            "bare.kl",
+            "bare.kl:1:1: warning: nothing uses the import of `box`\n\
+             bare.kl:2:9: undefined variable `forgotten`\n",
+        ),
         (
             "path.kl",
-            "path.kl:2:9: `clamp` is private to the module `box`\n",
+            "path.kl:2:9: `clamp` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
         (
             "program.kl",
@@ -1547,7 +1582,7 @@ fn private_definitions_stay_in_their_module() {
         ),
         (
             "box.kl",
-            "box.kl:9:9: warning: nothing uses the private function `forgotten`\n",
+            "box.kl:9:1: warning: nothing uses the private function `forgotten`\n",
         ),
     ] {
         let (_, _, errors) = project.run(&["check", file]);
@@ -1570,7 +1605,7 @@ fn release(root: &Path, name: &str, tag: &str, manifest: &str, answer: &str) {
         .collect();
     fs::write(
         package.join(format!("src/{name}.kl")),
-        format!("module {name}\n{imports}def {name}(): String = {answer}\n"),
+        format!("module {name}\n{imports}export def {name}(): String = {answer}\n"),
     )
     .expect("module should write");
     fs::write(
@@ -2037,7 +2072,7 @@ fn check_can_fix() {
 #[test]
 fn check_writes_records_without_a_hash() {
     let files = [
-        ("shapes.kl", "module shapes\nrecord Far { z: Int }\n"),
+        ("shapes.kl", "module shapes\nexport record Far { z: Int }\n"),
         (
             "a.kl",
             "import shapes\n\

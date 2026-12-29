@@ -7,12 +7,14 @@ pub mod format;
 mod habits;
 mod module_paths;
 pub use module_paths::{ModulePaths, import_prefix, module_paths};
+pub mod migrate;
 pub mod names;
 pub mod old_records;
+mod visibility;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
-    /// `42BY`: `UInt8`.
+    /// `42B`: `UInt8`.
     Byte,
     /// `42U`: `UInt32`.
     UInt32,
@@ -27,7 +29,7 @@ pub enum IntLiteralKind {
 impl IntLiteralKind {
     pub fn suffix(self) -> &'static str {
         match self {
-            Self::Byte => "BY",
+            Self::Byte => "B",
             Self::UInt32 => "U",
             Self::Int => "",
             Self::Long => "L",
@@ -65,6 +67,27 @@ pub struct RecordField {
 pub struct TypeClassMethod {
     pub name: String,
     pub annotation: TypeAnnotation,
+}
+
+/// The type an instance is for, including the name used for dispatch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanceTarget {
+    pub name: String,
+    pub annotation: TypeAnnotation,
+}
+
+impl std::ops::Deref for InstanceTarget {
+    type Target = TypeAnnotation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.annotation
+    }
+}
+
+impl std::ops::DerefMut for InstanceTarget {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.annotation
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -310,11 +333,15 @@ pub enum Expr {
         span: Span,
     },
     ModuleHeader {
-        name: String,
-        /// The definitions written with `private`, which only the module sees.
-        /// The name is empty if a file has such definitions and no header; the
-        /// span is then that of the first `private`.
+        name: Box<String>,
+        /// The names that only the module sees, including generated helpers.
         private: Few<String>,
+        /// Each use of the old `private` modifier, for migration diagnostics.
+        private_at: Few<Span>,
+        /// Unexported declarations, including unnamed extensions and instances.
+        hidden: Few<Span>,
+        /// For a module fragment without a header the name is empty and this
+        /// is the first visibility modifier.
         span: Span,
     },
     Import {
@@ -341,9 +368,10 @@ pub enum Expr {
         span: Span,
     },
     InstanceDeclaration {
+        /// The enclosing module and its source range, if not exported.
+        private_to: Option<Box<(String, Span)>>,
         class_name: Box<String>,
-        for_type: Box<String>,
-        for_type_annotation: Box<TypeAnnotation>,
+        for_type_annotation: Box<InstanceTarget>,
         constraints: Few<TypeClassConstraint>,
         methods: Few<Expr>,
         span: Span,
@@ -373,6 +401,8 @@ pub enum Expr {
     /// in scope across every method, so `extension <a>(this: List<a>)`
     /// can refer to `a` in any contained `def`.
     ExtensionDeclaration {
+        /// The enclosing module and its source range, if not exported.
+        private_to: Option<Box<(String, Span)>>,
         type_params: Few<String>,
         this_name: Box<String>,
         receiver_type: Box<TypeAnnotation>,
@@ -1073,6 +1103,25 @@ pub fn has_test_attribute(source: &SourceFile) -> bool {
     false
 }
 
+/// The old `BY` suffixes in the user's source. The lexer distinguishes
+/// literals in patterns and interpolations from text in strings and comments.
+pub fn deprecated_byte_suffixes(source: &SourceFile) -> Vec<Span> {
+    let text = source.text();
+    if !text.contains("BY") {
+        return Vec::new();
+    }
+    Lexer::new(source)
+        .lex()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|token| {
+            matches!(token.kind, TokenKind::Int(_, IntLiteralKind::Byte))
+                && text[token.span.start..token.span.end].ends_with("BY")
+        })
+        .map(|token| Span::new(token.span.end - 2, token.span.end))
+        .collect()
+}
+
 /// How a string segment ended while scanning literal content.
 enum SegmentEnd {
     /// The closing `"` of the string literal.
@@ -1318,7 +1367,26 @@ impl<'a> Lexer<'a> {
                 TokenKind::Caret
             }
             Some('"') => return self.lex_string_open(),
-            Some(ch) if ch.is_ascii_digit() => return self.lex_number(),
+            Some(ch) if ch.is_ascii_digit() => {
+                let number = self.lex_number()?;
+                // A byte's width is fixed even in a pattern, where the parser
+                // otherwise keeps only the value of the integer.
+                match number.kind {
+                    TokenKind::Int(value, IntLiteralKind::Byte) if value > i64::from(u8::MAX) => {
+                        return Err(Diagnostic::parse(
+                            number.span,
+                            format!("integer literal {value} is out of range for Byte"),
+                        ));
+                    }
+                    TokenKind::IntOutOfRange(_, IntLiteralKind::Byte) => {
+                        return Err(Diagnostic::parse(
+                            number.span,
+                            "integer literal is out of range for Byte",
+                        ));
+                    }
+                    _ => return Ok(number),
+                }
+            }
             Some(ch) if Self::is_identifier_start(ch) => return self.lex_identifier(),
             Some(ch) => {
                 return Err(Diagnostic::parse(
@@ -1479,7 +1547,12 @@ impl<'a> Lexer<'a> {
                  annotate the binding as `Int16` or write `int16(...)`",
             ));
         }
-        let kind = if rest.starts_with("BY") {
+        // Hexadecimal digits have already consumed any trailing `B`.
+        if rest.starts_with("BY") {
+            self.position += 2;
+            return Ok(IntLiteralKind::Byte);
+        }
+        let kind = if rest.starts_with('B') {
             IntLiteralKind::Byte
         } else if rest.starts_with("UL") {
             IntLiteralKind::UInt64
@@ -2243,9 +2316,7 @@ struct Parser {
     /// How many sequences of statements are around the current place, itself
     /// included: 1 outside of blocks.
     blocks: usize,
-    /// The names defined with `private` and where the first of them is.
-    private: Vec<String>,
-    private_at: Option<Span>,
+    visibility: visibility::Visibility,
 }
 
 /// How deep a program may nest, and how many operators, calls or fields may
@@ -2342,8 +2413,7 @@ impl Parser {
             default_values: Vec::new(),
             depth: 0,
             blocks: 0,
-            private: Vec::new(),
-            private_at: None,
+            visibility: visibility::Visibility::default(),
         }
     }
 
@@ -2367,26 +2437,7 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Expr, Diagnostic> {
         let mut expressions = self.parse_sequence_until(|kind| matches!(kind, TokenKind::Eof))?;
         let eof_span = self.peek().span;
-        if let Some(at) = self.private_at {
-            // The text of the prelude may come first.
-            let header = expressions.iter_mut().find_map(|item| match item {
-                Expr::ModuleHeader { private, .. } => Some(private),
-                _ => None,
-            });
-            let names = std::mem::take(&mut self.private);
-            match header {
-                Some(private) => *private = names.into(),
-                // A part of a module can be laid out, but not compiled.
-                None => expressions.insert(
-                    0,
-                    Expr::ModuleHeader {
-                        name: String::new(),
-                        private: names.into(),
-                        span: at,
-                    },
-                ),
-            }
-        }
+        std::mem::take(&mut self.visibility).finish(&mut expressions);
         Ok(match expressions.len() {
             0 => Expr::Unit { span: eof_span },
             1 => expressions
@@ -2409,12 +2460,16 @@ impl Parser {
         F: Fn(&TokenKind) -> bool,
     {
         self.blocks += 1;
-        let expressions = self.parse_statements_until(is_end);
+        let expressions = self.parse_statements_until(is_end, false);
         self.blocks -= 1;
         expressions
     }
 
-    fn parse_statements_until<F>(&mut self, is_end: F) -> Result<Vec<Expr>, Diagnostic>
+    fn parse_statements_until<F>(
+        &mut self,
+        is_end: F,
+        exporting: bool,
+    ) -> Result<Vec<Expr>, Diagnostic>
     where
         F: Fn(&TokenKind) -> bool,
     {
@@ -2422,24 +2477,7 @@ impl Parser {
         self.consume_separators();
 
         while !is_end(&self.peek().kind) {
-            let private = self.parse_private()?;
-            let from = expressions.len();
-            if matches!(self.peek().kind, TokenKind::Val | TokenKind::Mutable)
-                && self.parts_ahead(self.index + 1)
-            {
-                self.parse_parts_declaration(&mut expressions)?;
-            } else {
-                let expression = self.parse_expression()?;
-                expressions.append(&mut self.default_values);
-                expressions.push(expression);
-            }
-            if private {
-                let names = expressions[from..].iter().filter_map(|item| match item {
-                    Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => Some(name.clone()),
-                    _ => None,
-                });
-                self.private.extend(names);
-            }
+            self.parse_statement(&mut expressions, exporting)?;
             if is_end(&self.peek().kind) {
                 break;
             }
@@ -2853,9 +2891,12 @@ impl Parser {
         };
 
         Ok(Expr::InstanceDeclaration {
+            private_to: None,
             class_name: class_name.into(),
-            for_type: for_type.into(),
-            for_type_annotation: for_type_annotation.into(),
+            for_type_annotation: Box::new(InstanceTarget {
+                name: for_type,
+                annotation: for_type_annotation,
+            }),
             constraints: constraints.into(),
             methods: methods.into(),
             span: start.merge(class_span).merge(end),
@@ -2999,6 +3040,7 @@ impl Parser {
         };
 
         Ok(Expr::ExtensionDeclaration {
+            private_to: None,
             type_params: type_params.into(),
             this_name: this_name.into(),
             receiver_type: receiver_type.into(),
@@ -3845,7 +3887,7 @@ impl Parser {
                  those of the module",
             ));
         }
-        self.private_at.get_or_insert(at);
+        self.visibility.note_private(at);
         Ok(true)
     }
 
@@ -3853,8 +3895,10 @@ impl Parser {
         let start = self.bump().span;
         let (name, name_span) = self.parse_identifier_path()?;
         Ok(Expr::ModuleHeader {
-            name,
-            private: Vec::new().into(),
+            name: name.into(),
+            private: Few::new(),
+            private_at: Few::new(),
+            hidden: Few::new(),
             span: start.merge(name_span),
         })
     }
@@ -6977,9 +7021,17 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         Expr::Null { .. } => Expr::Null { span },
         Expr::Unit { .. } => Expr::Unit { span },
         Expr::Identifier { name, .. } => Expr::Identifier { name, span },
-        Expr::ModuleHeader { name, private, .. } => Expr::ModuleHeader {
+        Expr::ModuleHeader {
             name,
             private,
+            private_at,
+            hidden,
+            ..
+        } => Expr::ModuleHeader {
+            name,
+            private,
+            private_at,
+            hidden,
             span,
         },
         Expr::Import {
@@ -7019,15 +7071,15 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::InstanceDeclaration {
+            private_to,
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods,
             ..
         } => Expr::InstanceDeclaration {
+            private_to,
             class_name,
-            for_type,
             for_type_annotation,
             constraints,
             methods,
@@ -7064,12 +7116,14 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             span,
         },
         Expr::ExtensionDeclaration {
+            private_to,
             type_params,
             this_name,
             receiver_type,
             methods,
             ..
         } => Expr::ExtensionDeclaration {
+            private_to,
             type_params,
             this_name,
             receiver_type,
@@ -7412,6 +7466,56 @@ mod tests {
             parse_source(&file).is_err(),
             "`1_` should not lex as a single number"
         );
+    }
+
+    #[test]
+    fn byte_suffixes_leave_hexadecimal_digits_intact() {
+        use super::IntLiteralKind::{Byte, Int};
+        assert_eq!(Byte.suffix(), "B");
+        for (text, expected, expected_kind) in [
+            ("100B", 100, Byte),
+            ("100BY", 100, Byte),
+            ("0B", 0, Byte),
+            ("2_55B", 255, Byte),
+            ("0b1_101B", 13, Byte),
+            ("0b1_101BY", 13, Byte),
+            ("0xB", 11, Int),
+            ("0X1B", 27, Int),
+            ("0xA_B", 171, Int),
+        ] {
+            let file = SourceFile::new("test.kl", text);
+            let Expr::Int { value, kind, span } = parse_source(&file).unwrap() else {
+                panic!("expected an integer for {text}");
+            };
+            assert_eq!((value, kind), (expected, expected_kind), "{text}");
+            assert_eq!(span.end, text.len());
+        }
+        for text in [
+            "256B",
+            "0b1_0000_0000B",
+            "256BY",
+            "-9223372036854775808B",
+            "1 match { case 256B => 1 }",
+        ] {
+            let error = parse_source(&SourceFile::new("test.kl", text)).unwrap_err();
+            assert!(
+                error.message.contains("out of range for Byte"),
+                "{text}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_byte_suffixes_are_reported_only_on_literal_tokens() {
+        let text =
+            "val name1BY = \"7BY\" /* 8BY */\n100B match { case 1BY => 0BY; case _ => 0xAB }";
+        let file = SourceFile::new("test.kl", text);
+        let spans = super::deprecated_byte_suffixes(&file);
+        let expected = ["case 1BY", "=> 0BY"].map(|token| {
+            let end = text.find(token).unwrap() + token.len();
+            klassic_span::Span::new(end - 2, end)
+        });
+        assert_eq!(spans, expected);
     }
 
     #[test]

@@ -6,37 +6,39 @@ module std.time
 // civil date conversion is Howard Hinnant's days-to-civil algorithm on integer
 // arithmetic, in the Gregorian calendar throughout.
 
-def nowMillis(): Long = Time#nowMillis()
+export {
+  def nowMillis(): Long = Time#nowMillis()
 
-// Nanoseconds on a clock that only goes forward, for measuring how long something takes:
-// the difference of two of them. The one of `nowMillis` jumps when somebody sets it.
-def nanos(): Long = Time#nanos()
+  // Nanoseconds on a clock that only goes forward, for measuring how long something takes:
+  // the difference of two of them. The one of `nowMillis` jumps when somebody sets it.
+  def nanos(): Long = Time#nanos()
 
-def durationMillis(startMillis: Long, endMillis: Long): Long = endMillis - startMillis
+  def durationMillis(startMillis: Long, endMillis: Long): Long = endMillis - startMillis
 
-// Floor division (b > 0): rounds toward negative infinity, unlike Klassic's
-// truncating `/` which rounds toward zero. For non-negative `a` this is
-// identical to `/`; for negative `a` we subtract 1 whenever there is a
-// non-zero remainder, matching Python's `//` semantics.
-def timeFloorDiv(a: Long, b: Long): Long = {
-  val q = a / b
-  if(a - q * b != 0 && a < 0) q - 1 else q
+  // Floor division (b > 0): rounds toward negative infinity, unlike Klassic's
+  // truncating `/` which rounds toward zero. For non-negative `a` this is
+  // identical to `/`; for negative `a` we subtract 1 whenever there is a
+  // non-zero remainder, matching Python's `//` semantics.
+  def timeFloorDiv(a: Long, b: Long): Long = {
+    val q = a / b
+    if(a - q * b != 0 && a < 0) q - 1 else q
+  }
+
+  def timePad2(n: Int): String = if(n < 10) "0#{n}" else "#{n}"
+
+  def timePad3(n: Int): String = if(n < 10) "00#{n}" else if(n < 100) "0#{n}" else "#{n}"
+
+  // A year in four digits at least, as ISO 8601 has it.
+  def timePad4(year: Int): String = if(year < 0) "-" + timePad4(-year) else "#{year}".padStart(4, "0")
+
+  def formatIso(millis: Long): String = {
+    val date = timeDecompose(millis)
+    val ms = int(millis - timeFloorDiv(millis, 1000) * 1000)
+    timePad4(date.year) + "-" + timePad2(date.month) + "-" + timePad2(date.day) + "T" + timePad2(date.hour) + ":" + timePad2(date.minute) + ":" + timePad2(date.second) + "." + timePad3(ms) + "Z"
+  }
+
+  def nowIso(): String = formatIso(nowMillis())
 }
-
-def timePad2(n: Int): String = if(n < 10) "0#{n}" else "#{n}"
-
-def timePad3(n: Int): String = if(n < 10) "00#{n}" else if(n < 100) "0#{n}" else "#{n}"
-
-// A year in four digits at least, as ISO 8601 has it.
-def timePad4(year: Int): String = if(year < 0) "-" + timePad4(-year) else "#{year}".padStart(4, "0")
-
-def formatIso(millis: Long): String = {
-  val date = timeDecompose(millis)
-  val ms = int(millis - timeFloorDiv(millis, 1000) * 1000)
-  timePad4(date.year) + "-" + timePad2(date.month) + "-" + timePad2(date.day) + "T" + timePad2(date.hour) + ":" + timePad2(date.minute) + ":" + timePad2(date.second) + "." + timePad3(ms) + "Z"
-}
-
-def nowIso(): String = formatIso(nowMillis())
 
 // ---------------------------------------------------------------------------
 // Internal helpers: Hinnant days-to-civil and its inverse
@@ -44,7 +46,7 @@ def nowIso(): String = formatIso(nowMillis())
 
 // Decompose epoch-days `z0` to a structural civil record {year, month, day}.
 // This is the core of Howard Hinnant's days_to_civil algorithm.
-private def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
+def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
   val z = z0 + 719468
   val era = int(timeFloorDiv(long(z), 146097))
   val doe = z - era * 146097
@@ -58,7 +60,7 @@ private def timeDaysToCivil(z0: Int): { year: Int; month: Int; day: Int } = {
 }
 
 // Hinnant's days_from_civil: convert (year, month, day) to epoch-days.
-private def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
+def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
   val yr = if(month0 <= 2) year0 - 1 else year0
   val mo = if(month0 <= 2) month0 + 9 else month0 - 3
   val era = if(yr >= 0) yr / 400 else (yr - 399) / 400
@@ -70,7 +72,7 @@ private def timeDaysFromCivil(year0: Int, month0: Int, day0: Int): Int = {
 
 // Decompose epoch milliseconds to a full date-time record
 // { year, month, day, hour, minute, second } (all UTC).
-private def timeDecompose(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = {
+def timeDecompose(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = {
   val totalSeconds = timeFloorDiv(millis, 1000)
   val days = timeFloorDiv(totalSeconds, 86400)
   val secondOfDay = int(totalSeconds - days * 86400)
@@ -85,53 +87,57 @@ private def timeDecompose(millis: Long): { year: Int; month: Int; day: Int; hour
 // Component accessors (free-function style)
 // ---------------------------------------------------------------------------
 
-// UTC year from epoch milliseconds.
-def year(millis: Long): Int = timeDecompose(millis).year
+export {
+  // UTC year from epoch milliseconds.
+  def year(millis: Long): Int = timeDecompose(millis).year
 
-// UTC month (1–12) from epoch milliseconds.
-def month(millis: Long): Int = timeDecompose(millis).month
+  // UTC month (1–12) from epoch milliseconds.
+  def month(millis: Long): Int = timeDecompose(millis).month
 
-// UTC day-of-month (1–31) from epoch milliseconds.
-def day(millis: Long): Int = timeDecompose(millis).day
+  // UTC day-of-month (1–31) from epoch milliseconds.
+  def day(millis: Long): Int = timeDecompose(millis).day
 
-// UTC hour (0–23) from epoch milliseconds.
-def hour(millis: Long): Int = timeDecompose(millis).hour
+  // UTC hour (0–23) from epoch milliseconds.
+  def hour(millis: Long): Int = timeDecompose(millis).hour
 
-// UTC minute (0–59) from epoch milliseconds.
-def minute(millis: Long): Int = timeDecompose(millis).minute
+  // UTC minute (0–59) from epoch milliseconds.
+  def minute(millis: Long): Int = timeDecompose(millis).minute
 
-// UTC second (0–59) from epoch milliseconds.
-def second(millis: Long): Int = timeDecompose(millis).second
+  // UTC second (0–59) from epoch milliseconds.
+  def second(millis: Long): Int = timeDecompose(millis).second
+}
 
 // ---------------------------------------------------------------------------
 // Composite helpers
 // ---------------------------------------------------------------------------
 
-// Decompose epoch millis into { year; month; day; hour; minute; second }.
-def toDate(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = timeDecompose(millis)
+export {
+  // Decompose epoch millis into { year; month; day; hour; minute; second }.
+  def toDate(millis: Long): { year: Int; month: Int; day: Int; hour: Int; minute: Int; second: Int } = timeDecompose(millis)
 
-// Format as "YYYY-MM-DD HH:MM:SS" (space separator, no timezone suffix).
-def formatHuman(millis: Long): String = {
-  val dt = timeDecompose(millis)
-  timePad4(dt.year) + "-" + timePad2(dt.month) + "-" + timePad2(dt.day) + " " +
-    timePad2(dt.hour) + ":" + timePad2(dt.minute) + ":" + timePad2(dt.second)
-}
+  // Format as "YYYY-MM-DD HH:MM:SS" (space separator, no timezone suffix).
+  def formatHuman(millis: Long): String = {
+    val dt = timeDecompose(millis)
+    timePad4(dt.year) + "-" + timePad2(dt.month) + "-" + timePad2(dt.day) + " " +
+      timePad2(dt.hour) + ":" + timePad2(dt.minute) + ":" + timePad2(dt.second)
+  }
 
-// The milliseconds since the epoch of a date and time in UTC.
-def millisOf(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0): Long = {
-  val years = int(timeFloorDiv(long(month) - 1, 12))
-  (long(timeDaysFromCivil(year + years, month - years * 12, day)) * 86400 + long(hour) * 3600 + long(minute) * 60 + long(second)) * 1000
-}
+  // The milliseconds since the epoch of a date and time in UTC.
+  def millisOf(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0, second: Int = 0): Long = {
+    val years = int(timeFloorDiv(long(month) - 1, 12))
+    (long(timeDaysFromCivil(year + years, month - years * 12, day)) * 86400 + long(hour) * 3600 + long(minute) * 60 + long(second)) * 1000
+  }
 
-// The day of the week in UTC, from 0 for Sunday to 6 for Saturday.
-def weekday(millis: Long): Int = {
-  val days = timeFloorDiv(millis, 86400000) + 4
-  int(days - timeFloorDiv(days, 7) * 7)
+  // The day of the week in UTC, from 0 for Sunday to 6 for Saturday.
+  def weekday(millis: Long): Int = {
+    val days = timeFloorDiv(millis, 86400000) + 4
+    int(days - timeFloorDiv(days, 7) * 7)
+  }
 }
 
 // A part of a date in text, which has only digits and is between `least` and
 // `most`.
-private def timePart(s: String, text: String, name: String, least: Int, most: Int): Int = {
+def timePart(s: String, text: String, name: String, least: Int, most: Int): Int = {
   mutable digits = length(text) > 0 && length(text) < 5
   foreach(c in split(text, "")) if(c < "0" || c > "9") digits = false
   val value = if(digits) String#parseInt(text) else -1
@@ -140,7 +146,7 @@ private def timePart(s: String, text: String, name: String, least: Int, most: In
 }
 
 // Seconds of a UTC offset written as `+09:00`, `+0900` or `+09`.
-private def timeParseOffset(s: String, zone: String): Int = {
+def timeParseOffset(s: String, zone: String): Int = {
   val digits = replaceAll(substring(zone, 1, length(zone)), ":", "")
   if(startsWith(zone, "Z") || length(digits) != 2 && length(digits) != 4) __fail("`#{s}` has an offset that is not like +09:00")
   val hours = timePart(s, substring(digits, 0, 2), "hour of an offset", 0, 23)
@@ -153,7 +159,7 @@ private def timeParseOffset(s: String, zone: String): Int = {
 // as `+09:00` may stand for the Z; without either the time is taken as UTC.
 // The fraction, the seconds and the whole time are optional, and a space may
 // stand for the T. A day that is not in the calendar is an error.
-def parseIso(s: String): Long = {
+export def parseIso(s: String): Long = {
   val dateParts = split(substring(s, 0, if(length(s) < 10) length(s) else 10), "-")
   if(size(dateParts) != 3) __fail("`#{s}` is not a date like 2026-01-31 or 2026-01-31T12:00:00Z")
   val yr = timePart(s, dateParts[0], "year", 0, 9999)

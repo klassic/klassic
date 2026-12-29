@@ -5,23 +5,25 @@ import std.sorting.{sortArray}
 // Statistics of lists of numbers: mean, median, deviation, quantiles, correlation.
 // Where a list has too few values for an answer, that is a run-time error.
 
-// `count` values, their mean, the standard deviation, and the five values that divide
-// them into quarters.
-record Summary { count: Int; mean: Double; deviation: Double; least: Double; quarter: Double; median: Double; threeQuarters: Double; most: Double }
+export {
+  // `count` values, their mean, the standard deviation, and the five values that divide
+  // them into quarters.
+  record Summary { count: Int; mean: Double; deviation: Double; least: Double; quarter: Double; median: Double; threeQuarters: Double; most: Double }
 
-// The line `slope * x + intercept`, and how well points are on it: 1.0 or -1.0 if all of
-// them are, 0.0 if they have nothing to do with it.
-record Line { slope: Double; intercept: Double; correlation: Double }
+  // The line `slope * x + intercept`, and how well points are on it: 1.0 or -1.0 if all of
+  // them are, 0.0 if they have nothing to do with it.
+  record Line { slope: Double; intercept: Double; correlation: Double }
 
-// How many values are from `from` up to `to`, without `to`, except in the last bin.
-record Bin { from: Double; to: Double; count: Int }
+  // How many values are from `from` up to `to`, without `to`, except in the last bin.
+  record Bin { from: Double; to: Double; count: Int }
+}
 
-private def statisticsNeed(xs: List<Double>, least: Int, what: String): Unit =
+def statisticsNeed(xs: List<Double>, least: Int, what: String): Unit =
   if(size(xs) < least) __fail("#{what} needs at least #{least} #{if(least == 1) "value" else "values"}, not #{size(xs)}")
 
 // The sum, with what every addition loses added up as well, so that it is exact to the
 // last digits also for many numbers of different sizes.
-def total(xs: List<Double>): Double = {
+export def total(xs: List<Double>): Double = {
   mutable sum = 0.0
   mutable lost = 0.0
   foreach(x in xs) {
@@ -33,58 +35,62 @@ def total(xs: List<Double>): Double = {
   sum + lost
 }
 
-def mean(xs: List<Double>): Double = {
+export def mean(xs: List<Double>): Double = {
   statisticsNeed(xs, 1, "a mean")
   total(xs) / double(size(xs))
 }
 
-private def statisticsSquares(xs: List<Double>): Double = {
+def statisticsSquares(xs: List<Double>): Double = {
   val center = mean(xs)
   total(map(xs)((x) => (x - center) * (x - center)))
 }
 
-// How far values are from the mean: that of the squares of the distances, for values that
-// are a sample of more of them. `populationVariance` is for all there are.
-def variance(xs: List<Double>): Double = {
-  statisticsNeed(xs, 2, "a variance")
-  statisticsSquares(xs) / double(size(xs) - 1)
+export {
+  // How far values are from the mean: that of the squares of the distances, for values that
+  // are a sample of more of them. `populationVariance` is for all there are.
+  def variance(xs: List<Double>): Double = {
+    statisticsNeed(xs, 2, "a variance")
+    statisticsSquares(xs) / double(size(xs) - 1)
+  }
+
+  def populationVariance(xs: List<Double>): Double = {
+    statisticsNeed(xs, 1, "a variance")
+    statisticsSquares(xs) / double(size(xs))
+  }
+
+  // The square root of `variance`.
+  def standardDeviation(xs: List<Double>): Double = sqrt(variance(xs))
 }
 
-def populationVariance(xs: List<Double>): Double = {
-  statisticsNeed(xs, 1, "a variance")
-  statisticsSquares(xs) / double(size(xs))
-}
-
-// The square root of `variance`.
-def standardDeviation(xs: List<Double>): Double = sqrt(variance(xs))
-
-private def statisticsSorted(xs: List<Double>): Array<Double> = {
+def statisticsSorted(xs: List<Double>): Array<Double> = {
   val sorted = Array#fromList(xs)
   foreach(x in xs) if(x != x) __fail("a value is not a number")
   sortArray(sorted, (a, b) => a < b)
   sorted
 }
 
-private def statisticsAt(sorted: Array<Double>, part: Double): Double = {
+def statisticsAt(sorted: Array<Double>, part: Double): Double = {
   val place = part * double(sorted.size() - 1)
   val below = int(place)
   val rest = place - double(below)
   if(rest == 0.0) sorted[below] else sorted[below] + (sorted[below + 1] - sorted[below]) * rest
 }
 
-// The value that the part `part` of the values is not above: 0.5 for the median, 0.99 for
-// the limit that one in a hundred is above. Between two values, what is on the line
-// between them.
-def quantile(xs: List<Double>, part: Double): Double = {
-  statisticsNeed(xs, 1, "a quantile")
-  if(!(part >= 0.0 && part <= 1.0)) __fail("#{part} is not between 0.0 and 1.0")
-  statisticsAt(statisticsSorted(xs), part)
+export {
+  // The value that the part `part` of the values is not above: 0.5 for the median, 0.99 for
+  // the limit that one in a hundred is above. Between two values, what is on the line
+  // between them.
+  def quantile(xs: List<Double>, part: Double): Double = {
+    statisticsNeed(xs, 1, "a quantile")
+    if(!(part >= 0.0 && part <= 1.0)) __fail("#{part} is not between 0.0 and 1.0")
+    statisticsAt(statisticsSorted(xs), part)
+  }
+
+  def median(xs: List<Double>): Double = quantile(xs, 0.5)
 }
 
-def median(xs: List<Double>): Double = quantile(xs, 0.5)
-
 // The values that come up most often, in the order in which they come up first.
-def modes(xs: List<'a>): List<'a> = {
+export def modes(xs: List<'a>): List<'a> = {
   mutable counts: Map<'a, Int> = %[]
   mutable most = 0
   foreach(x in xs) {
@@ -100,7 +106,7 @@ def modes(xs: List<'a>): List<'a> = {
   found.toList()
 }
 
-def summary(xs: List<Double>): Summary = {
+export def summary(xs: List<Double>): Summary = {
   statisticsNeed(xs, 1, "a summary")
   val sorted = statisticsSorted(xs)
   val deviation = if(size(xs) == 1) 0.0 else standardDeviation(xs)
@@ -108,12 +114,12 @@ def summary(xs: List<Double>): Summary = {
 }
 
 // The square root of `a * b`, also where the product is too large or too small.
-private def statisticsRoot(a: Double, b: Double): Double = {
+def statisticsRoot(a: Double, b: Double): Double = {
   val product = a * b
   if(product > 1.0e-200 && product < 1.0e200) sqrt(product) else sqrt(a) * sqrt(b)
 }
 
-private def statisticsProducts(xs: List<Double>, ys: List<Double>): Double = {
+def statisticsProducts(xs: List<Double>, ys: List<Double>): Double = {
   if(size(xs) != size(ys)) __fail("there are #{size(xs)} values on one side and #{size(ys)} on the other")
   statisticsNeed(xs, 2, "comparing values")
   val centerX = mean(xs)
@@ -124,20 +130,22 @@ private def statisticsProducts(xs: List<Double>, ys: List<Double>): Double = {
   total(products.toList())
 }
 
-// How much `xs` and `ys` change together.
-def covariance(xs: List<Double>, ys: List<Double>): Double = statisticsProducts(xs, ys) / double(size(xs) - 1)
+export {
+  // How much `xs` and `ys` change together.
+  def covariance(xs: List<Double>, ys: List<Double>): Double = statisticsProducts(xs, ys) / double(size(xs) - 1)
 
-// The same between -1.0 and 1.0.
-def correlation(xs: List<Double>, ys: List<Double>): Double = {
-  val together = statisticsProducts(xs, ys)
-  val spread = statisticsRoot(statisticsSquares(xs), statisticsSquares(ys))
-  if(spread == 0.0) __fail("values that are all equal have no correlation")
-  together / spread
+  // The same between -1.0 and 1.0.
+  def correlation(xs: List<Double>, ys: List<Double>): Double = {
+    val together = statisticsProducts(xs, ys)
+    val spread = statisticsRoot(statisticsSquares(xs), statisticsSquares(ys))
+    if(spread == 0.0) __fail("values that are all equal have no correlation")
+    together / spread
+  }
 }
 
 // The line that is as near as possible to the points of `xs` and `ys`, by the squares of
 // how far they are above or below it.
-def linearFit(xs: List<Double>, ys: List<Double>): Line = {
+export def linearFit(xs: List<Double>, ys: List<Double>): Line = {
   val together = statisticsProducts(xs, ys)
   val across = statisticsSquares(xs)
   if(across == 0.0) __fail("a line needs points at different places")
@@ -147,7 +155,7 @@ def linearFit(xs: List<Double>, ys: List<Double>): Line = {
 }
 
 // Count the values in `bins` ranges of the same length, from the least to the most.
-def histogram(xs: List<Double>, bins: Int = 10): List<Bin> = {
+export def histogram(xs: List<Double>, bins: Int = 10): List<Bin> = {
   statisticsNeed(xs, 1, "a histogram")
   if(bins < 1) __fail("a histogram cannot have #{bins} bins")
   val sorted = statisticsSorted(xs)
@@ -166,19 +174,21 @@ def histogram(xs: List<Double>, bins: Int = 10): List<Bin> = {
   found.toList()
 }
 
-extension (this: Line) {
-  // The value on the line at `x`.
-  def at(x: Double): Double = this.slope * x + this.intercept
+export {
+  extension (this: Line) {
+    // The value on the line at `x`.
+    def at(x: Double): Double = this.slope * x + this.intercept
+  }
+
+  // The same for values that come one after another and are not kept: `numbers` holds how
+  // many there were, their mean, the sum of the squares of the distances to it, the least
+  // and the most.
+  record Running { numbers: Array<Double> }
+
+  def running(): Running = Running { numbers = Array#new(5, 0.0) }
 }
 
-// The same for values that come one after another and are not kept: `numbers` holds how
-// many there were, their mean, the sum of the squares of the distances to it, the least
-// and the most.
-record Running { numbers: Array<Double> }
-
-def running(): Running = Running { numbers = Array#new(5, 0.0) }
-
-extension (this: Running) {
+export extension (this: Running) {
   def note(x: Double): Unit = {
     val n = this.numbers[0] + 1.0
     val far = x - this.numbers[1]

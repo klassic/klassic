@@ -2,157 +2,159 @@
 // system; this file tells them where to be, what to show and in which colors,
 // and hears from them through objects of classes that it makes.
 
-extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def applicationLoad(): Int = "NSApplicationLoad"
-extern "/usr/lib/libSystem.B.dylib" def calloc(count: Long, bytes: Long): Long = "calloc"
-extern "/usr/lib/libSystem.B.dylib" def free(room: Long): Unit = "free"
-extern "/usr/lib/libSystem.B.dylib" def isTerminal(file: Int): Int = "isatty"
-extern "/usr/lib/libSystem.B.dylib" def dlopen(path: String, mode: Int): Long = "dlopen"
-extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long = "dlsym"
-extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
-extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
-extern "" def callDraw(function: Long, object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit
-extern "" def callPlain(function: Long, object: Long, name: Long): Unit
-extern "" def callTold(function: Long, object: Long, name: Long, value: Long): Unit
-extern "" def callBlock(function: Long, block: Long, value: Long): Unit
-extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
-extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
-extern "/usr/lib/libobjc.A.dylib" def allocateClass(superclass: Long, name: String, extra: Long): Long = "objc_allocateClassPair"
-extern "/usr/lib/libobjc.A.dylib" def addMethod(cls: Long, name: Long, body: Long, types: String): Int = "class_addMethod"
-extern "/usr/lib/libobjc.A.dylib" def addVariable(cls: Long, name: String, bytes: Long, alignment: Int, types: String): Int = "class_addIvar"
-extern "/usr/lib/libobjc.A.dylib" def variableOf(cls: Long, name: String): Long = "class_getInstanceVariable"
-extern "/usr/lib/libobjc.A.dylib" def variableOffset(variable: Long): Long = "ivar_getOffset"
-extern "/usr/lib/libobjc.A.dylib" def registerClass(cls: Long): Unit = "objc_registerClassPair"
-extern "/usr/lib/libobjc.A.dylib" def poolPush(): Long = "objc_autoreleasePoolPush"
-extern "/usr/lib/libobjc.A.dylib" def poolPop(pool: Long): Unit = "objc_autoreleasePoolPop"
+export {
+  extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" def applicationLoad(): Int = "NSApplicationLoad"
+  extern "/usr/lib/libSystem.B.dylib" def calloc(count: Long, bytes: Long): Long = "calloc"
+  extern "/usr/lib/libSystem.B.dylib" def free(room: Long): Unit = "free"
+  extern "/usr/lib/libSystem.B.dylib" def isTerminal(file: Int): Int = "isatty"
+  extern "/usr/lib/libSystem.B.dylib" def dlopen(path: String, mode: Int): Long = "dlopen"
+  extern "/usr/lib/libSystem.B.dylib" def dlsym(library: Long, name: String): Long = "dlsym"
+  extern "/usr/lib/libSystem.B.dylib" def blockCreate(flags: Long, block: Long): Long = "dispatch_block_create"
+  extern "/usr/lib/libSystem.B.dylib" def blockWait(block: Long, until: Long): Long = "dispatch_block_wait"
+  extern "" def callDraw(function: Long, object: Long, name: Long, x: Double, y: Double, width: Double, height: Double): Unit
+  extern "" def callPlain(function: Long, object: Long, name: Long): Unit
+  extern "" def callTold(function: Long, object: Long, name: Long, value: Long): Unit
+  extern "" def callBlock(function: Long, block: Long, value: Long): Unit
+  extern "/usr/lib/libobjc.A.dylib" def objcClass(name: String): Long = "objc_getClass"
+  extern "/usr/lib/libobjc.A.dylib" def selector(name: String): Long = "sel_registerName"
+  extern "/usr/lib/libobjc.A.dylib" def allocateClass(superclass: Long, name: String, extra: Long): Long = "objc_allocateClassPair"
+  extern "/usr/lib/libobjc.A.dylib" def addMethod(cls: Long, name: Long, body: Long, types: String): Int = "class_addMethod"
+  extern "/usr/lib/libobjc.A.dylib" def addVariable(cls: Long, name: String, bytes: Long, alignment: Int, types: String): Int = "class_addIvar"
+  extern "/usr/lib/libobjc.A.dylib" def variableOf(cls: Long, name: String): Long = "class_getInstanceVariable"
+  extern "/usr/lib/libobjc.A.dylib" def variableOffset(variable: Long): Long = "ivar_getOffset"
+  extern "/usr/lib/libobjc.A.dylib" def registerClass(cls: Long): Unit = "objc_registerClassPair"
+  extern "/usr/lib/libobjc.A.dylib" def poolPush(): Long = "objc_autoreleasePoolPush"
+  extern "/usr/lib/libobjc.A.dylib" def poolPop(pool: Long): Unit = "objc_autoreleasePoolPop"
 
-// What is a pair or two pairs of numbers for AppKit. Its views count from the
-// lower left corner, but those of this library from the upper left one.
-record GuiSpot { x: Double; y: Double }
-record GuiExtent { width: Double; height: Double }
-// A part of a text, in units of 16 bits.
-record GuiSpan { at: Long; size: Long }
-record GuiFrame { x: Double; y: Double; width: Double; height: Double }
+  // What is a pair or two pairs of numbers for AppKit. Its views count from the
+  // lower left corner, but those of this library from the upper left one.
+  record GuiSpot { x: Double; y: Double }
+  record GuiExtent { width: Double; height: Double }
+  // A part of a text, in units of 16 bits.
+  record GuiSpan { at: Long; size: Long }
+  record GuiFrame { x: Double; y: Double; width: Double; height: Double }
 
-// One symbol, a declaration for each signature it is called with. `send` and a
-// letter for each argument: `a` for an object or a whole number, `d` for a
-// floating-point one, `r` for a rectangle, `p` for a place.
-extern "/usr/lib/libobjc.A.dylib" def send(object: Long, name: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendA(object: Long, name: Long, a: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAA(object: Long, name: Long, a: Long, b: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAAA(object: Long, name: Long, a: Long, b: Long, c: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAAAA(object: Long, name: Long, a: Long, b: Long, c: Long, d: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendD(object: Long, name: Long, d: Double): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAD(object: Long, name: Long, arg: Long, d: Double): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendDD(object: Long, name: Long, d: Double, e: Double): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendDDDD(object: Long, name: Long, a: Double, b: Double, c: Double, d: Double): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendP(object: Long, name: Long, p: GuiSpot): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendPPP(object: Long, name: Long, p: GuiSpot, q: GuiSpot, r: GuiSpot): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendPA(object: Long, name: Long, p: GuiSpot, a: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAPA(object: Long, name: Long, a: Long, p: GuiSpot, b: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendE(object: Long, name: Long, e: GuiExtent): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendR(object: Long, name: Long, r: GuiFrame): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRA(object: Long, name: Long, r: GuiFrame, a: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRAA(object: Long, name: Long, r: GuiFrame, a: Long, b: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRAAA(object: Long, name: Long, r: GuiFrame, a: Long, b: Long, c: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRRADAA(object: Long, name: Long, r: GuiFrame, from: GuiFrame, how: Long, part: Double, flipped: Long, hints: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendDAAAA(object: Long, name: Long, seconds: Double, target: Long, action: Long, info: Long, repeats: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendWake(object: Long, name: Long, kind: Long, place: GuiSpot, mods: Long, time: Double, window: Long, context: Long, subtype: Int16, one: Long, two: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendWords(object: Long, name: Long, text: String): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendForText(object: Long, name: Long): String = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendForDouble(object: Long, name: Long): Double = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendForSpot(object: Long, name: Long): GuiSpot = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendPAForSpot(object: Long, name: Long, p: GuiSpot, view: Long): GuiSpot = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendForSpan(object: Long, name: Long): GuiSpan = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendS(object: Long, name: Long, s: GuiSpan): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAS(object: Long, name: Long, a: Long, s: GuiSpan): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAAS(object: Long, name: Long, a: Long, b: Long, s: GuiSpan): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendSA(object: Long, name: Long, s: GuiSpan, a: Long): Long = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def setClass(object: Long, cls: Long): Long = "object_setClass"
-extern "/usr/lib/libobjc.A.dylib" def sendForExtent(object: Long, name: Long): GuiExtent = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAForExtent(object: Long, name: Long, a: Long): GuiExtent = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRForExtent(object: Long, name: Long, r: GuiFrame): GuiExtent = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendForFrame(object: Long, name: Long): GuiFrame = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendSAForFrame(object: Long, name: Long, span: GuiSpan, actual: Long): GuiFrame = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def methodBody(cls: Long, name: Long): Long = "class_getMethodImplementation"
-extern "/usr/lib/libobjc.A.dylib" def sendRForFrame(object: Long, name: Long, r: GuiFrame): GuiFrame = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendRAForFrame(object: Long, name: Long, r: GuiFrame, view: Long): GuiFrame = "objc_msgSend"
-extern "/usr/lib/libobjc.A.dylib" def sendAAForFrame(object: Long, name: Long, a: Long, b: Long): GuiFrame = "objc_msgSend"
+  // One symbol, a declaration for each signature it is called with. `send` and a
+  // letter for each argument: `a` for an object or a whole number, `d` for a
+  // floating-point one, `r` for a rectangle, `p` for a place.
+  extern "/usr/lib/libobjc.A.dylib" def send(object: Long, name: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendA(object: Long, name: Long, a: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAA(object: Long, name: Long, a: Long, b: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAAA(object: Long, name: Long, a: Long, b: Long, c: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAAAA(object: Long, name: Long, a: Long, b: Long, c: Long, d: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendD(object: Long, name: Long, d: Double): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAD(object: Long, name: Long, arg: Long, d: Double): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendDD(object: Long, name: Long, d: Double, e: Double): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendDDDD(object: Long, name: Long, a: Double, b: Double, c: Double, d: Double): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendP(object: Long, name: Long, p: GuiSpot): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendPPP(object: Long, name: Long, p: GuiSpot, q: GuiSpot, r: GuiSpot): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendPA(object: Long, name: Long, p: GuiSpot, a: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAPA(object: Long, name: Long, a: Long, p: GuiSpot, b: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendE(object: Long, name: Long, e: GuiExtent): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendR(object: Long, name: Long, r: GuiFrame): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRA(object: Long, name: Long, r: GuiFrame, a: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRAA(object: Long, name: Long, r: GuiFrame, a: Long, b: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRAAA(object: Long, name: Long, r: GuiFrame, a: Long, b: Long, c: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRRADAA(object: Long, name: Long, r: GuiFrame, from: GuiFrame, how: Long, part: Double, flipped: Long, hints: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendDAAAA(object: Long, name: Long, seconds: Double, target: Long, action: Long, info: Long, repeats: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendWake(object: Long, name: Long, kind: Long, place: GuiSpot, mods: Long, time: Double, window: Long, context: Long, subtype: Int16, one: Long, two: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendWords(object: Long, name: Long, text: String): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendForText(object: Long, name: Long): String = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendForDouble(object: Long, name: Long): Double = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendForSpot(object: Long, name: Long): GuiSpot = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendPAForSpot(object: Long, name: Long, p: GuiSpot, view: Long): GuiSpot = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendForSpan(object: Long, name: Long): GuiSpan = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendS(object: Long, name: Long, s: GuiSpan): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAS(object: Long, name: Long, a: Long, s: GuiSpan): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAAS(object: Long, name: Long, a: Long, b: Long, s: GuiSpan): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendSA(object: Long, name: Long, s: GuiSpan, a: Long): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def setClass(object: Long, cls: Long): Long = "object_setClass"
+  extern "/usr/lib/libobjc.A.dylib" def sendForExtent(object: Long, name: Long): GuiExtent = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAForExtent(object: Long, name: Long, a: Long): GuiExtent = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRForExtent(object: Long, name: Long, r: GuiFrame): GuiExtent = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendForFrame(object: Long, name: Long): GuiFrame = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendSAForFrame(object: Long, name: Long, span: GuiSpan, actual: Long): GuiFrame = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def methodBody(cls: Long, name: Long): Long = "class_getMethodImplementation"
+  extern "/usr/lib/libobjc.A.dylib" def sendRForFrame(object: Long, name: Long, r: GuiFrame): GuiFrame = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendRAForFrame(object: Long, name: Long, r: GuiFrame, view: Long): GuiFrame = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAAForFrame(object: Long, name: Long, a: Long, b: Long): GuiFrame = "objc_msgSend"
+}
 
 // ---- what this system keeps for a widget
 
-private val pInnerWide = pOwn
-private val pInnerTall = pOwn + 1
+val pInnerWide = pOwn
+val pInnerTall = pOwn + 1
 // The pointer is on it, or it is being pressed.
-private val pHot = pOwn + 2
-private val pDown = pOwn + 3
+val pHot = pOwn + 2
+val pDown = pOwn + 3
 // A window that waits for a dialog of it.
-private val pBlocked = pOwn + 4
-private val pCellRow = pOwn + 5
-private val pCellColumn = pOwn + 6
-private val pWheel = pOwn + 7
+val pBlocked = pOwn + 4
+val pCellRow = pOwn + 5
+val pCellColumn = pOwn + 6
+val pWheel = pOwn + 7
 
 // The view that is put into the window for a widget, when that is not the
 // widget's own: what scrolls it, or what holds the parts of a number box.
 // (`hFrame`)
 // The object that AppKit tells about the widget's events.
-private val hTarget = hOwn
+val hTarget = hOwn
 // The arrows of a number box.
-private val hSteps = hOwn + 1
+val hSteps = hOwn + 1
 // The field over an edited cell.
-private val hEditor = hOwn + 2
-private val hNothing = hOwn + 4
+val hEditor = hOwn + 2
+val hNothing = hOwn + 4
 // The line beside the columns that stay at the left.
-private val hEdge = hOwn + 6
+val hEdge = hOwn + 6
 // The text of a rich text area as it was after the last change.
-private val hKept = hOwn + 3
+val hKept = hOwn + 3
 // What takes back the changes of a field, an area or an edited cell. AppKit has
 // one for a whole window, where the changes of all fields would mix.
-private val hUndo = hOwn + 5
+val hUndo = hOwn + 5
 
-private mutable guiApplication = 0L
-private mutable guiProgramName = ""
+mutable guiApplication = 0L
+mutable guiProgramName = ""
 // The view with all pages below each other, while they are being printed.
-private mutable guiPaper = 0L
-private mutable guiTargetClass = 0L
-private mutable guiViewClass = 0L
-private mutable guiWindowClass = 0L
-private mutable guiRichClass = 0L
+mutable guiPaper = 0L
+mutable guiTargetClass = 0L
+mutable guiViewClass = 0L
+mutable guiWindowClass = 0L
+mutable guiRichClass = 0L
 // The character and the unit that the dressing of a rich text has come to.
-private mutable guiDressedTo = 0
-private mutable guiDressedAt = 0L
-private mutable guiLinkClass = 0L
+mutable guiDressedTo = 0
+mutable guiDressedAt = 0L
+mutable guiLinkClass = 0L
 // The body of the methods that only tell something.
-private mutable guiToldBody = 0L
-private mutable guiMarkOffset = 0L
-private mutable guiViewOffset = 0L
-private mutable guiBar = 0L
+mutable guiToldBody = 0L
+mutable guiMarkOffset = 0L
+mutable guiViewOffset = 0L
+mutable guiBar = 0L
 // The entry with the standard menu for editing.
-private mutable guiEditEntry = 0L
+mutable guiEditEntry = 0L
 // Which window's menus are in the bar, or -1.
-private mutable guiBarOf = -1
+mutable guiBarOf = -1
 // Above 0 while `backendStep` hands out events, and whether it sleeps.
-private mutable guiStepping = 0
-private mutable guiBlocked = false
-private mutable guiDelivering = 0
-private mutable guiThemeStale = false
+mutable guiStepping = 0
+mutable guiBlocked = false
+mutable guiDelivering = 0
+mutable guiThemeStale = false
 // The widget with the keyboard, or -1, as far as the program knows.
-private mutable guiFocusKnown = -1
-private mutable guiLeaving = false
+mutable guiFocusKnown = -1
+mutable guiLeaving = false
 // Tiles among which other ones were chosen, which the program has not heard yet.
-private val guiUnsettled: Array<Int> = Array#empty()
-private mutable guiTilesClass = 0L
-private mutable guiTileClass = 0L
-private mutable guiTileOffset = 0L
+val guiUnsettled: Array<Int> = Array#empty()
+mutable guiTilesClass = 0L
+mutable guiTileClass = 0L
+mutable guiTileOffset = 0L
 // The private characters that AppKit has for the keys without one, and the
 // names of the keys, in the same order.
-private val guiKeyCodes = [0xF700, 0xF701, 0xF702, 0xF703, 0xF728, 0xF727, 0xF729, 0xF72B, 0xF72C, 0xF72D, 127, 8, 13, 3, 9, 25, 27, 32]
-private val guiKeyNames = ["Up", "Down", "Left", "Right", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Backspace", "Backspace", "Enter", "Enter", "Tab", "Tab", "Escape", "Space"]
-private val guiLateTrees: Array<Int> = Array#empty()
-private val guiPictures: Array<(String, Long)> = Array#empty()
+val guiKeyCodes = [0xF700, 0xF701, 0xF702, 0xF703, 0xF728, 0xF727, 0xF729, 0xF72B, 0xF72C, 0xF72D, 127, 8, 13, 3, 9, 25, 27, 32]
+val guiKeyNames = ["Up", "Down", "Left", "Right", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Backspace", "Backspace", "Enter", "Enter", "Tab", "Tab", "Escape", "Space"]
+val guiLateTrees: Array<Int> = Array#empty()
+val guiPictures: Array<(String, Long)> = Array#empty()
 // The object that stands for each node of each tree.
-private val guiNodes: Array<Array<Long>> = Array#empty()
+val guiNodes: Array<Array<Long>> = Array#empty()
 
-private def guiString(text: String): Long = {
+def guiString(text: String): Long = {
   val size = String#byteLength(text)
   if(size < 10000) sendWords(objcClass("NSString"), selector("stringWithUTF8String:"), text) else {
     // An `extern` takes no `String` of any length.
@@ -163,27 +165,27 @@ private def guiString(text: String): Long = {
     string
   }
 }
-private def guiUtf8(string: Long): String = if(string == 0L) "" else sendForText(string, selector("UTF8String"))
-private def guiNew(className: String): Long = send(send(objcClass(className), selector("alloc")), selector("init"))
-private def guiSay0(object: Long, name: String): Unit = {
+def guiUtf8(string: Long): String = if(string == 0L) "" else sendForText(string, selector("UTF8String"))
+def guiNew(className: String): Long = send(send(objcClass(className), selector("alloc")), selector("init"))
+def guiSay0(object: Long, name: String): Unit = {
   send(object, selector(name))
   ()
 }
-private def guiSet(object: Long, name: String, value: Long): Unit = {
+def guiSet(object: Long, name: String, value: Long): Unit = {
   sendA(object, selector(name), value)
   ()
 }
-private def guiSetDouble(object: Long, name: String, value: Double): Unit = {
+def guiSetDouble(object: Long, name: String, value: Double): Unit = {
   sendD(object, selector(name), value)
   ()
 }
-private def guiGet(object: Long, name: String): Long = send(object, selector(name))
+def guiGet(object: Long, name: String): Long = send(object, selector(name))
 // A BOOL is one byte of the answer.
-private def guiIs(object: Long, name: String): Boolean = (send(object, selector(name)) & 255L) != 0L
-private def guiKnows(object: Long, name: String): Boolean = (sendA(object, selector("respondsToSelector:"), selector(name)) & 255L) != 0L
-private def guiIsA(object: Long, className: String): Boolean = object != 0L && (sendA(object, selector("isKindOfClass:"), objcClass(className)) & 255L) != 0L
-private def guiBox4(x: Int, y: Int, width: Int, height: Int): GuiFrame = GuiFrame { x = double(x); y = double(y); width = double(width); height = double(height) }
-private def guiSigned(half: Long): Int = {
+def guiIs(object: Long, name: String): Boolean = (send(object, selector(name)) & 255L) != 0L
+def guiKnows(object: Long, name: String): Boolean = (sendA(object, selector("respondsToSelector:"), selector(name)) & 255L) != 0L
+def guiIsA(object: Long, className: String): Boolean = object != 0L && (sendA(object, selector("isKindOfClass:"), objcClass(className)) & 255L) != 0L
+def guiBox4(x: Int, y: Int, width: Int, height: Int): GuiFrame = GuiFrame { x = double(x); y = double(y); width = double(width); height = double(height) }
+def guiSigned(half: Long): Int = {
   val low = (half % 4294967296L + 4294967296L) % 4294967296L
   int(if(low >= 2147483648L) low - 4294967296L else low)
 }
@@ -191,20 +193,20 @@ private def guiSigned(half: Long): Int = {
 // ---- starting
 
 // The widget that an object of one of the classes below belongs to.
-private def guiMarkOf(object: Long, offset: Long): Int = int(__peekWord(object + offset)) - 1
+def guiMarkOf(object: Long, offset: Long): Int = int(__peekWord(object + offset)) - 1
 
-private def guiMade(cls: Long, offset: Long, id: Int): Long = {
+def guiMade(cls: Long, offset: Long, id: Int): Long = {
   val object = send(send(cls, selector("alloc")), selector("init"))
   __pokeWord(object + offset, long(id + 1))
   object
 }
 
-private def guiMethodFor(cls: Long, name: String, types: String, body: Long): Unit = {
+def guiMethodFor(cls: Long, name: String, types: String, body: Long): Unit = {
   addMethod(cls, selector(name), body, types)
   ()
 }
 
-private def backendStart(): Unit = {
+def backendStart(): Unit = {
   applicationLoad()
   // What the start leaves behind stays.
   poolPush()
@@ -228,7 +230,7 @@ private def backendStart(): Unit = {
 }
 
 // Objects of this class hear what happens to one widget.
-private def guiMakeTargetClass(): Unit = {
+def guiMakeTargetClass(): Unit = {
   val cls = allocateClass(objcClass("NSObject"), "KlassicTarget", 0L)
   addVariable(cls, "widget", 8L, 3, "q")
   // What tells and asks nothing: every such method has one body, which gets the
@@ -324,7 +326,7 @@ private def guiMakeTargetClass(): Unit = {
 
 // A view that this library paints: the inside of a window, a canvas, the bar
 // between two parts.
-private def guiMakeViewClass(): Unit = {
+def guiMakeViewClass(): Unit = {
   val cls = allocateClass(objcClass("NSView"), "KlassicView", 0L)
   addVariable(cls, "widget", 8L, 3, "q")
   val yes = __lasting("ll>l", (self: Long, name: Long) => 1L)
@@ -370,7 +372,7 @@ private def guiMakeViewClass(): Unit = {
   guiViewClass = cls
 }
 
-private def guiMakeOtherClasses(): Unit = {
+def guiMakeOtherClasses(): Unit = {
   // A window without a frame does not get the keyboard by itself.
   guiWindowClass = allocateClass(objcClass("NSWindow"), "KlassicWindow", 0L)
   guiMethodFor(guiWindowClass, "canBecomeKeyWindow", "c@:", __lasting("ll>l", (self: Long, name: Long) => 1L))
@@ -406,7 +408,7 @@ private def guiMakeOtherClasses(): Unit = {
   registerClass(guiRichClass)
 }
 
-private def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) {
+def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) {
   val name = if(guiIsSplit(guiKind(id))) (if(guiInts[id][pFlag] == 1) "resizeUpDownCursor" else "resizeLeftRightCursor")
     else if(guiIsImage(guiKind(id)) && guiInts[id][pFlag] == 1) "pointingHandCursor" else ""
   if(name != "") {
@@ -415,28 +417,28 @@ private def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) 
   }
 }
 
-private def backendDark(): Boolean = guiUtf8(sendA(guiGet(objcClass("NSUserDefaults"), "standardUserDefaults"), selector("stringForKey:"), guiString("AppleInterfaceStyle"))) == "Dark"
+def backendDark(): Boolean = guiUtf8(sendA(guiGet(objcClass("NSUserDefaults"), "standardUserDefaults"), selector("stringForKey:"), guiString("AppleInterfaceStyle"))) == "Dark"
 
 // Whether somebody sees what the program writes to standard error. For a bundle
 // that Finder opens nobody does.
-private def backendIsHeard(): Boolean = guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") == 0L || isTerminal(2) == 1
+def backendIsHeard(): Boolean = guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") == 0L || isTerminal(2) == 1
 
 // The first day of a week, 0 for Sunday
-private def backendFirstDay(): Int = int(guiGet(guiGet(objcClass("NSCalendar"), "currentCalendar"), "firstWeekday")) - 1
+def backendFirstDay(): Int = int(guiGet(guiGet(objcClass("NSCalendar"), "currentCalendar"), "firstWeekday")) - 1
 
-private def backendLanguage(): String = substring(guiUtf8(sendA(guiGet(objcClass("NSLocale"), "preferredLanguages"), selector("firstObject"), 0L)) + "  ", 0, 2)
+def backendLanguage(): String = substring(guiUtf8(sendA(guiGet(objcClass("NSLocale"), "preferredLanguages"), selector("firstObject"), 0L)) + "  ", 0, 2)
 
-private def backendTheme(): Unit = guiSet(guiApplication, "setAppearance:",
+def backendTheme(): Unit = guiSet(guiApplication, "setAppearance:",
   // Without one of its own the program follows the system.
   if(guiMood == 0) 0L else sendA(objcClass("NSAppearance"), selector("appearanceNamed:"), guiString(if(guiDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua")))
 
 // ---- the menu bar, one for the whole program
 
 // An entry of a menu. `action` is 0 for one that only opens a menu.
-private def guiEntry(title: String, action: Long, key: String): Long = guiKeyEntry(title, action, guiString(key))
-private def guiKeyEntry(title: String, action: Long, key: Long): Long = sendAAA(guiGet(objcClass("NSMenuItem"), "alloc"), selector("initWithTitle:action:keyEquivalent:"), guiString(title), action, key)
+def guiEntry(title: String, action: Long, key: String): Long = guiKeyEntry(title, action, guiString(key))
+def guiKeyEntry(title: String, action: Long, key: Long): Long = sendAAA(guiGet(objcClass("NSMenuItem"), "alloc"), selector("initWithTitle:action:keyEquivalent:"), guiString(title), action, key)
 
-private def guiNewMenu(title: String): Long = {
+def guiNewMenu(title: String): Long = {
   val menu = sendA(guiGet(objcClass("NSMenu"), "alloc"), selector("initWithTitle:"), guiString(title))
   // What an item is for says whether it can be chosen, `validateMenuItem:` here.
   guiSet(menu, "setAutoenablesItems:", 1L)
@@ -444,7 +446,7 @@ private def guiNewMenu(title: String): Long = {
 }
 
 // A menu under a new entry of the bar.
-private def guiBarMenu(title: String): Long = {
+def guiBarMenu(title: String): Long = {
   val entry = guiEntry(title, 0L, "")
   val menu = guiNewMenu(title)
   guiSet(entry, "setSubmenu:", menu)
@@ -452,7 +454,7 @@ private def guiBarMenu(title: String): Long = {
   menu
 }
 
-private def guiStandard(menu: Long, title: String, action: String, key: String, target: Long): Long = {
+def guiStandard(menu: Long, title: String, action: String, key: String, target: Long): Long = {
   val item = guiEntry(title, selector(action), key)
   if(target != 0L) {
     guiSet(item, "setTarget:", target)
@@ -461,10 +463,10 @@ private def guiStandard(menu: Long, title: String, action: String, key: String, 
   item
 }
 
-private def guiMenuLine(menu: Long): Unit = guiSet(menu, "addItem:", guiGet(objcClass("NSMenuItem"), "separatorItem"))
+def guiMenuLine(menu: Long): Unit = guiSet(menu, "addItem:", guiGet(objcClass("NSMenuItem"), "separatorItem"))
 
 // Without these, the keys for quitting, copying and pasting do nothing.
-private def guiStandardMenus(target: Long): Unit = {
+def guiStandardMenus(target: Long): Unit = {
   guiBar = guiNewMenu("")
   val program = guiBarMenu(guiProgramName)
   guiStandard(program, guiSay("Hide ", "") + guiProgramName + guiSay("", "を非表示"), "hide:", "h", 0L)
@@ -491,9 +493,9 @@ private def guiStandardMenus(target: Long): Unit = {
 
 // ---- fonts and colors
 
-private def guiColorOf(rgb: Int): Long = sendDDDD(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"), double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
+def guiColorOf(rgb: Int): Long = sendDDDD(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"), double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
 
-private def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = {
+def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = {
   val fonts = objcClass("NSFont")
   if(mono) {
     // A font lookup can return nil. Never put that into the attributes
@@ -509,25 +511,25 @@ private def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Lon
 
 // Sizes are points of 72 to an inch elsewhere; here a point is one of the 96
 // that lengths are given in.
-private def guiPoints(size: Int): Double = double(size) * 96.0 / 72.0
+def guiPoints(size: Int): Double = double(size) * 96.0 / 72.0
 
-private def guiFontFor(id: Int): Long = guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else 13.0, guiInts[id][pBold] == 1)
+def guiFontFor(id: Int): Long = guiFontOf(if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) else 13.0, guiInts[id][pBold] == 1)
 
-private def guiAttributes(font: Long, rgb: Int): Long = {
+def guiAttributes(font: Long, rgb: Int): Long = {
   val attributes = guiGet(objcClass("NSMutableDictionary"), "dictionary")
   sendAA(attributes, selector("setObject:forKey:"), font, guiString("NSFont"))
   sendAA(attributes, selector("setObject:forKey:"), guiColorOf(rgb), guiString("NSColor"))
   attributes
 }
 
-private def guiColoredText(text: String, font: Long, rgb: Int): Long = send(sendAA(guiGet(objcClass("NSAttributedString"), "alloc"), selector("initWithString:attributes:"), guiString(text), guiAttributes(font, rgb)), selector("autorelease"))
+def guiColoredText(text: String, font: Long, rgb: Int): Long = send(sendAA(guiGet(objcClass("NSAttributedString"), "alloc"), selector("initWithString:attributes:"), guiString(text), guiAttributes(font, rgb)), selector("autorelease"))
 
-private def guiUp(length: Double): Int = {
+def guiUp(length: Double): Int = {
   val whole = int(length)
   if(double(whole) < length) whole + 1 else whole
 }
 
-private def backendLineWidth(id: Int, words: String): Int = {
+def backendLineWidth(id: Int, words: String): Int = {
   val pool = poolPush()
   val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontFor(id), 0))
   poolPop(pool)
@@ -535,9 +537,9 @@ private def backendLineWidth(id: Int, words: String): Int = {
 }
 
 // How far a small square beside a line of nine points is below its top
-private def guiSwatchDrop(): Double = 3.0
+def guiSwatchDrop(): Double = 3.0
 
-private def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
+def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
   val pool = poolPush()
   val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold, mono), 0))
   poolPop(pool)
@@ -546,7 +548,7 @@ private def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Bool
 
 // ---- painting
 
-private def guiPath(steps: Array<Double>): Long = {
+def guiPath(steps: Array<Double>): Long = {
   val path = guiGet(objcClass("NSBezierPath"), "bezierPath")
   mutable at = 0
   while(at < steps.size()) {
@@ -560,7 +562,7 @@ private def guiPath(steps: Array<Double>): Long = {
   path
 }
 
-private def guiInkPath(steps: Array<Double>, thickness: Double, rgb: Int): Unit = {
+def guiInkPath(steps: Array<Double>, thickness: Double, rgb: Int): Unit = {
   val path = guiPath(steps)
   guiSay0(guiColorOf(rgb), "set")
   if(thickness == 0.0) guiSay0(path, "fill") else {
@@ -572,14 +574,14 @@ private def guiInkPath(steps: Array<Double>, thickness: Double, rgb: Int): Unit 
   }
 }
 
-private def guiFill(x: Int, y: Int, width: Int, height: Int, rgb: Int): Unit = {
+def guiFill(x: Int, y: Int, width: Int, height: Int, rgb: Int): Unit = {
   guiSay0(guiColorOf(rgb), "set")
   sendR(objcClass("NSBezierPath"), selector("fillRect:"), guiBox4(x, y, width, height))
   ()
 }
 
 // A rectangle with round corners. -1 leaves out the inside or the edge.
-private def guiBoxed(x: Int, y: Int, width: Int, height: Int, corner: Int, inside: Int, edge: Int): Unit = {
+def guiBoxed(x: Int, y: Int, width: Int, height: Int, corner: Int, inside: Int, edge: Int): Unit = {
   if(inside >= 0) {
     guiInkPath(guiRound(double(x), double(y), double(width), double(height), double(corner)), 0.0, inside)
   }
@@ -588,12 +590,12 @@ private def guiBoxed(x: Int, y: Int, width: Int, height: Int, corner: Int, insid
   }
 }
 
-private def guiWrite(text: String, font: Long, rgb: Int, x: Double, y: Double): Unit = {
+def guiWrite(text: String, font: Long, rgb: Int, x: Double, y: Double): Unit = {
   sendPA(guiString(text), selector("drawAtPoint:withAttributes:"), GuiSpot { x; y }, guiAttributes(font, rgb))
   ()
 }
 
-private def guiPaintView(id: Int, view: Long): Unit = {
+def guiPaintView(id: Int, view: Long): Unit = {
   val pool = poolPush()
   val bounds = sendForFrame(view, selector("bounds"))
   val width = guiNearest(bounds.width)
@@ -630,7 +632,7 @@ private def guiPaintView(id: Int, view: Long): Unit = {
   poolPop(pool)
 }
 
-private def guiPaintShape(shape: guiShape): Unit = shape match {
+def guiPaintShape(shape: guiShape): Unit = shape match {
   case GuiPath(steps, thickness, color) => guiInkPath(steps, thickness, guiShade(color, 0))
   case GuiMonoWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold, true), guiShade(color, 0), x, y)
   case GuiWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold), guiShade(color, 0), x, y)
@@ -646,15 +648,15 @@ private def guiPaintShape(shape: guiShape): Unit = shape match {
 
 // Whether a widget of this kind scrolls inside of an edge. The edge is painted
 // behind it: AppKit takes away one that the layer of a scroll view gets.
-private def guiIsFramed(kind: Int): Boolean = guiIsTextArea(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)
+def guiIsFramed(kind: Int): Boolean = guiIsTextArea(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)
 
 // Whether AppKit draws a widget of this kind smaller than its view, so that an
 // edge is painted behind it as well.
-private def guiIsBezel(kind: Int): Boolean = kind == guiButtonKind || guiIsDrop(kind)
+def guiIsBezel(kind: Int): Boolean = kind == guiButtonKind || guiIsDrop(kind)
 
 // The parts of a surface that are no views: grounds, cards, groups, bars, the
 // pages of tabs and the edges of what scrolls.
-private def guiPaintHolders(id: Int, surface: Int): Unit = {
+def guiPaintHolders(id: Int, surface: Int): Unit = {
   val kids = guiKids[id]
   mutable at = 0
   while(at < kids.size()) {
@@ -694,7 +696,7 @@ private def guiPaintHolders(id: Int, surface: Int): Unit = {
 }
 
 // The picture in `path`, or 0. A picture is read once.
-private def guiLoad(path: String): Long = {
+def guiLoad(path: String): Long = {
   mutable found = 0L
   mutable at = 0
   while(at < guiPictures.size() && found == 0L) {
@@ -713,7 +715,7 @@ private def guiLoad(path: String): Long = {
   found
 }
 
-private def guiReadEmbedded(): Long = {
+def guiReadEmbedded(): Long = {
   val content = guiEmbeddedContent()
   val size = String#byteLength(content)
   val bytes = calloc(1L, long(size) + 1L)
@@ -724,13 +726,13 @@ private def guiReadEmbedded(): Long = {
 }
 
 // Windows have no icons here, but the Dock shows one for the program.
-private def backendWindowIcon(id: Int): Unit = {
+def backendWindowIcon(id: Int): Unit = {
   val sign = guiTexts[id][tIcon]
   guiSet(guiApplication, "setApplicationIconImage:", if(sign == "") 0L else if(guiIsFile(sign)) guiLoad(sign) else guiIconImage(sign, 128))
 }
 
 // The size in dots of the picture, not that in the unit of its resolution.
-private def backendPictureSize(path: String): (Int, Int) = {
+def backendPictureSize(path: String): (Int, Int) = {
   val picture = guiLoad(path)
   if(picture == 0L) (0, 0) else {
     val part = guiGet(guiGet(picture, "representations"), "firstObject")
@@ -742,7 +744,7 @@ private def backendPictureSize(path: String): (Int, Int) = {
 
 // An icon as a picture that takes the color of what shows it, or one in the
 // color `rgb` if that is given.
-private def guiIconImage(name: String, size: Int, rgb: Int = -1): Long = {
+def guiIconImage(name: String, size: Int, rgb: Int = -1): Long = {
   val image = send(sendE(guiGet(objcClass("NSImage"), "alloc"), selector("initWithSize:"), GuiExtent { width = double(size); height = double(size) }), selector("autorelease"))
   guiSet(image, "lockFocusFlipped:", 1L)
   guiInkPath(guiScaled(guiIcon(name), 0.0, 0.0, double(size) / 24.0), double(size) / 12.0, guiMost(rgb, 0))
@@ -751,7 +753,7 @@ private def guiIconImage(name: String, size: Int, rgb: Int = -1): Long = {
   image
 }
 
-private def backendRedraw(id: Int): Unit = {
+def backendRedraw(id: Int): Unit = {
   val view = if(guiKind(id) == guiWindowKind) guiGet(guiHandle(id), "contentView") else guiHandle(id)
   guiSet(view, "setNeedsDisplay:", 1L)
 }
@@ -759,12 +761,12 @@ private def backendRedraw(id: Int): Unit = {
 // ---- widgets
 
 // The view that lies in the window for widget `id`.
-private def guiOuter(id: Int): Long = if(guiIsScroll(guiKind(id))) guiHandle(id) else guiLongs[id][hFrame]
+def guiOuter(id: Int): Long = if(guiIsScroll(guiKind(id))) guiHandle(id) else guiLongs[id][hFrame]
 
 // What the widgets of the window or the scrolled area of `id` lie in.
-private def guiSurface(id: Int): Long = guiLongs[guiInts[id][pSurface]][hFrame]
+def guiSurface(id: Int): Long = guiLongs[guiInts[id][pSurface]][hFrame]
 
-private def guiTargetOf(id: Int): Long = {
+def guiTargetOf(id: Int): Long = {
   if(guiLongs[id][hTarget] == 0L) {
     guiLongs[id][hTarget] = guiMade(guiTargetClass, guiMarkOffset, id)
   }
@@ -773,22 +775,22 @@ private def guiTargetOf(id: Int): Long = {
 
 // `view` is widget `id`, and lies in its window as `frame`. The window keeps
 // them from now on.
-private def guiInsert(id: Int, frame: Long, view: Long): Unit = {
+def guiInsert(id: Int, frame: Long, view: Long): Unit = {
   guiLongs[id][hHandle] = view
   guiLongs[id][hFrame] = frame
   guiSet(guiSurface(id), "addSubview:", frame)
   guiSay0(frame, "release")
 }
 
-private def guiAim(id: Int, view: Long, action: String): Unit = {
+def guiAim(id: Int, view: Long, action: String): Unit = {
   guiSet(view, "setTarget:", guiTargetOf(id))
   guiSet(view, "setAction:", selector(action))
 }
 
-private def guiOwnView(id: Int): Long = guiMade(guiViewClass, guiViewOffset, id)
+def guiOwnView(id: Int): Long = guiMade(guiViewClass, guiViewOffset, id)
 
 // Tell `view` of the pointer moving over it.
-private def guiWatch(view: Long): Unit = {
+def guiWatch(view: Long): Unit = {
   // NSTrackingMouseEnteredAndExited, NSTrackingMouseMoved,
   // NSTrackingActiveInKeyWindow and NSTrackingInVisibleRect
   val area = sendRAAA(guiGet(objcClass("NSTrackingArea"), "alloc"), selector("initWithRect:options:owner:userInfo:"), guiBox4(0, 0, 0, 0), 547L, view, 0L)
@@ -797,11 +799,11 @@ private def guiWatch(view: Long): Unit = {
 }
 
 // NSControlSizeLarge
-private def guiLarge(control: Long): Unit = guiSet(control, "setControlSize:", 3L)
+def guiLarge(control: Long): Unit = guiSet(control, "setControlSize:", 3L)
 
-private def guiLabelMade(text: String): Long = send(sendA(objcClass("NSTextField"), selector("labelWithString:"), guiString(text)), selector("retain"))
+def guiLabelMade(text: String): Long = send(sendA(objcClass("NSTextField"), selector("labelWithString:"), guiString(text)), selector("retain"))
 
-private def backendMake(id: Int): Unit = {
+def backendMake(id: Int): Unit = {
   val pool = poolPush()
   val numbers = guiInts[id]
   val kind = numbers[pKind]
@@ -962,7 +964,7 @@ private def backendMake(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiFieldLooks(field: Long): Unit = {
+def guiFieldLooks(field: Long): Unit = {
   guiLarge(field)
   // NSTextFieldRoundedBezel
   guiSet(field, "setBezelStyle:", 1L)
@@ -973,7 +975,7 @@ private def guiFieldLooks(field: Long): Unit = {
 }
 
 // Lists, tables, trees and text areas lie in a frame that scrolls them.
-private def guiFramed(id: Int, scroll: Long, view: Long): Unit = {
+def guiFramed(id: Int, scroll: Long, view: Long): Unit = {
   // NSNoBorder: `guiPaintHolders` paints one with round corners.
   guiSet(scroll, "setBorderType:", 0L)
   guiSet(scroll, "setHasVerticalScroller:", 1L)
@@ -982,7 +984,7 @@ private def guiFramed(id: Int, scroll: Long, view: Long): Unit = {
   guiInsert(id, scroll, view)
 }
 
-private def guiMakeArea(id: Int, text: String): Unit = {
+def guiMakeArea(id: Int, text: String): Unit = {
   val scroll = send(guiGet(objcClass("NSTextView"), "scrollableTextView"), selector("retain"))
   val view = guiGet(scroll, "documentView")
   // What is written is what the program gets: no other quotes or dashes.
@@ -1008,7 +1010,7 @@ private def guiMakeArea(id: Int, text: String): Unit = {
   }
 }
 
-private def backendPage(tabs: Int): Unit = {
+def backendPage(tabs: Int): Unit = {
   val strip = guiHandle(tabs)
   val kids = guiKids[tabs]
   guiSet(strip, "setSegmentCount:", long(kids.size()))
@@ -1023,7 +1025,7 @@ private def backendPage(tabs: Int): Unit = {
 // ---- looks
 
 // A red edge around a field with something wrong in it
-private def guiMarkWrong(id: Int): Unit = if(guiIsBezel(guiKind(id))) guiSet(guiSurface(id), "setNeedsDisplay:", 1L) else {
+def guiMarkWrong(id: Int): Unit = if(guiIsBezel(guiKind(id))) guiSet(guiSurface(id), "setNeedsDisplay:", 1L) else {
   val view = guiHandle(id)
   val wrong = guiInts[id][pWrong] == 1
   if(wrong || guiGet(view, "layer") != 0L) {
@@ -1032,7 +1034,7 @@ private def guiMarkWrong(id: Int): Unit = if(guiIsBezel(guiKind(id))) guiSet(gui
   }
 }
 
-private def backendStyle(id: Int): Unit = {
+def backendStyle(id: Int): Unit = {
   val pool = poolPush()
   val numbers = guiInts[id]
   val kind = numbers[pKind]
@@ -1108,22 +1110,22 @@ private def backendStyle(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiLineHeight(id: Int): Double = if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) * 1.3 + 10.0 else if(guiIsSide(id)) 34.0 else 26.0
+def guiLineHeight(id: Int): Double = if(guiInts[id][pSize] > 0) guiPoints(guiInts[id][pSize]) * 1.3 + 10.0 else if(guiIsSide(id)) 34.0 else 26.0
 
 // Cut the corners of what scrolls, and paint its edge again.
-private def guiRoundOff(id: Int): Unit = {
+def guiRoundOff(id: Int): Unit = {
   guiSetDouble(guiGet(guiOuter(id), "layer"), "setCornerRadius:", 6.0)
   guiSet(guiSurface(id), "setNeedsDisplay:", 1L)
 }
 
-private def guiEdge(layer: Long, thick: Double, corner: Double, tone: Int): Unit = {
+def guiEdge(layer: Long, thick: Double, corner: Double, tone: Int): Unit = {
   guiSetDouble(layer, "setBorderWidth:", thick)
   guiSetDouble(layer, "setCornerRadius:", corner)
   guiSet(layer, "setBorderColor:", guiGet(guiColorOf(guiToneOf(tone)), "CGColor"))
 }
 
 // The title of a button. With `own` it has a color and a font of its own.
-private def guiTitle(id: Int, button: Long, rgb: Int, own: Boolean, alignment: Long): Unit = {
+def guiTitle(id: Int, button: Long, rgb: Int, own: Boolean, alignment: Long): Unit = {
   val text = guiTexts[id][tText]
   guiSet(button, "setTitle:", guiString(text))
   guiSet(button, "setFont:", guiFontFor(id))
@@ -1138,7 +1140,7 @@ private def guiTitle(id: Int, button: Long, rgb: Int, own: Boolean, alignment: L
 }
 
 // What a button or a link shows.
-private def guiFace(id: Int): Unit = {
+def guiFace(id: Int): Unit = {
   val numbers = guiInts[id]
   val button = guiHandle(id)
   val style = numbers[pStyle]
@@ -1173,7 +1175,7 @@ private def guiFace(id: Int): Unit = {
 
 // ---- sizes
 
-private def backendMeasure(id: Int): Unit = {
+def backendMeasure(id: Int): Unit = {
   val pool = poolPush()
   val numbers = guiInts[id]
   val kind = numbers[pKind]
@@ -1214,7 +1216,7 @@ private def backendMeasure(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def backendWrapped(id: Int, width: Int): Int = {
+def backendWrapped(id: Int, width: Int): Int = {
   val pool = poolPush()
   val extent = sendRForExtent(guiGet(guiHandle(id), "cell"), selector("cellSizeForBounds:"), guiBox4(0, 0, guiMost(width, 1), 100000))
   poolPop(pool)
@@ -1223,12 +1225,12 @@ private def backendWrapped(id: Int, width: Int): Int = {
 
 // Put `view` where its visible part fills the place: many controls draw a
 // little less than their frame.
-private def guiSetPlace(view: Long, x: Int, y: Int, width: Int, height: Int): Unit = {
+def guiSetPlace(view: Long, x: Int, y: Int, width: Int, height: Int): Unit = {
   sendR(view, selector("setFrame:"), sendRForFrame(view, selector("frameForAlignmentRect:"), guiBox4(x, y, width, height)))
   ()
 }
 
-private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
+def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
   val numbers = guiInts[id]
   val kind = numbers[pKind]
   if(kind != guiWindowKind) {
@@ -1271,9 +1273,9 @@ private def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit
 
 // A window is being made larger for its contents, which calls the functions
 // here that lay it out.
-private mutable guiGrowing = false
+mutable guiGrowing = false
 
-private def backendPlacing(id: Int, begins: Boolean): Unit = if(begins) {
+def backendPlacing(id: Int, begins: Boolean): Unit = if(begins) {
   val window = guiHandle(id)
   val least = guiLeastWidth(id)
   val tall = guiLeastHeight(id, guiMost(least, guiInts[id][pInnerWide]))
@@ -1294,22 +1296,22 @@ private def backendPlacing(id: Int, begins: Boolean): Unit = if(begins) {
   }
 } else guiSet(guiLongs[id][hFrame], "setNeedsDisplay:", 1L)
 
-private def backendInner(id: Int, across: Boolean): Int = guiInts[id][if(across) pInnerWide else pInnerTall]
+def backendInner(id: Int, across: Boolean): Int = guiInts[id][if(across) pInnerWide else pInnerTall]
 
 // The part of the screen that windows can have.
-private def guiScreenOf(window: Long): GuiFrame = {
+def guiScreenOf(window: Long): GuiFrame = {
   val own = guiGet(window, "screen")
   sendForFrame(if(own != 0L) own else guiGet(objcClass("NSScreen"), "mainScreen"), selector("visibleFrame"))
 }
 
 // The largest inside of window `id` that its screen has room for.
-private def guiMostInner(id: Int): (Int, Int) = {
+def guiMostInner(id: Int): (Int, Int) = {
   val screen = guiScreenOf(guiHandle(id))
   val room = if(guiInts[id][pStyle] == 1) 0 else 40
   (guiMost(int(screen.width), 200), guiMost(int(screen.height) - room, 200))
 }
 
-private def backendResize(id: Int, width: Int, height: Int): Unit = {
+def backendResize(id: Int, width: Int, height: Int): Unit = {
   val window = guiHandle(id)
   val (mostWide, mostTall) = guiMostInner(id)
   val wide = guiFewest(width, mostWide)
@@ -1325,16 +1327,16 @@ private def backendResize(id: Int, width: Int, height: Int): Unit = {
   }
 }
 
-private def backendExtent(id: Int, width: Int, height: Int): Unit = {
+def backendExtent(id: Int, width: Int, height: Int): Unit = {
   sendE(guiLongs[id][hFrame], selector("setFrameSize:"), GuiExtent { width = double(width); height = double(height) })
   guiSet(guiLongs[id][hFrame], "setNeedsDisplay:", 1L)
 }
 
 // ---- what a widget shows
 
-private def backendVisible(id: Int, seen: Boolean): Unit = if(guiKind(id) != guiWindowKind) guiSet(guiOuter(id), "setHidden:", guiOneLong(!seen))
+def backendVisible(id: Int, seen: Boolean): Unit = if(guiKind(id) != guiWindowKind) guiSet(guiOuter(id), "setHidden:", guiOneLong(!seen))
 
-private def backendEnable(id: Int): Unit = {
+def backendEnable(id: Int): Unit = {
   val kind = guiKind(id)
   val on = guiOneLong(guiInts[id][pEnabled] == 1)
   if(guiIsTextArea(kind)) {
@@ -1355,14 +1357,14 @@ private def backendEnable(id: Int): Unit = {
   }
 }
 
-private def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
+def backendTooltip(id: Int): Unit = backendTip(id, guiTexts[id][tTip])
 
-private def backendTip(id: Int, text: String): Unit = {
+def backendTip(id: Int, text: String): Unit = {
   guiSet(guiOuter(id), "setToolTip:", if(text == "") 0L else guiString(text))
 }
 
 // Tell a screen reader the name of a widget.
-private def backendSpeak(id: Int, name: String): Unit = {
+def backendSpeak(id: Int, name: String): Unit = {
   val view = guiHandle(id)
   guiSet(view, "setAccessibilityLabel:", guiString(name))
   if(guiIsCanvas(guiKind(id))) {
@@ -1372,7 +1374,7 @@ private def backendSpeak(id: Int, name: String): Unit = {
   }
 }
 
-private def backendHint(id: Int): Unit = {
+def backendHint(id: Int): Unit = {
   val pool = poolPush()
   if(guiKind(id) == guiTextFieldKind) {
     guiSet(guiHandle(id), "setPlaceholderString:", guiString(guiTexts[id][tHint]))
@@ -1395,7 +1397,7 @@ private def backendHint(id: Int): Unit = {
 }
 
 // The label in a table, a list or a tree without rows
-private def guiPlaceNothing(id: Int): Unit = if(guiLongs[id][hNothing] != 0L) {
+def guiPlaceNothing(id: Int): Unit = if(guiLongs[id][hNothing] != 0L) {
   val label = guiLongs[id][hNothing]
   val inner = sendForFrame(guiHandle(id), selector("bounds"))
   val high = sendForExtent(label, selector("intrinsicContentSize")).height
@@ -1403,7 +1405,7 @@ private def guiPlaceNothing(id: Int): Unit = if(guiLongs[id][hNothing] != 0L) {
   sendR(label, selector("setFrame:"), GuiFrame { x = 16.0; y = (inner.height - high) / 2.0; width = inner.width - 32.0; height = high })
 }
 
-private def backendSetText(id: Int): Unit = {
+def backendSetText(id: Int): Unit = {
   val kind = guiKind(id)
   val handle = guiHandle(id)
   val text = guiTexts[id][tText]
@@ -1432,9 +1434,9 @@ private def backendSetText(id: Int): Unit = {
   else guiSet(guiSurface(id), "setNeedsDisplay:", 1L)
 }
 
-private def backendText(id: Int): String = guiUtf8(guiGet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "stringValue" else "string"))
+def backendText(id: Int): String = guiUtf8(guiGet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "stringValue" else "string"))
 
-private def backendSetValue(id: Int): Unit = {
+def backendSetValue(id: Int): Unit = {
   val kind = guiKind(id)
   val handle = guiHandle(id)
   val value = guiInts[id][pValue]
@@ -1448,21 +1450,21 @@ private def backendSetValue(id: Int): Unit = {
   } else if(guiIsTabs(kind)) guiSet(handle, "setSelectedSegment:", long(value))
 }
 
-private def backendFocus(id: Int): Unit = guiSet(guiGet(guiHandle(id), "window"), "makeFirstResponder:", guiHandle(id))
-private def backendFocused(id: Int): Boolean = guiFocusNow() == id
-private def backendKeeps(id: Int): Boolean = {
+def backendFocus(id: Int): Unit = guiSet(guiGet(guiHandle(id), "window"), "makeFirstResponder:", guiHandle(id))
+def backendFocused(id: Int): Boolean = guiFocusNow() == id
+def backendKeeps(id: Int): Boolean = {
   val first = guiGet(guiGet(guiHandle(id), "window"), "firstResponder")
   first == guiHandle(id) || first != 0L && guiIsA(first, "NSView") && guiWidgetOf(first) == id
 }
 
-private def backendSelectAll(id: Int): Unit = guiSet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "selectText:" else "selectAll:", 0L)
+def backendSelectAll(id: Int): Unit = guiSet(guiHandle(id), if(guiKind(id) == guiTextFieldKind) "selectText:" else "selectAll:", 0L)
 
 // What edits the text of a field: a text area itself, and for a line the one
 // editor of its window, which comes with the keyboard. 0 while that is
 // elsewhere.
-private def guiEditorOf(id: Int): Long = if(guiIsTextArea(guiKind(id))) guiHandle(id) else guiGet(guiHandle(id), "currentEditor")
+def guiEditorOf(id: Int): Long = if(guiIsTextArea(guiKind(id))) guiHandle(id) else guiGet(guiHandle(id), "currentEditor")
 
-private def backendSelection(id: Int): (Int, Int) = {
+def backendSelection(id: Int): (Int, Int) = {
   val editor = guiEditorOf(id)
   if(editor == 0L) (0, 0) else {
     val span = sendForSpan(editor, selector("selectedRange"))
@@ -1472,9 +1474,9 @@ private def backendSelection(id: Int): (Int, Int) = {
   }
 }
 
-private def guiUnitsOf(text: String): Long = guiGet(guiString(text), "length")
+def guiUnitsOf(text: String): Long = guiGet(guiString(text), "length")
 
-private def backendSelect(id: Int, first: Int, last: Int): Unit = {
+def backendSelect(id: Int, first: Int, last: Int): Unit = {
   val pool = poolPush()
   if(guiEditorOf(id) == 0L) {
     guiSet(guiHandle(id), "selectText:", 0L)
@@ -1490,12 +1492,12 @@ private def backendSelect(id: Int, first: Int, last: Int): Unit = {
 }
 
 // Whether an input method is at work in a field: its text is not written yet.
-private def backendComposes(id: Int): Boolean = {
+def backendComposes(id: Int): Boolean = {
   val editor = guiEditorOf(id)
   editor != 0L && guiIs(editor, "hasMarkedText")
 }
 
-private def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) {
+def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) {
   val (first, last) = backendSelection(id)
   guiExchange(id, first, last - first, guiLinesOf(words))
 } else {
@@ -1516,11 +1518,11 @@ private def backendInsert(id: Int, words: String): Unit = if(guiIsRich(id)) {
 }
 
 // AppKit's own fields remember all changes.
-private def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = if(guiIsRich(id)) {
+def backendReplace(id: Int, at: Int, count: Int, words: String): Unit = if(guiIsRich(id)) {
   guiExchange(id, at, count, words)
 }
 
-private def guiUndoOf(id: Int): Long = if(id < 0 || !guiAlive(id)) 0L else {
+def guiUndoOf(id: Int): Long = if(id < 0 || !guiAlive(id)) 0L else {
   if(guiLongs[id][hUndo] == 0L) {
     guiLongs[id][hUndo] = guiNew("NSUndoManager")
   }
@@ -1529,7 +1531,7 @@ private def guiUndoOf(id: Int): Long = if(id < 0 || !guiAlive(id)) 0L else {
 
 // A text that the program sets is a beginning: the changes before it are of
 // another text, and AppKit fails if it takes them back in this one.
-private def guiForgetChanges(id: Int): Unit = {
+def guiForgetChanges(id: Int): Unit = {
   val editor = guiEditorOf(id)
   if(editor != 0L) {
     guiSay0(editor, "breakUndoCoalescing")
@@ -1539,7 +1541,7 @@ private def guiForgetChanges(id: Int): Unit = {
   }
 }
 
-private def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) guiReplay(id, again) else {
+def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) guiReplay(id, again) else {
   val editor = guiEditorOf(id)
   val manager = if(editor == 0L) 0L else guiGet(editor, "undoManager")
   if(manager == 0L || !guiIs(manager, if(again) "canRedo" else "canUndo")) false else {
@@ -1553,7 +1555,7 @@ private def backendUndo(id: Int, again: Boolean): Boolean = if(guiIsRich(id)) gu
   }
 }
 
-private def backendAppend(id: Int, words: String): Unit = {
+def backendAppend(id: Int, words: String): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   val storage = guiGet(view, "textStorage")
@@ -1576,7 +1578,7 @@ private def backendAppend(id: Int, words: String): Unit = {
 
 // ---- rich text
 
-private def guiKeepText(id: Int): Unit = {
+def guiKeepText(id: Int): Unit = {
   if(guiLongs[id][hKept] != 0L) {
     guiSay0(guiLongs[id][hKept], "release")
   }
@@ -1585,11 +1587,11 @@ private def guiKeepText(id: Int): Unit = {
 
 // How many characters a part of a text has whose units begin at `from`, and how
 // many units characters have.
-private def guiPartOfText(text: Long, from: Long, count: Long): String = guiUtf8(sendS(text, selector("substringWithRange:"), GuiSpan { at = from; size = count }))
+def guiPartOfText(text: Long, from: Long, count: Long): String = guiUtf8(sendS(text, selector("substringWithRange:"), GuiSpan { at = from; size = count }))
 
-private def guiUnitAt(text: Long, at: Long): Long = sendA(text, selector("characterAtIndex:"), at) & 65535L
+def guiUnitAt(text: Long, at: Long): Long = sendA(text, selector("characterAtIndex:"), at) & 65535L
 
-private def guiUnitsFrom(text: Long, from: Long, count: Int): Long = {
+def guiUnitsFrom(text: Long, from: Long, count: Int): Long = {
   val size = guiGet(text, "length")
   mutable at = from
   mutable left = count
@@ -1602,7 +1604,7 @@ private def guiUnitsFrom(text: Long, from: Long, count: Int): Long = {
 
 // Put `words` in the place of `count` characters from `at` on, as a change of the
 // user, and the cursor behind them.
-private def guiExchange(id: Int, at: Int, count: Int, words: String): Unit = {
+def guiExchange(id: Int, at: Int, count: Int, words: String): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   val kept = guiLongs[id][hKept]
@@ -1625,7 +1627,7 @@ private def guiExchange(id: Int, at: Int, count: Int, words: String): Unit = {
 
 // The user has typed: find out what. That is between the part that the text had
 // before and has now at the beginning, and such a part at the end.
-private def guiRichHeard(id: Int): Unit = if(guiMakesRich) {
+def guiRichHeard(id: Int): Unit = if(guiMakesRich) {
   guiUndress(id)
   val view = guiHandle(id)
   if(!guiIs(view, "hasMarkedText")) {
@@ -1666,7 +1668,7 @@ private def guiRichHeard(id: Int): Unit = if(guiMakesRich) {
   }
 }
 
-private def guiRichCommand(id: Int, name: Long): Unit = {
+def guiRichCommand(id: Int, name: Long): Unit = {
   val writes = guiInts[id][pMany] == 0 && guiInts[id][pEnabled] == 1
   if(name == selector("undo:") || name == selector("redo:")) {
     guiReplay(id, name == selector("redo:"))
@@ -1689,7 +1691,7 @@ private def guiRichCommand(id: Int, name: Long): Unit = {
   }
 }
 
-private def guiLookAttributes(id: Int, style: Int): Long = {
+def guiLookAttributes(id: Int, style: Int): Long = {
   val look = guiLooks[style]
   val bold = look.bold || guiInts[id][pBold] == 1
   val size = if(look.size > 0) look.size else guiInts[id][pSize]
@@ -1721,21 +1723,21 @@ private def guiLookAttributes(id: Int, style: Int): Long = {
   attributes
 }
 
-private def backendCanDress(id: Int): Boolean = !guiIs(guiHandle(id), "hasMarkedText")
-private def backendWears(id: Int, style: Int): Boolean = false
-private def backendTyping(id: Int, style: Int): Unit = {
+def backendCanDress(id: Int): Boolean = !guiIs(guiHandle(id), "hasMarkedText")
+def backendWears(id: Int, style: Int): Boolean = false
+def backendTyping(id: Int, style: Int): Unit = {
   val pool = poolPush()
   guiSet(guiHandle(id), "setTypingAttributes:", guiLookAttributes(id, style))
   poolPop(pool)
 }
 
-private def backendDressBegin(id: Int): Unit = {
+def backendDressBegin(id: Int): Unit = {
   guiDressedTo = 0
   guiDressedAt = 0L
   guiSay0(guiGet(guiHandle(id), "textStorage"), "beginEditing")
 }
 
-private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
+def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
   val pool = poolPush()
   sendAS(guiGet(guiHandle(id), "textStorage"), selector("setAttributes:range:"), guiLookAttributes(id, style), guiDressedSpan(id, at, count))
   mutable place = at
@@ -1748,7 +1750,7 @@ private def backendDress(id: Int, at: Int, count: Int, style: Int): Unit = {
 
 // The units of the part that is dressed next, which mostly begins where the last
 // one ended.
-private def guiDressedSpan(id: Int, at: Int, count: Int): GuiSpan = {
+def guiDressedSpan(id: Int, at: Int, count: Int): GuiSpan = {
   if(at < guiDressedTo) {
     guiDressedTo = 0
     guiDressedAt = 0L
@@ -1760,9 +1762,9 @@ private def guiDressedSpan(id: Int, at: Int, count: Int): GuiSpan = {
   GuiSpan { at = from; size = end - from }
 }
 
-private def backendHearsFirst(): Boolean = false
+def backendHearsFirst(): Boolean = false
 
-private def guiShapeAttribute(shape: ParagraphStyle): Long = {
+def guiShapeAttribute(shape: ParagraphStyle): Long = {
   val style = guiGet(guiNew("NSMutableParagraphStyle"), "autorelease")
   // NSTextAlignmentLeft, NSTextAlignmentCenter, NSTextAlignmentRight
   guiSet(style, "setAlignment:", if(shape.align == "right") 2L else if(shape.align == "center") 1L else 0L)
@@ -1772,14 +1774,14 @@ private def guiShapeAttribute(shape: ParagraphStyle): Long = {
   style
 }
 
-private def guiPutShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+def guiPutShape(id: Int, at: Int, count: Int, number: Int): Unit = {
   val span = guiDressedSpan(id, at, count)
   if(span.size > 0L) {
     sendAAS(guiGet(guiHandle(id), "textStorage"), selector("addAttribute:value:range:"), guiString("NSParagraphStyle"), guiShapeAttribute(guiParagraphs[number]), span)
   }
 }
 
-private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
+def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
   val pool = poolPush()
   guiPutShape(id, at, count, number)
   if(at + count == guiRunsSize(guiRichOf(id).shapes)) {
@@ -1789,16 +1791,16 @@ private def backendShape(id: Int, at: Int, count: Int, number: Int): Unit = {
   poolPop(pool)
 }
 
-private def backendCounts(): Boolean = false
-private def backendCount(id: Int, at: Int, count: Int, start: Int, begins: Boolean): Unit = ()
+def backendCounts(): Boolean = false
+def backendCount(id: Int, at: Int, count: Int, start: Int, begins: Boolean): Unit = ()
 
-private def backendShapesMoved(id: Int): Unit = {
+def backendShapesMoved(id: Int): Unit = {
   guiTypeInShape(id)
   guiSet(guiHandle(id), "setNeedsDisplay:", 1L)
 }
 
 // What is typed next belongs to the paragraph with the cursor.
-private def guiTypeInShape(id: Int): Unit = {
+def guiTypeInShape(id: Int): Unit = {
   val pool = poolPush()
   val attributes = guiGet(guiGet(guiGet(guiHandle(id), "typingAttributes"), "mutableCopy"), "autorelease")
   val (first, _) = backendSelection(id)
@@ -1809,7 +1811,7 @@ private def guiTypeInShape(id: Int): Unit = {
 
 // The marks beside the lines of lists between heights `top` and `low`. AppKit has
 // lists only as characters of the text.
-private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = if(guiMakesRich) {
+def guiPaintMarks(id: Int, top: Double, low: Double): Unit = if(guiMakesRich) {
   guiFindMarks(id)
   if(guiListMarks.size() > 0) {
     val pool = poolPush()
@@ -1843,13 +1845,13 @@ private def guiPaintMarks(id: Int, top: Double, low: Double): Unit = if(guiMakes
   }
 }
 
-private def backendDressEnd(id: Int): Unit = guiSay0(guiGet(guiHandle(id), "textStorage"), "endEditing")
+def backendDressEnd(id: Int): Unit = guiSay0(guiGet(guiHandle(id), "textStorage"), "endEditing")
 
-private def backendReadOnly(id: Int): Unit = guiSet(guiHandle(id), "setEditable:", guiOneLong(guiInts[id][pMany] == 0))
+def backendReadOnly(id: Int): Unit = guiSet(guiHandle(id), "setEditable:", guiOneLong(guiInts[id][pMany] == 0))
 
 // ---- lists and tables: AppKit asks for the cells that it shows
 
-private def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id) else {
+def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id) else {
   val scroll = guiNew("NSScrollView")
   val view = guiNew("NSTableView")
   val table = guiIsTable(guiKind(id))
@@ -1872,7 +1874,7 @@ private def guiMakeTable(id: Int): Unit = if(guiIsTiles(id)) guiMakeTileView(id)
 }
 
 // What tables and trees share.
-private def guiMakeLines(id: Int, scroll: Long, view: Long): Unit = {
+def guiMakeLines(id: Int, scroll: Long, view: Long): Unit = {
   if(guiKnows(view, "setStyle:")) {
     // NSTableViewStyleInset
     guiSet(view, "setStyle:", 2L)
@@ -1892,12 +1894,12 @@ private def guiMakeLines(id: Int, scroll: Long, view: Long): Unit = {
 }
 
 // A column has the number that it has in the program as its identifier.
-private def guiColumnNumber(column: Long): Int = int(guiGet(guiGet(column, "identifier"), "integerValue"))
-private def guiNumberAt(view: Long, place: Int): Int = if(place < 0) -1 else guiColumnNumber(sendA(guiGet(view, "tableColumns"), selector("objectAtIndex:"), long(place)))
-private def guiColumnAt(view: Long, column: Int): Long = sendA(view, selector("tableColumnWithIdentifier:"), guiString("#{column}"))
-private def guiPlaceOfColumn(view: Long, column: Int): Long = sendA(view, selector("columnWithIdentifier:"), guiString("#{column}"))
+def guiColumnNumber(column: Long): Int = int(guiGet(guiGet(column, "identifier"), "integerValue"))
+def guiNumberAt(view: Long, place: Int): Int = if(place < 0) -1 else guiColumnNumber(sendA(guiGet(view, "tableColumns"), selector("objectAtIndex:"), long(place)))
+def guiColumnAt(view: Long, column: Int): Long = sendA(view, selector("tableColumnWithIdentifier:"), guiString("#{column}"))
+def guiPlaceOfColumn(view: Long, column: Int): Long = sendA(view, selector("columnWithIdentifier:"), guiString("#{column}"))
 
-private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = {
+def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = {
   val pool = poolPush()
   guiCloseEditor(id, true)
   guiSet(guiColumnAt(guiHandle(id), column), "setHidden:", guiOneLong(!shown))
@@ -1905,7 +1907,7 @@ private def backendShowColumn(id: Int, column: Int, shown: Boolean): Unit = {
   poolPop(pool)
 }
 
-private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
+def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   guiCloseEditor(id, true)
@@ -1917,7 +1919,7 @@ private def backendOrderColumns(id: Int, order: Array<Int>): Unit = {
   poolPop(pool)
 }
 
-private def backendColumnOrder(id: Int): Array<Int> = {
+def backendColumnOrder(id: Int): Array<Int> = {
   val pool = poolPush()
   val order: Array<Int> = Array#empty()
   while(order.size() < guiHeads[id].size()) {
@@ -1927,9 +1929,9 @@ private def backendColumnOrder(id: Int): Array<Int> = {
   order
 }
 
-private def backendCustomColumns(id: Int, custom: Boolean): Unit = guiSet(guiHandle(id), "setAllowsColumnReordering:", guiOneLong(custom))
+def backendCustomColumns(id: Int, custom: Boolean): Unit = guiSet(guiHandle(id), "setAllowsColumnReordering:", guiOneLong(custom))
 
-private def backendColumns(id: Int): Unit = if(guiIsTiles(id)) guiSet(guiHandle(id), "setAllowsMultipleSelection:", long(guiInts[id][pMany])) else {
+def backendColumns(id: Int): Unit = if(guiIsTiles(id)) guiSet(guiHandle(id), "setAllowsMultipleSelection:", long(guiInts[id][pMany])) else {
   val pool = poolPush()
   val view = guiHandle(id)
   val table = guiIsTable(guiKind(id))
@@ -1951,7 +1953,7 @@ private def backendColumns(id: Int): Unit = if(guiIsTiles(id)) guiSet(guiHandle(
 }
 
 // A column takes 8 points less than it is wide, which lie between it and the next.
-private def backendColumnWidth(id: Int, column: Int): Int = {
+def backendColumnWidth(id: Int, column: Int): Int = {
   val pool = poolPush()
   val width = sendForDouble(guiColumnAt(guiHandle(id), column), selector("width"))
   poolPop(pool)
@@ -1959,7 +1961,7 @@ private def backendColumnWidth(id: Int, column: Int): Int = {
 }
 
 // Where a column begins, from the left edge of the table.
-private def backendColumnLeft(id: Int, column: Int): Int = {
+def backendColumnLeft(id: Int, column: Int): Int = {
   val pool = poolPush()
   val view = guiHandle(id)
   val place = sendAAForFrame(view, selector("rectOfColumn:"), guiPlaceOfColumn(view, column), 0L)
@@ -1969,48 +1971,48 @@ private def backendColumnLeft(id: Int, column: Int): Int = {
 }
 
 // How far the text of a cell is from the left or the right edge of its column.
-private def backendCellEdge(right: Boolean): Int = if(right) 5 else 9
+def backendCellEdge(right: Boolean): Int = if(right) 5 else 9
 
 // ---- columns that stay at the left. For AppKit they are scrolled like all others:
 // their cells are moved to the left edge again whenever it has placed them, and what
 // is scrolled under them is cut off. Their titles are drawn and heard here.
 
-private mutable guiRowClass = 0L
-private mutable guiEdgeClass = 0L
-private mutable guiHeadClass = 0L
+mutable guiRowClass = 0L
+mutable guiEdgeClass = 0L
+mutable guiHeadClass = 0L
 // The title of a column that stays under the button that went down: its table, its
 // column, where, and how wide the column was, or -1 when it was not at its edge.
-private mutable guiHeadIn = -1
-private mutable guiHeadColumn = 0
-private mutable guiHeadX = 0.0
-private mutable guiHeadWide = -1.0
+mutable guiHeadIn = -1
+mutable guiHeadColumn = 0
+mutable guiHeadX = 0.0
+mutable guiHeadWide = -1.0
 
 // How far a table is scrolled to the side
-private def guiAside(id: Int): Int = guiMost(guiNearest(sendForFrame(guiHandle(id), selector("visibleRect")).x), 0)
+def guiAside(id: Int): Int = guiMost(guiNearest(sendForFrame(guiHandle(id), selector("visibleRect")).x), 0)
 
 // How far these columns reach: 0 if there are none, or if they would leave hardly
 // any room to the others.
-private def guiFrozenDots(id: Int): Int = if(!guiMakesFrozen || guiFrozenCount[id] == 0) 0 else {
+def guiFrozenDots(id: Int): Int = if(!guiMakesFrozen || guiFrozenCount[id] == 0) 0 else {
   val kept = guiFrozenIn(id)
   val end = guiColumnEnd(id, kept[kept.size() - 1])
   if(double(end + guiLeastBeside) > sendForFrame(guiHandle(id), selector("visibleRect")).width) 0 else end
 }
 
 // Where a column ends for AppKit
-private def guiColumnEnd(id: Int, column: Int): Int = {
+def guiColumnEnd(id: Int, column: Int): Int = {
   val view = guiHandle(id)
   val place = sendAAForFrame(view, selector("rectOfColumn:"), guiPlaceOfColumn(view, column), 0L)
   guiNearest(place.x + place.width)
 }
 
-private def backendFrozenWide(id: Int): Int = {
+def backendFrozenWide(id: Int): Int = {
   val pool = poolPush()
   val wide = if(guiAside(id) > 0) guiFrozenDots(id) else 0
   poolPop(pool)
   wide
 }
 
-private def backendFrozen(id: Int): Unit = {
+def backendFrozen(id: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   guiCloseEditor(id, true)
@@ -2038,7 +2040,7 @@ private def backendFrozen(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiMakeFrozenClasses(): Unit = if(guiHeadClass == 0L) {
+def guiMakeFrozenClasses(): Unit = if(guiHeadClass == 0L) {
   guiRowClass = allocateClass(objcClass("NSTableRowView"), "KlassicRow", 0L)
   guiHeadClass = allocateClass(objcClass("NSTableHeaderView"), "KlassicHead", 0L)
   val lays = methodBody(objcClass("NSTableRowView"), selector("layout"))
@@ -2105,16 +2107,16 @@ private def guiMakeFrozenClasses(): Unit = if(guiHeadClass == 0L) {
   }
 }
 
-private def guiMade0(cls: Long): Long = send(send(cls, selector("alloc")), selector("init"))
+def guiMade0(cls: Long): Long = send(send(cls, selector("alloc")), selector("init"))
 
 // The table of a view of these classes, if it has columns that stay, or -1
-private def guiHeadOf(view: Long): Int = {
+def guiHeadOf(view: Long): Int = {
   val target = if(view == 0L) 0L else guiGet(view, "delegate")
   val id = if(target == 0L) -1 else guiMarkOf(target, guiMarkOffset)
   if(id >= 0 && guiAlive(id) && guiIsTable(guiKind(id)) && guiFrozenCount[id] > 0) id else -1
 }
 
-private def guiPinColumns(id: Int): Unit = {
+def guiPinColumns(id: Int): Unit = {
   val view = guiHandle(id)
   val kept = guiFrozenDots(id)
   val rows = guiGet(view, "subviews")
@@ -2144,7 +2146,7 @@ private def guiPinColumns(id: Int): Unit = {
 
 // Place the cells of one row: those that stay at the left edge, and of the others
 // only what is beside them.
-private def guiPinRow(id: Int, view: Long, row: Long): Unit = {
+def guiPinRow(id: Int, view: Long, row: Long): Unit = {
   val line = sendA(view, selector("rowForView:"), row)
   if(line >= 0L) {
     val kept = guiFrozenDots(id)
@@ -2181,7 +2183,7 @@ private def guiPinRow(id: Int, view: Long, row: Long): Unit = {
 }
 
 // The pointer over the edges of the titles, where they are seen
-private def guiPointAtEdges(id: Int, head: Long): Unit = {
+def guiPointAtEdges(id: Int, head: Long): Unit = {
   val aside = guiAside(id)
   val kept = guiFrozenDots(id)
   val tall = sendForFrame(head, selector("bounds")).height
@@ -2196,7 +2198,7 @@ private def guiPointAtEdges(id: Int, head: Long): Unit = {
 
 // The left button among the titles of a table that is scrolled to the side; whether
 // it is about one of those that stay.
-private def guiHeadHears(id: Int, head: Long, name: Long, event: Long): Boolean = {
+def guiHeadHears(id: Int, head: Long, name: Long, event: Long): Boolean = {
   val x = sendPAForSpot(head, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L).x - double(guiAside(id))
   val view = guiHandle(id)
   if(name == selector("mouseDown:")) {
@@ -2235,7 +2237,7 @@ private def guiHeadHears(id: Int, head: Long, name: Long, event: Long): Boolean 
 }
 
 // Which of the columns that stay is at `x` from the left edge, or -1
-private def guiKeptAt(id: Int, x: Double): Int = {
+def guiKeptAt(id: Int, x: Double): Int = {
   mutable found = -1
   foreach(column in guiFrozenIn(id)) {
     if(found < 0 && x >= 0.0 && x < double(guiColumnEnd(id, column))) {
@@ -2246,7 +2248,7 @@ private def guiKeptAt(id: Int, x: Double): Int = {
 }
 
 // The column of the cell that was clicked, or -1
-private def guiClickedColumn(id: Int): Int = {
+def guiClickedColumn(id: Int): Int = {
   val view = guiHandle(id)
   val event = guiGet(guiApplication, "currentEvent")
   val x = if(guiFrozenDots(id) == 0 || event == 0L) -1.0 else sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L).x - double(guiAside(id))
@@ -2255,7 +2257,7 @@ private def guiClickedColumn(id: Int): Int = {
 }
 
 // Where the field over a cell comes: beside its arrow and its check box
-private def guiFieldFrame(id: Int, line: Int, column: Int): GuiFrame = {
+def guiFieldFrame(id: Int, line: Int, column: Int): GuiFrame = {
   val view = guiHandle(id)
   val place = guiPlaceOfColumn(view, column)
   val own = sendAAForFrame(view, selector("frameOfCellAtColumn:row:"), place, long(line))
@@ -2263,7 +2265,7 @@ private def guiFieldFrame(id: Int, line: Int, column: Int): GuiFrame = {
   GuiFrame { x = own.x + room - 3.0 + (if(guiStays(id, column)) double(guiAside(id)) else 0.0); y = own.y + (own.height - 22.0) / 2.0; width = own.width - room + 6.0; height = 22.0 }
 }
 
-private def guiShowColumn(id: Int, column: Int): Unit = if(!guiStays(id, column)) {
+def guiShowColumn(id: Int, column: Int): Unit = if(!guiStays(id, column)) {
   val view = guiHandle(id)
   val place = guiPlaceOfColumn(view, column)
   val kept = if(guiMakesFrozen) guiFrozenDots(id) else 0
@@ -2276,7 +2278,7 @@ private def guiShowColumn(id: Int, column: Int): Unit = if(!guiStays(id, column)
   }
 }
 
-private def backendRows(id: Int): Unit = if(guiMakesRows()) {
+def backendRows(id: Int): Unit = if(guiMakesRows()) {
   val pool = poolPush()
   val view = guiHandle(id)
   guiMuted += 1
@@ -2326,7 +2328,7 @@ private def backendRows(id: Int): Unit = if(guiMakesRows()) {
 // looks like is painted here.
 
 // What AppKit asks and tells about them
-private def guiTellTiles(cls: Long): Unit = {
+def guiTellTiles(cls: Long): Unit = {
   val asked = __lasting("llll>l", (self: Long, name: Long, view: Long, what: Long) => {
     val id = guiMarkOf(self, guiMarkOffset)
     if(name == selector("collectionView:numberOfItemsInSection:")) long(guiShownRows(id)) else guiTileFor(id, view, what)
@@ -2346,7 +2348,7 @@ private def guiTellTiles(cls: Long): Unit = {
   guiMethodFor(cls, "collectionView:validateDrop:proposedIndexPath:dropOperation:", "Q@:@@^@^q", __lasting("llllll>l", (self: Long, name: Long, view: Long, drag: Long, place: Long, how: Long) => guiTileOver(guiMarkOf(self, guiMarkOffset), view, drag, place, how)))
 }
 
-private def guiSettleTiles(): Unit = while(guiMakesTiles && guiUnsettled.size() > 0) {
+def guiSettleTiles(): Unit = while(guiMakesTiles && guiUnsettled.size() > 0) {
   val id = guiUnsettled[guiUnsettled.size() - 1]
   guiUnsettled.pop()
   if(guiAlive(id)) {
@@ -2354,7 +2356,7 @@ private def guiSettleTiles(): Unit = while(guiMakesTiles && guiUnsettled.size() 
   }
 }
 
-private def guiMakeTileClasses(): Unit = {
+def guiMakeTileClasses(): Unit = {
   guiTellTiles(guiTargetClass)
   // One tile, which knows its widget, its line and whether it is chosen
   guiTileClass = allocateClass(objcClass("NSView"), "KlassicTile", 0L)
@@ -2421,7 +2423,7 @@ private def guiMakeTileClasses(): Unit = {
   registerClass(guiTilesClass)
 }
 
-private def guiMakeTileView(id: Int): Unit = {
+def guiMakeTileView(id: Int): Unit = {
   if(guiTilesClass == 0L) {
     guiMakeTileClasses()
   }
@@ -2451,7 +2453,7 @@ private def guiMakeTileView(id: Int): Unit = {
 
 // AppKit would spread the tiles of a line over its whole width. What is left goes
 // to the right of them instead, but for the room of a scroll bar.
-private def guiFitTiles(id: Int): Unit = {
+def guiFitTiles(id: Int): Unit = {
   val wide = guiNearest(sendForExtent(guiOuter(id), selector("contentSize")).width) - 12
   val step = guiTileWide(id) + 8
   val left = guiMost(wide + 8, 0) % step
@@ -2461,7 +2463,7 @@ private def guiFitTiles(id: Int): Unit = {
 }
 
 // Paint all tiles again that are seen.
-private def guiTilesAgain(id: Int): Unit = {
+def guiTilesAgain(id: Int): Unit = {
   val pool = poolPush()
   val items = guiGet(guiHandle(id), "visibleItems")
   mutable left = guiGet(items, "count")
@@ -2472,10 +2474,10 @@ private def guiTilesAgain(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiTilePath(line: Int): Long = sendAA(objcClass("NSIndexPath"), selector("indexPathForItem:inSection:"), long(line), 0L)
+def guiTilePath(line: Int): Long = sendAA(objcClass("NSIndexPath"), selector("indexPathForItem:inSection:"), long(line), 0L)
 
 // The tile at `path`: one that has gone out of view, or a new one.
-private def guiTileFor(id: Int, view: Long, path: Long): Long = {
+def guiTileFor(id: Int, view: Long, path: Long): Long = {
   val item = sendAA(view, selector("makeItemWithIdentifier:forIndexPath:"), guiString("tile"), path)
   val line = int(guiGet(path, "item"))
   val tile = guiGet(item, "view")
@@ -2488,26 +2490,26 @@ private def guiTileFor(id: Int, view: Long, path: Long): Long = {
   item
 }
 
-private def guiTileFrame(id: Int, line: Int): GuiFrame = sendAAForFrame(guiHandle(id), selector("frameForItemAtIndex:"), long(line), 0L)
+def guiTileFrame(id: Int, line: Int): GuiFrame = sendAAForFrame(guiHandle(id), selector("frameForItemAtIndex:"), long(line), 0L)
 
-private def backendTilePlace(id: Int, line: Int): (Int, Int) = {
+def backendTilePlace(id: Int, line: Int): (Int, Int) = {
   val frame = guiTileFrame(id, line)
   (guiNearest(frame.x), guiNearest(frame.y))
 }
 
 // The line of the tile at a place of the window, or -1
-private def guiTileUnder(view: Long, spot: GuiSpot): Int = {
+def guiTileUnder(view: Long, spot: GuiSpot): Int = {
   val path = sendP(view, selector("indexPathForItemAtPoint:"), sendPAForSpot(view, selector("convertPoint:fromView:"), spot, 0L))
   if(path == 0L) -1 else int(guiGet(path, "item"))
 }
 
-private def guiOnTileTick(id: Int, view: Long, line: Int, event: Long): Boolean = guiCheckable[id] && {
+def guiOnTileTick(id: Int, view: Long, line: Int, event: Long): Boolean = guiCheckable[id] && {
   val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)
   val frame = guiTileFrame(id, line)
   spot.x < frame.x + 28.0 && spot.y < frame.y + 28.0
 }
 
-private def guiChosenTiles(id: Int): Array<Int> = {
+def guiChosenTiles(id: Int): Array<Int> = {
   val pool = poolPush()
   val paths = guiGet(guiGet(guiHandle(id), "selectionIndexPaths"), "allObjects")
   val chosen = Array#new(guiShownRows(id), false)
@@ -2531,7 +2533,7 @@ private def guiChosenTiles(id: Int): Array<Int> = {
   lines
 }
 
-private def guiChooseTiles(id: Int, lines: Array<Int>): Unit = {
+def guiChooseTiles(id: Int, lines: Array<Int>): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   // It has to know of new tiles before they can be chosen.
@@ -2549,7 +2551,7 @@ private def guiChooseTiles(id: Int, lines: Array<Int>): Unit = {
 }
 
 // Whether what is dragged can be dropped among tiles. It goes between two of them.
-private def guiTileOver(id: Int, view: Long, drag: Long, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
+def guiTileOver(id: Int, view: Long, drag: Long, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
   val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(drag, selector("draggingLocation")), 0L)
   val line = guiTileGap(id, guiNearest(spot.x), guiNearest(spot.y))
   __pokeWord(place, guiTilePath(line))
@@ -2559,7 +2561,7 @@ private def guiTileOver(id: Int, view: Long, drag: Long, place: Long, how: Long)
   guiOneLong(guiDragOver(id, line)) * 16L
 }
 
-private def guiPaintTile(id: Int, line: Int, chosen: Boolean): Unit = {
+def guiPaintTile(id: Int, line: Int, chosen: Boolean): Unit = {
   val pool = poolPush()
   val wide = guiTileWide(id)
   val tall = guiTileTall(id)
@@ -2598,11 +2600,11 @@ private def guiPaintTile(id: Int, line: Int, chosen: Boolean): Unit = {
 
 // Messages that wait until the user has said whether the program may show any,
 // and what tells that the user has.
-private val guiNotices: Array<(String, String)> = Array#empty()
-private mutable guiAnswered = 0L
-private mutable guiMayNotify = false
+val guiNotices: Array<(String, String)> = Array#empty()
+mutable guiAnswered = 0L
+mutable guiMayNotify = false
 
-private def backendNotify(id: Int, title: String, detail: String): Unit = if(guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") != 0L) {
+def backendNotify(id: Int, title: String, detail: String): Unit = if(guiGet(guiGet(objcClass("NSBundle"), "mainBundle"), "bundleIdentifier") != 0L) {
   guiNotices.push((title, detail))
   if(guiAnswered == 0L) {
     guiAskToNotify()
@@ -2621,12 +2623,12 @@ private def backendNotify(id: Int, title: String, detail: String): Unit = if(gui
   }
 }
 
-private def guiNoticeCenter(): Long = guiGet(objcClass("UNUserNotificationCenter"), "currentNotificationCenter")
+def guiNoticeCenter(): Long = guiGet(objcClass("UNUserNotificationCenter"), "currentNotificationCenter")
 
 // The answer comes to a block and in another thread, where nothing written in
 // Klassic can run. So the block does nothing, and the system tells whether it
 // has run.
-private def guiAskToNotify(): Unit = {
+def guiAskToNotify(): Unit = {
   val pool = poolPush()
   dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", 1)
   // A block: its class, BLOCK_IS_GLOBAL, its function and its description, which
@@ -2645,7 +2647,7 @@ private def guiAskToNotify(): Unit = {
   poolPop(pool)
 }
 
-private def guiShowNotices(): Unit = {
+def guiShowNotices(): Unit = {
   val pool = poolPush()
   mutable at = 0
   while(at < guiNotices.size()) {
@@ -2668,9 +2670,9 @@ private def guiShowNotices(): Unit = {
 // ---- rows that the user drags. What travels is only a mark: which row it is
 // stands in this program.
 
-private val guiRowMark = "org.klassic.row"
+val guiRowMark = "org.klassic.row"
 
-private def backendDrags(from: Int, into: Int): Unit = {
+def backendDrags(from: Int, into: Int): Unit = {
   val pool = poolPush()
   guiSet(guiHandle(into), "registerForDraggedTypes:", sendA(objcClass("NSArray"), selector("arrayWithObject:"), guiString(guiRowMark)))
   poolPop(pool)
@@ -2678,7 +2680,7 @@ private def backendDrags(from: Int, into: Int): Unit = {
 
 // What AppKit takes along for a row or a node, or 0 if it cannot be dragged. It
 // asks for every chosen one; the one under the pointer is meant.
-private def guiRowDragged(id: Int, line: Int): Long = {
+def guiRowDragged(id: Int, line: Int): Long = {
   val view = guiHandle(id)
   val alone = guiIsTree(guiKind(id)) || guiIsTiles(id) || guiGet(view, "numberOfSelectedRows") <= 1L || sendA(view, selector("isRowSelected:"), long(line)) % 256L == 0L
   if((alone || line == guiLineUnder(view, guiGet(guiApplication, "currentEvent"))) && guiDragBegins(id, line)) {
@@ -2688,13 +2690,13 @@ private def guiRowDragged(id: Int, line: Int): Long = {
   } else 0L
 }
 
-private def guiLineUnder(view: Long, event: Long): Int = if(event == 0L) -1
+def guiLineUnder(view: Long, event: Long): Int = if(event == 0L) -1
   else if(guiMakesTiles && guiIsA(view, "KlassicTiles")) guiTileUnder(view, sendForSpot(event, selector("locationInWindow")))
   else int(sendP(view, selector("rowAtPoint:"), sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)))
 
 // Whether what is dragged can be dropped there, as 1 or 0. It goes between the
 // rows of a table, and onto a node of a tree.
-private def guiRowOver(id: Int, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
+def guiRowOver(id: Int, place: Long, how: Long): Long = if(id < 0 || !guiAlive(id) || guiDragFrom < 0) 0L else {
   val view = guiHandle(id)
   if(guiIsTree(guiKind(id))) {
     // NSOutlineViewDropOnItemIndex
@@ -2711,15 +2713,15 @@ private def guiRowOver(id: Int, place: Long, how: Long): Long = if(id < 0 || !gu
 
 // ---- files from other programs
 
-private def backendTakeFiles(id: Int): Unit = {
+def backendTakeFiles(id: Int): Unit = {
   val pool = poolPush()
   guiSet(guiGet(guiHandle(id), "contentView"), "registerForDraggedTypes:", sendA(objcClass("NSArray"), selector("arrayWithObject:"), guiString("public.file-url")))
   poolPop(pool)
 }
 
-private def backendLeaveFiles(id: Int): Unit = guiSay0(guiHandle(id), "unregisterDraggedTypes")
+def backendLeaveFiles(id: Int): Unit = guiSay0(guiHandle(id), "unregisterDraggedTypes")
 
-private def guiFilesIn(board: Long): List<String> = {
+def guiFilesIn(board: Long): List<String> = {
   val paths: Array<String> = Array#empty()
   val kinds = sendA(objcClass("NSArray"), selector("arrayWithObject:"), objcClass("NSURL"))
   val urls = sendAA(board, selector("readObjectsForClasses:options:"), kinds, 0L)
@@ -2735,9 +2737,9 @@ private def guiFilesIn(board: Long): List<String> = {
   Array#toList(paths)
 }
 
-private def guiIndexSet(at: Int): Long = sendA(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(at))
+def guiIndexSet(at: Int): Long = sendA(objcClass("NSIndexSet"), selector("indexSetWithIndex:"), long(at))
 
-private def backendRow(id: Int, line: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else {
+def backendRow(id: Int, line: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else {
   val pool = poolPush()
   val columns = sendAA(objcClass("NSIndexSet"), selector("indexSetWithIndexesInRange:"), 0L, long(guiHeads[id].size()))
   sendAA(guiHandle(id), selector("reloadDataForRowIndexes:columnIndexes:"), guiIndexSet(line), columns)
@@ -2747,7 +2749,7 @@ private def backendRow(id: Int, line: Int): Unit = if(guiIsTiles(id)) guiTilesAg
 // A cell with `text`: one that has gone out of view, or a new one. A new one is
 // wide, and shrinks to its column: were it narrower than what stands before its
 // text, the text would be moved.
-private def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, line: Int, row: Int, column: Int, sign: (String, Int)): Long = {
+def guiLabelView(id: Int, view: Long, name: String, text: String, right: Boolean, line: Int, row: Int, column: Int, sign: (String, Int)): Long = {
   val identifier = guiString(name)
   val old = sendAA(view, selector("makeViewWithIdentifier:owner:"), identifier, 0L)
   val cell = if(old != 0L) old else {
@@ -2823,7 +2825,7 @@ private def guiLabelView(id: Int, view: Long, name: String, text: String, right:
 
 // The arrow of a node, as the system makes them; answers how far what follows it
 // goes in.
-private def guiShowArrow(id: Int, cell: Long, line: Int, column: Int, height: Double): Double = if(column != 0) 0.0 else {
+def guiShowArrow(id: Int, cell: Long, line: Int, column: Int, height: Double): Double = if(column != 0) 0.0 else {
   val arrow = guiArrowOf(id, line)
   mutable button = sendA(cell, selector("viewWithTag:"), 7003L)
   if(button == 0L) {
@@ -2851,7 +2853,7 @@ private def guiShowArrow(id: Int, cell: Long, line: Int, column: Int, height: Do
 // The bar of a cell beside its share: a view with another one in it, whose layers
 // have the colors. It is the second view of the cell, behind the text. Its edge is
 // only seen in a chosen row, which has the color of the bar.
-private def guiShowShare(id: Int, cell: Long, share: String, left: Double, bounds: GuiFrame): Unit = {
+def guiShowShare(id: Int, cell: Long, share: String, left: Double, bounds: GuiFrame): Unit = {
   if(guiGet(guiGet(cell, "subviews"), "count") < 2L) {
     val made = guiNew("NSView")
     val part = guiNew("NSView")
@@ -2881,7 +2883,7 @@ private def guiShowShare(id: Int, cell: Long, share: String, left: Double, bound
 
 // A check box in a cell, which is made for the first one: that of the row, or that
 // of a column with check boxes. No other views in a cell have these numbers.
-private def guiShowTick(id: Int, cell: Long, tag: Long, name: String, checked: Boolean, enabled: Boolean, left: Double, height: Double): Unit = {
+def guiShowTick(id: Int, cell: Long, tag: Long, name: String, checked: Boolean, enabled: Boolean, left: Double, height: Double): Unit = {
   mutable box = sendA(cell, selector("viewWithTag:"), tag)
   if(box == 0L) {
     box = guiNew("NSButton")
@@ -2906,16 +2908,16 @@ private def guiShowTick(id: Int, cell: Long, tag: Long, name: String, checked: B
 
 // The width of a list beside pages that shows only icons: 16 at each side belong
 // to the style of the table and 8 to the space between columns.
-private def backendSideWidth(): Int = 60
+def backendSideWidth(): Int = 60
 
-private def backendNarrow(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
+def backendNarrow(id: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
-private def backendCheckable(id: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else guiSay0(guiHandle(id), "reloadData")
+def backendCheckable(id: Int): Unit = if(guiIsTiles(id)) guiTilesAgain(id) else guiSay0(guiHandle(id), "reloadData")
 
-private def backendCellKind(id: Int, column: Int): Unit = guiSay0(guiHandle(id), "reloadData")
+def backendCellKind(id: Int, column: Int): Unit = guiSay0(guiHandle(id), "reloadData")
 
 // The icon of a cell, in a view that is made for the first one.
-private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, height: Double): Unit = if(guiMakesRows()) {
+def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, height: Double): Unit = if(guiMakesRows()) {
   val (name, color) = sign
   mutable view = guiGet(cell, "imageView")
   if(view == 0L && name != "") {
@@ -2933,13 +2935,13 @@ private def guiShowSign(id: Int, cell: Long, sign: (String, Int), left: Double, 
   }
 }
 
-private def guiCellView(id: Int, table: Long, column: Long, line: Int): Long = {
+def guiCellView(id: Int, table: Long, column: Long, line: Int): Long = {
   val at = guiColumnNumber(column)
   val kind = guiKindIn(id, line, at)
   guiLabelView(id, table, (if(kind == guiTickCells) "tick" else if(kind == guiBarCells) "bar" else "cell") + "#{at}", guiCellWords(id, line, at), kind == guiBarCells || at < guiEnds[id].size() && guiEnds[id][at], line, guiRowAt(id, line), at, guiCellSign(id, line, at))
 }
 
-private def backendChoose(id: Int): Unit = {
+def backendChoose(id: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   val kind = guiKind(id)
@@ -2980,7 +2982,7 @@ private def backendChoose(id: Int): Unit = {
 }
 
 // The lines that are chosen in the view.
-private def guiViewLines(id: Int): Array<Int> = if(guiIsTiles(id)) guiChosenTiles(id) else {
+def guiViewLines(id: Int): Array<Int> = if(guiIsTiles(id)) guiChosenTiles(id) else {
   val lines: Array<Int> = Array#empty()
   val chosen = guiGet(guiHandle(id), "selectedRowIndexes")
   mutable left = guiGet(chosen, "count")
@@ -2996,7 +2998,7 @@ private def guiViewLines(id: Int): Array<Int> = if(guiIsTiles(id)) guiChosenTile
 // ---- a cell being edited: a text field over it
 
 // Open a menu below a cell.
-private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
+def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   val cell = if(guiIsTiles(id)) guiTileFrame(id, line) else {
@@ -3010,21 +3012,21 @@ private def backendOpenMenu(menu: Int, id: Int, line: Int, column: Int): Unit = 
 }
 
 // Open the menu of button `id` below it.
-private def backendDropMenu(menu: Int, id: Int): Unit = {
+def backendDropMenu(menu: Int, id: Int): Unit = {
   val pool = poolPush()
   val button = guiHandle(id)
   sendAPA(guiHandle(menu), selector("popUpMenuPositioningItem:atLocation:inView:"), 0L, GuiSpot { x = 0.0; y = sendForFrame(button, selector("bounds")).height + 4.0 }, button)
   poolPop(pool)
 }
 
-private def guiEditCell(id: Int, line: Int, column: Int): Unit = if(line >= 0 && column >= 0 && line < guiShownRows(id)) {
+def guiEditCell(id: Int, line: Int, column: Int): Unit = if(line >= 0 && column >= 0 && line < guiShownRows(id)) {
   guiCloseEditor(id, true)
   if(!guiOfferChoices(id, line, column)) {
     guiOpenField(id, line, column)
   }
 }
 
-private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
+def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   val pool = poolPush()
   val view = guiHandle(id)
   guiSet(view, "scrollRowToVisible:", long(line))
@@ -3045,7 +3047,7 @@ private def guiOpenField(id: Int, line: Int, column: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiCloseEditor(id: Int, keeps: Boolean): Unit = if(guiLongs[id][hEditor] != 0L) {
+def guiCloseEditor(id: Int, keeps: Boolean): Unit = if(guiLongs[id][hEditor] != 0L) {
   val field = guiLongs[id][hEditor]
   guiLongs[id][hEditor] = 0L
   val text = guiUtf8(guiGet(field, "stringValue"))
@@ -3064,7 +3066,7 @@ private def guiCloseEditor(id: Int, keeps: Boolean): Unit = if(guiLongs[id][hEdi
 
 // A key in a field, as the command AppKit makes of it; 1 for one that is
 // dealt with here.
-private def guiEditorKey(id: Int, command: Long): Long = {
+def guiEditorKey(id: Int, command: Long): Long = {
   val editing = guiLongs[id][hEditor] != 0L
   if(editing) {
     val line = guiInts[id][pCellRow]
@@ -3094,7 +3096,7 @@ private def guiEditorKey(id: Int, command: Long): Long = {
 
 // The number in the field of `id` as far as it is one. When the user is done
 // with it, the field shows what was taken.
-private def guiTakeNumber(id: Int, done: Boolean): Unit = {
+def guiTakeNumber(id: Int, done: Boolean): Unit = {
   val text = trim(guiUtf8(guiGet(guiHandle(id), "stringValue")))
   if(String#isInt(text)) {
     val wanted = String#parseInt(text)
@@ -3109,7 +3111,7 @@ private def guiTakeNumber(id: Int, done: Boolean): Unit = {
   }
 }
 
-private def guiStepNumber(id: Int, wanted: Int): Unit = {
+def guiStepNumber(id: Int, wanted: Int): Unit = {
   val taken = guiBetween(wanted, guiInts[id][pLow], guiInts[id][pHigh])
   guiMoved(id, taken)
   backendSetValue(id)
@@ -3117,7 +3119,7 @@ private def guiStepNumber(id: Int, wanted: Int): Unit = {
 
 // ---- trees: a number object stands for each node
 
-private def guiMakeTree(id: Int): Unit = {
+def guiMakeTree(id: Int): Unit = {
   while(guiNodes.size() <= id) {
     guiNodes.push(Array#empty())
   }
@@ -3133,31 +3135,31 @@ private def guiMakeTree(id: Int): Unit = {
   guiSet(view, "setColumnAutoresizingStyle:", 1L)
 }
 
-private def guiNodeOf(item: Long): Int = if(item == 0L) -1 else guiSigned(guiGet(item, "intValue"))
+def guiNodeOf(item: Long): Int = if(item == 0L) -1 else guiSigned(guiGet(item, "intValue"))
 
 // Which node is at `place` under `node`, or how many there are for -1; -1 for
 // a place without one.
-private def guiUnderNode(id: Int, node: Int, place: Int): Int = {
+def guiUnderNode(id: Int, node: Int, place: Int): Int = {
   val branch = guiNodesUnder(id, node)
   if(place < 0) branch.size() else if(place < branch.size()) branch[place] else -1
 }
 
-private def guiLateTree(id: Int): Unit = if(!guiContains(guiLateTrees, id)) {
+def guiLateTree(id: Int): Unit = if(!guiContains(guiLateTrees, id)) {
   guiLateTrees.push(id)
 }
 
-private def backendAddNode(id: Int, node: Int): Unit = {
+def backendAddNode(id: Int, node: Int): Unit = {
   val pool = poolPush()
   guiNodes[id].push(send(sendA(objcClass("NSNumber"), selector("numberWithInt:"), long(node)), selector("retain")))
   poolPop(pool)
   guiLateTree(id)
 }
 
-private def backendShowNodes(id: Int): Unit = guiLateTree(id)
-private def backendRemoveNode(id: Int, node: Int): Unit = guiLateTree(id)
-private def backendMoveNode(id: Int, node: Int): Unit = guiLateTree(id)
+def backendShowNodes(id: Int): Unit = guiLateTree(id)
+def backendRemoveNode(id: Int, node: Int): Unit = guiLateTree(id)
+def backendMoveNode(id: Int, node: Int): Unit = guiLateTree(id)
 
-private def backendClearNodes(id: Int): Unit = {
+def backendClearNodes(id: Int): Unit = {
   val old = guiNodes[id]
   guiNodes[id] = Array#empty()
   guiBranches[id] = Array#new(1, Array#empty())
@@ -3169,12 +3171,12 @@ private def backendClearNodes(id: Int): Unit = {
 }
 
 // A tree that is late gets all its titles again.
-private def backendNodeText(id: Int, node: Int): Unit = if(!guiContains(guiLateTrees, id)) {
+def backendNodeText(id: Int, node: Int): Unit = if(!guiContains(guiLateTrees, id)) {
   guiSet(guiHandle(id), "reloadItem:", guiNodes[id][node])
 }
 
 // Its first icon moves the titles of all nodes.
-private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!first) backendNodeText(id, node) else if(!guiContains(guiLateTrees, id)) {
+def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!first) backendNodeText(id, node) else if(!guiContains(guiLateTrees, id)) {
   val pool = poolPush()
   val view = guiHandle(id)
   val rows = sendAA(objcClass("NSIndexSet"), selector("indexSetWithIndexesInRange:"), 0L, guiGet(view, "numberOfRows"))
@@ -3182,13 +3184,13 @@ private def backendNodeSign(id: Int, node: Int, first: Boolean): Unit = if(!firs
   poolPop(pool)
 }
 
-private def backendExpand(id: Int, node: Int): Unit = {
+def backendExpand(id: Int, node: Int): Unit = {
   guiFreshTree(id)
   guiSet(guiHandle(id), if(guiOpened[id][node] == 1) "expandItem:" else "collapseItem:", guiNodes[id][node])
 }
 
 // Show the nodes that were added or removed since the last time.
-private def guiFreshTree(id: Int): Unit = if(guiContains(guiLateTrees, id)) {
+def guiFreshTree(id: Int): Unit = if(guiContains(guiLateTrees, id)) {
   guiTakeOut(guiLateTrees, id)
   val pool = poolPush()
   val view = guiHandle(id)
@@ -3208,13 +3210,13 @@ private def guiFreshTree(id: Int): Unit = if(guiContains(guiLateTrees, id)) {
   poolPop(pool)
 }
 
-private def guiFreshTrees(): Unit = while(guiLateTrees.size() > 0) {
+def guiFreshTrees(): Unit = while(guiLateTrees.size() > 0) {
   guiFreshTree(guiLateTrees[guiLateTrees.size() - 1])
 }
 
 // ---- menus of the program
 
-private def backendMenu(id: Int): Unit = {
+def backendMenu(id: Int): Unit = {
   val pool = poolPush()
   val menu = guiNewMenu(guiTexts[id][tText])
   guiLongs[id][hHandle] = menu
@@ -3234,7 +3236,7 @@ private def backendMenu(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def backendMenuItem(id: Int): Unit = {
+def backendMenuItem(id: Int): Unit = {
   val pool = poolPush()
   val menu = guiHandle(guiInts[id][pParent])
   if(guiIsMenuLine(guiKind(id))) {
@@ -3256,7 +3258,7 @@ private def backendMenuItem(id: Int): Unit = {
 
 // Put the menus of window `id` into the bar, between that of the program and
 // that of the windows. One without menus has those of its owner.
-private def guiShowBar(id: Int): Unit = {
+def guiShowBar(id: Int): Unit = {
   val pool = poolPush()
   guiBarOf = id
   mutable from = id
@@ -3286,7 +3288,7 @@ private def guiShowBar(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiHasMenus(id: Int): Boolean = {
+def guiHasMenus(id: Int): Boolean = {
   val kids = guiKids[id]
   mutable found = false
   mutable at = 0
@@ -3299,7 +3301,7 @@ private def guiHasMenus(id: Int): Boolean = {
 
 // ---- timers
 
-private def backendTimer(id: Int, millis: Int): Long = {
+def backendTimer(id: Int, millis: Int): Long = {
   val pool = poolPush()
   val timer = send(sendDAAAA(objcClass("NSTimer"), selector("timerWithTimeInterval:target:selector:userInfo:repeats:"), double(millis) / 1000.0, guiTargetOf(id), selector("tick:"), 0L, long(guiInts[id][pFlag])), selector("retain"))
   // While the user holds a slider or a menu as well.
@@ -3308,7 +3310,7 @@ private def backendTimer(id: Int, millis: Int): Long = {
   timer
 }
 
-private def backendForget(id: Int): Unit = {
+def backendForget(id: Int): Unit = {
   val pool = poolPush()
   val kind = guiKind(id)
   val handle = guiHandle(id)
@@ -3381,7 +3383,7 @@ private def backendForget(id: Int): Unit = {
 
 // ---- windows
 
-private def guiMakeWindow(id: Int, text: String): Unit = {
+def guiMakeWindow(id: Int, text: String): Unit = {
   val small = guiInts[id][pStyle] == 1
   // NSWindowStyleMaskTitled, -Closable, -Miniaturizable and -Resizable
   val style = if(small) 0L else if(guiInts[id][pValue] >= 0) 3L else 15L
@@ -3408,7 +3410,7 @@ private def guiMakeWindow(id: Int, text: String): Unit = {
 }
 
 // The color of the title bar, which goes on in the toolbar.
-private def guiTop(id: Int): Int = {
+def guiTop(id: Int): Int = {
   val kids = guiKids[id]
   mutable top = guiGround(id)
   mutable at = 0
@@ -3421,11 +3423,11 @@ private def guiTop(id: Int): Int = {
   top
 }
 
-private def backendClosing(id: Int): Unit = ()
+def backendClosing(id: Int): Unit = ()
 
 // ---- icons in the bar of menus
 
-private def backendTray(id: Int): Unit = {
+def backendTray(id: Int): Unit = {
   val pool = poolPush()
   if(guiHandle(id) == 0L) {
     // NSSquareStatusItemLength
@@ -3449,15 +3451,15 @@ private def backendTray(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def backendTrayEnd(id: Int): Unit = guiSet(guiHandle(id), "setVisible:", 0L)
+def backendTrayEnd(id: Int): Unit = guiSet(guiHandle(id), "setVisible:", 0L)
 
-private def backendTrayShown(id: Int): Boolean = true
+def backendTrayShown(id: Int): Boolean = true
 
-private def backendHide(id: Int): Unit = guiSet(guiHandle(id), "orderOut:", 0L)
+def backendHide(id: Int): Unit = guiSet(guiHandle(id), "orderOut:", 0L)
 
 // The user has opened the program again, from the Dock: windows that it has
 // hidden come back if there is no other.
-private def guiReopened(): Unit = if(guiAllHidden()) {
+def guiReopened(): Unit = if(guiAllHidden()) {
   mutable id = 0
   while(id < guiInts.size()) {
     if(guiKind(id) == guiWindowKind && guiAlive(id) && guiInts[id][pValue] < 0) {
@@ -3467,7 +3469,7 @@ private def guiReopened(): Unit = if(guiAllHidden()) {
   }
 }
 
-private def backendShow(id: Int): Unit = {
+def backendShow(id: Int): Unit = {
   val pool = poolPush()
   val window = guiHandle(id)
   val numbers = guiInts[id]
@@ -3497,7 +3499,7 @@ private def backendShow(id: Int): Unit = {
   poolPop(pool)
 }
 
-private def guiShowPopup(id: Int, window: Long): Unit = {
+def guiShowPopup(id: Int, window: Long): Unit = {
   // Below the widget it belongs to, or above it at the end of the screen.
   val anchor = guiOuter(guiInts[id][pColumns])
   val inWindow = sendRAForFrame(anchor, selector("convertRect:toView:"), sendForFrame(anchor, selector("bounds")), 0L)
@@ -3510,10 +3512,10 @@ private def guiShowPopup(id: Int, window: Long): Unit = {
   ()
 }
 
-private def backendModal(id: Int, owner: Int, on: Boolean): Unit = ()
+def backendModal(id: Int, owner: Int, on: Boolean): Unit = ()
 
 // What window `id` waits for, or -1.
-private def guiBlockedBy(id: Int): Int = {
+def guiBlockedBy(id: Int): Int = {
   mutable at = guiInts.size() - 1
   while(at > id && !(guiKind(at) == guiWindowKind && guiAlive(at) && guiInts[at][pValue] == id && guiInts[at][pFlag] == 1)) {
     at -= 1
@@ -3523,7 +3525,7 @@ private def guiBlockedBy(id: Int): Int = {
 
 // The place of window `id`, from the upper left corner of it to the lower left
 // one of the first screen, and how it fills the screen.
-private def backendWhere(id: Int): (Int, Int, Int) = {
+def backendWhere(id: Int): (Int, Int, Int) = {
   val window = guiHandle(id)
   val frame = sendForFrame(window, selector("frame"))
   val hidden = !guiIs(window, "isVisible") || guiIs(window, "isMiniaturized") || (guiGet(window, "styleMask") & 16384L) != 0L
@@ -3531,13 +3533,13 @@ private def backendWhere(id: Int): (Int, Int, Int) = {
 }
 
 // `backendShow` puts it there.
-private def backendPut(id: Int, x: Int, y: Int): Unit = {
+def backendPut(id: Int, x: Int, y: Int): Unit = {
   guiInts[id][pLeft] = x
   guiInts[id][pTop] = y
 }
 
 // Put a window back where it was, if a screen is there.
-private def guiShowAgain(id: Int): Unit = {
+def guiShowAgain(id: Int): Unit = {
   val window = guiHandle(id)
   sendP(window, selector("setFrameTopLeftPoint:"), GuiSpot { x = double(guiInts[id][pLeft]); y = double(guiInts[id][pTop]) })
   if(guiGet(window, "screen") == 0L) {
@@ -3553,9 +3555,9 @@ private def guiShowAgain(id: Int): Unit = {
 }
 
 // Where programs keep what they remember about their user.
-private def backendSettings(): String = if(hasEnv("HOME")) getEnv("HOME") + "/Library/Application Support" else ""
+def backendSettings(): String = if(hasEnv("HOME")) getEnv("HOME") + "/Library/Application Support" else ""
 
-private def backendOpen(target: String, file: Boolean): Boolean = {
+def backendOpen(target: String, file: Boolean): Boolean = {
   val pool = poolPush()
   val url = sendA(objcClass("NSURL"), selector(if(file) "fileURLWithPath:" else "URLWithString:"), guiString(target))
   val opened = url != 0L && (sendA(guiGet(objcClass("NSWorkspace"), "sharedWorkspace"), selector("openURL:"), url) & 255L) != 0L
@@ -3563,7 +3565,7 @@ private def backendOpen(target: String, file: Boolean): Boolean = {
   opened
 }
 
-private def backendBusy(id: Int): Unit = {
+def backendBusy(id: Int): Unit = {
   val busy = guiInts[id][pFlag] == 1
   guiSet(guiHandle(id), "setIndeterminate:", guiOneLong(busy))
   guiSet(guiHandle(id), if(busy) "startAnimation:" else "stopAnimation:", 0L)
@@ -3572,9 +3574,9 @@ private def backendBusy(id: Int): Unit = {
   }
 }
 // The bar moves by itself.
-private def backendBusyStep(id: Int): Unit = ()
+def backendBusyStep(id: Int): Unit = ()
 
-private def backendState(id: Int, state: String): Unit = {
+def backendState(id: Int, state: String): Unit = {
   val window = guiHandle(id)
   // NSWindowStyleMaskFullScreen
   val full = (guiGet(window, "styleMask") & 16384L) != 0L
@@ -3588,7 +3590,7 @@ private def backendState(id: Int, state: String): Unit = {
   else if(state != "fullscreen" && guiIs(window, "isZoomed") != (state == "maximized")) guiSet(window, "zoom:", 0L)
 }
 
-private def backendStep(wait: Boolean): Unit = {
+def backendStep(wait: Boolean): Unit = {
   val pool = poolPush()
   guiFreshTrees()
   guiStepping += 1
@@ -3618,7 +3620,7 @@ private def backendStep(wait: Boolean): Unit = {
 
 // Take one event and hand it out; whether there was one. With `wait`, sleep
 // until there is.
-private def guiNextEvent(wait: Boolean): Boolean = {
+def guiNextEvent(wait: Boolean): Boolean = {
   val until = if(wait) guiGet(objcClass("NSDate"), "distantFuture") else 0L
   guiBlocked = wait
   val event = sendAAAA(guiApplication, selector("nextEventMatchingMask:untilDate:inMode:dequeue:"), -1L, until, guiString("kCFRunLoopDefaultMode"), 1L)
@@ -3632,7 +3634,7 @@ private def guiNextEvent(wait: Boolean): Boolean = {
 
 // End the sleep of `guiNextEvent`: AppKit has called a function here from
 // inside of it, which leaves no event.
-private def guiWake(): Unit = if(guiBlocked) {
+def guiWake(): Unit = if(guiBlocked) {
   guiBlocked = false
   // NSEventTypeApplicationDefined
   val event = sendWake(objcClass("NSEvent"), selector("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15L, GuiSpot { x = 0.0; y = 0.0 }, 0L, 0.0, 0L, 0L, int16(0), 0L, 0L)
@@ -3642,7 +3644,7 @@ private def guiWake(): Unit = if(guiBlocked) {
 
 // Run the handlers of what has happened so far, while the user holds a slider
 // or the frame of a window, or has a menu open.
-private def guiCatchUp(): Unit = if(guiStepping > 0 && guiDelivering == 0) {
+def guiCatchUp(): Unit = if(guiStepping > 0 && guiDelivering == 0) {
   guiDelivering += 1
   guiDeliver()
   guiPaint()
@@ -3653,13 +3655,13 @@ private def guiCatchUp(): Unit = if(guiStepping > 0 && guiDelivering == 0) {
 // ---- what AppKit tells
 
 // The window of this library that `window` is, or -1.
-private def guiWindowOf(window: Long): Int = {
+def guiWindowOf(window: Long): Int = {
   val delegate = if(window == 0L) 0L else guiGet(window, "delegate")
   if(guiIsA(delegate, "KlassicTarget")) guiMarkOf(delegate, guiMarkOffset) else -1
 }
 
 // The widget that `view` belongs to, or -1.
-private def guiWidgetOf(view: Long): Int = {
+def guiWidgetOf(view: Long): Int = {
   mutable found = -1
   mutable at = view
   while(at != 0L && found < 0) {
@@ -3686,7 +3688,7 @@ private def guiWidgetOf(view: Long): Int = {
   found
 }
 
-private def guiFocusNow(): Int = {
+def guiFocusNow(): Int = {
   val window = guiGet(guiApplication, "keyWindow")
   val first = if(window == 0L) 0L else guiGet(window, "firstResponder")
   if(first == 0L || !guiIsA(first, "NSView")) -1 else {
@@ -3695,7 +3697,7 @@ private def guiFocusNow(): Int = {
   }
 }
 
-private def guiHearFocus(): Unit = {
+def guiHearFocus(): Unit = {
   val now = guiFocusNow()
   val last = guiFocusKnown
   if(now != last) {
@@ -3709,9 +3711,9 @@ private def guiHearFocus(): Unit = {
   }
 }
 
-private def guiMods(flags: Long): Int = (if((flags & 131072L) != 0L) guiShiftKey else 0) + (if((flags & 1048576L) != 0L) guiControlKey else 0) + (if((flags & 524288L) != 0L) guiAltKey else 0)
+def guiMods(flags: Long): Int = (if((flags & 131072L) != 0L) guiShiftKey else 0) + (if((flags & 1048576L) != 0L) guiControlKey else 0) + (if((flags & 524288L) != 0L) guiAltKey else 0)
 
-private def guiKeyName(event: Long): String = {
+def guiKeyName(event: Long): String = {
   val text = guiGet(event, "charactersIgnoringModifiers")
   if(guiGet(text, "length") == 0L) "" else {
     val code = int(sendA(text, selector("characterAtIndex:"), 0L) & 65535L)
@@ -3733,7 +3735,7 @@ private def guiKeyName(event: Long): String = {
 }
 
 // The character a menu item has for a key.
-private def guiKeySign(key: String): Long = {
+def guiKeySign(key: String): Long = {
   mutable codes = guiKeyCodes
   mutable names = guiKeyNames
   mutable found = 0
@@ -3757,18 +3759,18 @@ private def guiKeySign(key: String): Long = {
 }
 
 // Whether the letters that are being typed are not final, as in Japanese.
-private def guiComposing(window: Long): Boolean = {
+def guiComposing(window: Long): Boolean = {
   val first = guiGet(window, "firstResponder")
   guiIsA(first, "NSTextView") && guiIs(first, "hasMarkedText")
 }
 
 // The commands of the keys that every program knows.
-private def guiStandardKey(mods: Int, key: String): String = if(mods == guiControlKey) {
+def guiStandardKey(mods: Int, key: String): String = if(mods == guiControlKey) {
   if(key == "X") "cut:" else if(key == "C") "copy:" else if(key == "V") "paste:" else if(key == "A") "selectAll:" else if(key == "Z") "undo:" else ""
 } else if(mods == guiControlKey + guiShiftKey && key == "Z") "redo:" else ""
 
 // Say where Tab leads from each widget; AppKit would go by their places.
-private def guiLinkStops(id: Int): Unit = {
+def guiLinkStops(id: Int): Unit = {
   val stops = guiStopsOf(id)
   mutable at = 0
   while(at < stops.size()) {
@@ -3777,7 +3779,7 @@ private def guiLinkStops(id: Int): Unit = {
   }
 }
 
-private def backendTab(id: Int, by: Int): Unit = {
+def backendTab(id: Int, by: Int): Unit = {
   guiLinkStops(id)
   // While a field has the keyboard it is really the editor of the window that has
   // it, from which no way leads on.
@@ -3788,7 +3790,7 @@ private def backendTab(id: Int, by: Int): Unit = {
   else guiSet(window, if(by > 0) "selectNextKeyView:" else "selectPreviousKeyView:", 0L)
 }
 
-private def guiKeyDown(id: Int, event: Long): Boolean = {
+def guiKeyDown(id: Int, event: Long): Boolean = {
   val window = guiHandle(id)
   if(guiComposing(window)) false else {
     val mods = guiMods(guiGet(event, "modifierFlags"))
@@ -3856,7 +3858,7 @@ private def guiKeyDown(id: Int, event: Long): Boolean = {
   }
 }
 
-private def guiHand(event: Long): Unit = {
+def guiHand(event: Long): Unit = {
   val what = guiSigned(guiGet(event, "type"))
   val window = if(what == 15) 0L else guiGet(event, "window")
   val id = guiWindowOf(window)
@@ -3874,7 +3876,7 @@ private def guiHand(event: Long): Unit = {
 }
 
 // The right button in window `id`: open the menu of what is under it.
-private def guiOpenContext(id: Int, event: Long): Boolean = {
+def guiOpenContext(id: Int, event: Long): Boolean = {
   val inside = guiLongs[id][hFrame]
   val spot = sendPAForSpot(inside, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)
   val hit = sendP(inside, selector("hitTest:"), sendPAForSpot(inside, selector("convertPoint:toView:"), spot, guiGet(inside, "superview")))
@@ -3907,7 +3909,7 @@ private def guiOpenContext(id: Int, event: Long): Boolean = {
 }
 
 // The deepest holder in `id` at a place of its surface.
-private def guiDeepest(id: Int, spot: GuiSpot): Int = {
+def guiDeepest(id: Int, spot: GuiSpot): Int = {
   val kids = guiKids[id]
   mutable found = id
   mutable at = 0
@@ -3924,7 +3926,7 @@ private def guiDeepest(id: Int, spot: GuiSpot): Int = {
 }
 
 // AppKit asks about widget `id`, or about the program with -1.
-private def guiAsked(id: Int, name: Long, sender: Long): Long = if(name == selector("numberOfRowsInTableView:")) long(guiShownRows(id))
+def guiAsked(id: Int, name: Long, sender: Long): Long = if(name == selector("numberOfRowsInTableView:")) long(guiShownRows(id))
   else if(name == selector("validateMenuItem:")) guiOneLong(id < 0 || (guiInts[id][pEnabled] == 1 && guiBlockedBy(guiOwner(id)) < 0))
   else if(name == selector("windowShouldClose:")) {
     guiRaise(id, aMain)
@@ -3944,7 +3946,7 @@ private def guiAsked(id: Int, name: Long, sender: Long): Long = if(name == selec
 
 // The user ends the program: every window is asked to close. One that hides
 // instead does not keep the program.
-private def guiLeave(): Unit = {
+def guiLeave(): Unit = {
   guiLeaving = true
   mutable id = 0
   while(id < guiInts.size()) {
@@ -3957,7 +3959,7 @@ private def guiLeave(): Unit = {
 }
 
 // AppKit tells of something that happened to widget `id`.
-private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == selector("catchUp:")) guiCatchUp()
+def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == selector("catchUp:")) guiCatchUp()
   else if(name == selector("leave:")) guiLeave()
   else if(name == selector("themeChanged:")) {
     guiThemeStale = true
@@ -4018,7 +4020,7 @@ private def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == select
     }
   }
 
-private def guiWindowResized(id: Int): Unit = {
+def guiWindowResized(id: Int): Unit = {
   val extent = sendForFrame(guiLongs[id][hFrame], selector("frame"))
   val wide = guiNearest(extent.width)
   val tall = guiNearest(extent.height)
@@ -4034,7 +4036,7 @@ private def guiWindowResized(id: Int): Unit = {
 }
 
 // A double click in a table or a tree
-private def guiDoubled(id: Int, kind: Int): Unit = {
+def guiDoubled(id: Int, kind: Int): Unit = {
   val row = int(guiGet(guiHandle(id), "clickedRow"))
   if(row >= 0) {
     if(guiIsTree(kind)) guiRaise(id, aActivate)
@@ -4044,7 +4046,7 @@ private def guiDoubled(id: Int, kind: Int): Unit = {
 }
 
 // A control has been used, or an item of a menu chosen.
-private def guiActed(id: Int, kind: Int): Unit = {
+def guiActed(id: Int, kind: Int): Unit = {
   val handle = guiHandle(id)
   if(guiSearches(id)) {
     // Not told yet that it is empty
@@ -4075,10 +4077,10 @@ private def guiActed(id: Int, kind: Int): Unit = {
   } else guiRaise(id, aMain)
 }
 
-private def guiButtonName(number: Long): String = if(number == 0L) "left" else if(number == 2L) "middle" else if(number == 1L) "right" else ""
+def guiButtonName(number: Long): String = if(number == 0L) "left" else if(number == 2L) "middle" else if(number == 1L) "right" else ""
 
 // The mouse on a view that this library paints.
-private def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
+def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
   val kind = guiKind(id)
   val what = guiSigned(guiGet(event, "type"))
   val spot = sendPAForSpot(view, selector("convertPoint:fromView:"), sendForSpot(event, selector("locationInWindow")), 0L)
@@ -4123,7 +4125,7 @@ private def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
 }
 
 // Steps of a wheel, or what a trackpad adds up to.
-private def guiWheel(id: Int, view: Long, event: Long, x: Int, y: Int, mods: Int): Unit = {
+def guiWheel(id: Int, view: Long, event: Long, x: Int, y: Int, mods: Int): Unit = {
   val turn = sendForDouble(event, selector("scrollingDeltaY"))
   if(guiIs(event, "hasPreciseScrollingDeltas")) {
     guiInts[id][pWheel] += guiNearest(turn * 10.0)
@@ -4140,21 +4142,21 @@ private def guiWheel(id: Int, view: Long, event: Long, x: Int, y: Int, mods: Int
 // ---- dialogs and the clipboard
 
 // The library's own dialogs ask.
-private def backendAsk(owner: Int, message: String, detail: String, wrong: Boolean, yes: String, no: String): Int = -1
+def backendAsk(owner: Int, message: String, detail: String, wrong: Boolean, yes: String, no: String): Int = -1
 
 // ---- printing
 
 // How to print; what is drawn on the pages; the size of the paper in points;
 // and what the system calls them.
-private mutable guiPrintInfo = 0L
-private mutable guiPages: Array<Array<guiShape>> = Array#empty()
-private mutable guiPaperWide = 0.0
-private mutable guiPaperTall = 0.0
-private mutable guiPrintTitle = ""
+mutable guiPrintInfo = 0L
+mutable guiPages: Array<Array<guiShape>> = Array#empty()
+mutable guiPaperWide = 0.0
+mutable guiPaperTall = 0.0
+mutable guiPrintTitle = ""
 
-private def guiConstant(name: String): Long = __peekWord(dlsym(-2L, name))
+def guiConstant(name: String): Long = __peekWord(dlsym(-2L, name))
 
-private def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
+def backendPrintBegin(owner: Int, title: String, file: String): (Int, Int) = {
   val pool = poolPush()
   // `copy` leaves an object that has to be released.
   guiPrintInfo = guiGet(guiGet(objcClass("NSPrintInfo"), "sharedPrintInfo"), "copy")
@@ -4187,12 +4189,12 @@ private def backendPrintBegin(owner: Int, title: String, file: String): (Int, In
 }
 
 // The system asks for the pages it wants once all of them are known.
-private def backendPrintPage(id: Int, page: Int): Boolean = {
+def backendPrintPage(id: Int, page: Int): Boolean = {
   guiPages.push(guiShapesOf(id))
   true
 }
 
-private def guiPaintPages(): Unit = {
+def guiPaintPages(): Unit = {
   val pool = poolPush()
   mutable page = 0
   while(page < guiPages.size()) {
@@ -4213,7 +4215,7 @@ private def guiPaintPages(): Unit = {
   poolPop(pool)
 }
 
-private def backendPrintEnd(good: Boolean): Boolean = {
+def backendPrintEnd(good: Boolean): Boolean = {
   val pool = poolPush()
   mutable sent = false
   if(good && guiPages.size() > 0) {
@@ -4242,7 +4244,7 @@ private def backendPrintEnd(good: Boolean): Boolean = {
   sent
 }
 
-private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
+def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array<String>)>, name: String): List<String> = {
   val pool = poolPush()
   val panel = guiGet(objcClass(if(what == guiSaveFile) "NSSavePanel" else "NSOpenPanel"), if(what == guiSaveFile) "savePanel" else "openPanel")
   val endings = guiGet(objcClass("NSMutableArray"), "array")
@@ -4288,14 +4290,14 @@ private def backendChooseFile(owner: Int, what: Int, kinds: Array<(String, Array
   Array#toList(found)
 }
 
-private def backendClipboard(): String = {
+def backendClipboard(): String = {
   val pool = poolPush()
   val text = guiUtf8(sendA(guiGet(objcClass("NSPasteboard"), "generalPasteboard"), selector("stringForType:"), guiString("public.utf8-plain-text")))
   poolPop(pool)
   text
 }
 
-private def backendSetClipboard(text: String): Unit = {
+def backendSetClipboard(text: String): Unit = {
   val pool = poolPush()
   val board = guiGet(objcClass("NSPasteboard"), "generalPasteboard")
   guiGet(board, "clearContents")

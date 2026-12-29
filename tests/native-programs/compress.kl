@@ -11,7 +11,7 @@ println(unzlib(zlib(bytes)) == bytes)
 println(inflate(deflate(bytes)) == bytes)
 
 // Nothing, one byte, a long run, and bytes in no order.
-val run: Array<Byte> = Array#new(100000, 7BY)
+val run: Array<Byte> = Array#new(100000, 7B)
 val mixed: Array<Byte> = Array#empty()
 mutable state = 1L
 while(mixed.size() < 100000) {

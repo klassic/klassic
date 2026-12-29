@@ -1,7 +1,7 @@
 // ---------- Linux and macOS ---------------------------------------------------------
 
 // The addresses of the name servers that this machine asks.
-private def dnsServers(): List<String> = {
+def dnsServers(): List<String> = {
   val found: Array<String> = Array#empty()
   if(FileOutput#exists("/etc/resolv.conf")) {
     foreach(line in split(FileInput#all("/etc/resolv.conf"), "\n")) {

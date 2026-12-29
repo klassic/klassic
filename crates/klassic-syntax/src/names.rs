@@ -116,8 +116,10 @@ pub struct Names {
     /// The header of a module, `module a.b`.
     pub module: Option<Span>,
     pub imports: Vec<ImportedModule>,
-    /// The names of the file's definitions with `private`.
+    /// The names that are local to this module.
     pub private: Vec<String>,
+    /// The spans of the file's unexported declarations.
+    pub hidden: Vec<Span>,
     /// In the order they stand in. `x` in `Point { x }` is there twice, as the
     /// name of the field and as that of its value.
     words: Vec<Word>,
@@ -136,6 +138,7 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
         module: None,
         imports: Vec::new(),
         private: Vec::new(),
+        hidden: Vec::new(),
         roles: HashMap::new(),
         shorthands: HashMap::new(),
         arms: HashMap::new(),
@@ -157,12 +160,29 @@ pub fn names_of(source: &SourceFile) -> Result<Names, Diagnostic> {
         module: finder.module,
         imports: finder.imports,
         private: finder.private,
+        hidden: finder.hidden,
         words: words_of(&tokens, &finder.roles, &finder.shorthands),
         alternatives: finder.alternatives,
     })
 }
 
 impl Names {
+    /// Whether the surrounding declaration is public. Check `top_level`
+    /// separately, since fields and methods belong to their owner.
+    pub fn is_exported(&self, name: &Name) -> bool {
+        !is_default_name(&name.name)
+            && !name.name.starts_with("__whole_")
+            && !self.hidden.iter().any(|span| {
+                // An exported destructuring declaration can sit inside a
+                // hidden temporary. Its individual bindings have their own spans.
+                if name.kind == NameKind::Variable {
+                    *span == name.declaration
+                } else {
+                    span.start <= name.at.start && name.at.end <= span.end
+                }
+            })
+    }
+
     /// The word `offset` is in or at the end of.
     pub fn word_at(&self, offset: usize) -> Option<&Word> {
         self.words
@@ -279,6 +299,14 @@ fn words_of(
         _ => None,
     };
     (0..tokens.len())
+        .filter(|&index| {
+            !(index == 0
+                || matches!(
+                    tokens[index - 1].kind,
+                    TokenKind::Newline | TokenKind::Semicolon
+                ))
+                || !crate::visibility::is_export(tokens, index)
+        })
         .flat_map(|index| {
             let behind_dot =
                 index > 0 && matches!(tokens[index - 1].kind, TokenKind::Dot) && index > 1;
@@ -392,6 +420,7 @@ struct Finder<'a> {
     module: Option<Span>,
     imports: Vec<ImportedModule>,
     private: Vec<String>,
+    hidden: Vec<Span>,
     /// The words that are neither values nor members.
     roles: HashMap<Span, Role>,
     /// The words that name a field as well as its value.
@@ -409,9 +438,15 @@ impl Finder<'_> {
         let rest = Span::new(span.end.min(scope.end), scope.end);
         self.mark_types(expr);
         match expr {
-            Expr::ModuleHeader { name, private, .. } => {
+            Expr::ModuleHeader {
+                name,
+                private,
+                hidden,
+                ..
+            } => {
                 self.module = (!name.is_empty()).then_some(span);
                 self.private.clone_from(private);
+                self.hidden.clone_from(hidden);
                 self.mark(span, &Role::Import);
             }
             Expr::Import {

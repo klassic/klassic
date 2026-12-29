@@ -2,26 +2,26 @@
 // meanwhile, but its other windows take no input.
 
 // Empty, or the one answer every dialog gives without being shown.
-private val guiScript: Array<Option<String>> = Array#empty()
+val guiScript: Array<Option<String>> = Array#empty()
 
 // For tests, where no user is there: from now on no dialog is shown. With
 // `Some(text)`, `confirm` is true, a file dialog picks `text` and `prompt`
 // answers it; with `None`, each is cancelled.
-def scriptDialogs(answer: Option<String>): Unit = {
+export def scriptDialogs(answer: Option<String>): Unit = {
   while(guiScript.size() > 0) {
     guiScript.pop()
   }
   guiScript.push(answer)
 }
 
-private def guiScripted(): Boolean = guiScript.size() > 0
+def guiScripted(): Boolean = guiScript.size() > 0
 
 // The words the library itself shows, in English or Japanese as the system.
-private def guiSay(english: String, japanese: String): String = if(backendLanguage() == "ja") japanese else english
+def guiSay(english: String, japanese: String): String = if(backendLanguage() == "ja") japanese else english
 
 // Ask with a dialog of this library: true for the button that says `yes`. No
 // button for a `no` that is empty.
-private def guiAsk(owner: Int, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
+def guiAsk(owner: Int, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
   val answers: Array<Boolean> = Array#empty()
   val asked = dialog(Widget { id = owner }, text(Widget { id = owner }), 420)
   val body = row(asked).spacing(16).padding(6)
@@ -47,7 +47,7 @@ private def guiAsk(owner: Int, message: String, detail: String, sign: String, to
   answers.size() > 0
 }
 
-private def guiTell(window: Widget, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
+def guiTell(window: Widget, message: String, detail: String, sign: String, tone: String, yes: String, no: String): Boolean = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   if(guiScripted()) guiScript[0] match {
     case Some(_) => true
@@ -59,35 +59,37 @@ private def guiTell(window: Widget, message: String, detail: String, sign: Strin
   }
 }
 
-// Show a message with a button to close it. `detail` is written below it in
-// smaller type.
-def alert(window: Widget, message: String, detail: String = ""): Unit = {
-  guiTell(window, message, detail, "info", "accent", "OK", "")
-  ()
+export {
+  // Show a message with a button to close it. `detail` is written below it in
+  // smaller type.
+  def alert(window: Widget, message: String, detail: String = ""): Unit = {
+    guiTell(window, message, detail, "info", "accent", "OK", "")
+    ()
+  }
+
+  // The same for something that has gone wrong.
+  def alertError(window: Widget, message: String, detail: String = ""): Unit = {
+    guiTell(window, message, detail, "warning", "danger", "OK", "")
+    ()
+  }
+
+  // Show a message in a corner of the screen, whichever program is in front, and go
+  // on without waiting for the user: for something that has ended in the
+  // background. The system decides whether and for how long it is seen; macOS
+  // shows those of an application (.app) only.
+  def notify(window: Widget, title: String, detail: String = ""): Unit = backendNotify(guiCheckKind(window, guiWindowKind, "a window"), title, detail)
+
+  // Ask a question; true for the button that says `yes`.
+  def confirm(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
+    guiTell(window, message, detail, "info", "accent", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)
+
+  // Ask before something that cannot be taken back.
+  def confirmDanger(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
+    guiTell(window, message, detail, "warning", "danger", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)
 }
-
-// The same for something that has gone wrong.
-def alertError(window: Widget, message: String, detail: String = ""): Unit = {
-  guiTell(window, message, detail, "warning", "danger", "OK", "")
-  ()
-}
-
-// Show a message in a corner of the screen, whichever program is in front, and go
-// on without waiting for the user: for something that has ended in the
-// background. The system decides whether and for how long it is seen; macOS
-// shows those of an application (.app) only.
-def notify(window: Widget, title: String, detail: String = ""): Unit = backendNotify(guiCheckKind(window, guiWindowKind, "a window"), title, detail)
-
-// Ask a question; true for the button that says `yes`.
-def confirm(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
-  guiTell(window, message, detail, "info", "accent", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)
-
-// Ask before something that cannot be taken back.
-def confirmDanger(window: Widget, message: String, detail: String = "", yes: String = "OK", no: String = ""): Boolean =
-  guiTell(window, message, detail, "warning", "danger", yes, if(no == "") guiSay("Cancel", "キャンセル") else no)
 
 // The error of a handler, where nobody reads standard error.
-private def guiShowFailure(message: String): Unit = {
+def guiShowFailure(message: String): Unit = {
   mutable owner = guiInts.size() - 1
   while(owner >= 0 && !(guiKind(owner) == guiWindowKind && guiAlive(owner) && guiInts[owner][pStyle] == 0)) {
     owner -= 1
@@ -98,7 +100,7 @@ private def guiShowFailure(message: String): Unit = {
 }
 
 // Ask for a line of text, which begins as `text`.
-def prompt(window: Widget, question: String, text: String = ""): Option<String> = {
+export def prompt(window: Widget, question: String, text: String = ""): Option<String> = {
   guiCheckKind(window, guiWindowKind, "a window")
   if(guiScripted()) guiScript[0] else {
     val answers: Array<String> = Array#empty()
@@ -119,14 +121,14 @@ def prompt(window: Widget, question: String, text: String = ""): Option<String> 
 }
 
 // What a file dialog asks for.
-private val guiOpenFile = 0
-private val guiSaveFile = 1
-private val guiOpenFiles = 2
-private val guiOpenFolder = 3
+val guiOpenFile = 0
+val guiSaveFile = 1
+val guiOpenFiles = 2
+val guiOpenFolder = 3
 
 // The kinds of files as the system's dialogs want them: pairs of a name and the
 // endings.
-private def guiKindsOf(kinds: List<String>): Array<(String, Array<String>)> = {
+def guiKindsOf(kinds: List<String>): Array<(String, Array<String>)> = {
   val found: Array<(String, Array<String>)> = Array#empty()
   foreach(kind in kinds) {
     // "Pictures: png, jpg"
@@ -143,7 +145,7 @@ private def guiKindsOf(kinds: List<String>): Array<(String, Array<String>)> = {
   found
 }
 
-private def guiChooseFiles(window: Widget, what: Int, kinds: List<String>, name: String): List<String> = {
+def guiChooseFiles(window: Widget, what: Int, kinds: List<String>, name: String): List<String> = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   if(guiScripted()) guiScript[0] match {
     case Some(path) => [path]
@@ -156,19 +158,21 @@ private def guiChooseFiles(window: Widget, what: Int, kinds: List<String>, name:
   }
 }
 
-private def guiFirst(paths: List<String>): Option<String> = if(isEmpty(paths)) None else Some(head(paths))
+def guiFirst(paths: List<String>): Option<String> = if(isEmpty(paths)) None else Some(head(paths))
 
-// The file the user picked to read, or `None`. Each of `kinds` offers a kind of
-// file, as in "Pictures: png, jpg".
-def openFile(window: Widget, kinds: List<String> = []): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFile, kinds, ""))
+export {
+  // The file the user picked to read, or `None`. Each of `kinds` offers a kind of
+  // file, as in "Pictures: png, jpg".
+  def openFile(window: Widget, kinds: List<String> = []): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFile, kinds, ""))
 
-// Several files at once; an empty list if the user cancels.
-def openFiles(window: Widget, kinds: List<String> = []): List<String> = guiChooseFiles(window, guiOpenFiles, kinds, "")
+  // Several files at once; an empty list if the user cancels.
+  def openFiles(window: Widget, kinds: List<String> = []): List<String> = guiChooseFiles(window, guiOpenFiles, kinds, "")
 
-// Where the user wants a file written, or `None`. `name` is offered for it.
-def saveFile(window: Widget, kinds: List<String> = [], name: String = ""): Option<String> = guiFirst(guiChooseFiles(window, guiSaveFile, kinds, name))
+  // Where the user wants a file written, or `None`. `name` is offered for it.
+  def saveFile(window: Widget, kinds: List<String> = [], name: String = ""): Option<String> = guiFirst(guiChooseFiles(window, guiSaveFile, kinds, name))
 
-def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFolder, [], ""))
+  def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window, guiOpenFolder, [], ""))
+}
 
 // ---- messages that leave the user at work
 
@@ -176,7 +180,7 @@ def openFolder(window: Widget): Option<String> = guiFirst(guiChooseFiles(window,
 // like. `look` is "info", "success", "warning" or "danger". `action` is a word for
 // a button, as "Undo"; pressing it runs `onAction`, and the bar goes. It goes as
 // well when the user closes it, after `seconds` unless that is 0, or with `remove`.
-def messageBar(window: Widget, text: String, look: String = "info", action: String = "", onAction: () => Unit = guiNothing, seconds: Int = 0): Widget = {
+export def messageBar(window: Widget, text: String, look: String = "info", action: String = "", onAction: () => Unit = guiNothing, seconds: Int = 0): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   val tone = guiLookTone(look)
   val id = guiAdd(guiAToolbar(), owner)
@@ -207,21 +211,23 @@ def messageBar(window: Widget, text: String, look: String = "info", action: Stri
 
 // ---- the clipboard
 
-// The text on the clipboard, or "".
-def clipboard(): String = {
-  guiStart()
-  backendClipboard()
-}
+export {
+  // The text on the clipboard, or "".
+  def clipboard(): String = {
+    guiStart()
+    backendClipboard()
+  }
 
-def setClipboard(text: String): Unit = {
-  guiStart()
-  backendSetClipboard(text)
+  def setClipboard(text: String): Unit = {
+    guiStart()
+    backendSetClipboard(text)
+  }
 }
 
 // ---- windows that open at a widget and close when the user turns elsewhere
 
 // A small window for `show` that opens below `anchor`.
-def popup(anchor: Widget): Widget = {
+export def popup(anchor: Widget): Widget = {
   val at = guiCheck(anchor)
   val id = guiAdd(guiWindowKind, -1)
   guiInts[id][pValue] = guiOwner(at)
@@ -235,7 +241,7 @@ def popup(anchor: Widget): Widget = {
 // ---- times
 
 // Hours and minutes of what the user may mean by "9:30", "930" or "9"; or "".
-private def guiReadTime(text: String): String = {
+def guiReadTime(text: String): String = {
   val parts = split(text, ":")
   val digits = join(parts, "")
   if(digits == "" || !String#isInt(digits) || contains(digits, "-") || contains(digits, "+") || size(parts) > 2 || length(digits) > 4) "" else {
@@ -250,9 +256,9 @@ private def guiReadTime(text: String): String = {
   }
 }
 
-private def guiCheckTime(time: String): String = if(time == "" || guiReadTime(time) == time) time else __fail("gui: a time is written \"09:30\", not \"#{time}\"")
+def guiCheckTime(time: String): String = if(time == "" || guiReadTime(time) == time) time else __fail("gui: a time is written \"09:30\", not \"#{time}\"")
 
-private def guiTimeSoFar(text: String): Boolean = {
+def guiTimeSoFar(text: String): Boolean = {
   mutable good = true
   foreach(letter in text) {
     if(!(letter >= "0" && letter <= "9") && letter != ":") {
@@ -265,7 +271,7 @@ private def guiTimeSoFar(text: String): Boolean = {
 // A field for a time of the day, with a list of times that are `minutes` apart. The
 // user can also write any other one. `onChange` gets it as "09:30", or "" for no
 // time.
-def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = guiIgnoreText, minutes: Int = 30): Widget = {
+export def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = guiIgnoreText, minutes: Int = 30): Widget = {
   if(minutes < 1) {
     __fail("gui: the times of a time picker are at least 1 minute apart")
   }
@@ -296,7 +302,7 @@ def timePicker(parent: Widget, time: String = "", onChange: (String) => Unit = g
 
 // A field that loses the keyboard shows its time in full, or the last one again
 // if something else is written there.
-private def guiSettleTime(id: Int): Unit = {
+def guiSettleTime(id: Int): Unit = {
   mutable at = 0
   while(at < guiTimeNotes.size() && guiTimeNotes[at]._1 != id) {
     at += 1
@@ -315,21 +321,23 @@ private def guiSettleTime(id: Int): Unit = {
   }
 }
 
-private def guiTimeOf(picker: Widget): Int = guiCheckKind(picker, guiTextFieldKind, "a time picker")
+def guiTimeOf(picker: Widget): Int = guiCheckKind(picker, guiTextFieldKind, "a time picker")
 
-def time(picker: Widget): String = {
-  val id = guiTimeOf(picker)
-  val written = backendText(id)
-  if(guiReadTime(written) == written) written else guiTexts[id][tPath]
-}
+export {
+  def time(picker: Widget): String = {
+    val id = guiTimeOf(picker)
+    val written = backendText(id)
+    if(guiReadTime(written) == written) written else guiTexts[id][tPath]
+  }
 
-def setTime(picker: Widget, time: String): Unit = {
-  val id = guiTimeOf(picker)
-  guiTexts[id][tPath] = guiCheckTime(time)
-  setText(picker, time)
-}
+  def setTime(picker: Widget, time: String): Unit = {
+    val id = guiTimeOf(picker)
+    guiTexts[id][tPath] = guiCheckTime(time)
+    setText(picker, time)
+  }
 
-extension (this: Widget) {
-  def time(): String = time(this)
-  def setTime(time: String): Unit = setTime(this, time)
+  extension (this: Widget) {
+    def time(): String = time(this)
+    def setTime(time: String): Unit = setTime(this, time)
+  }
 }

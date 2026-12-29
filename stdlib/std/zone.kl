@@ -17,9 +17,9 @@ import std.zone_data.{zoneData}
 // `rules`, if not empty, holds instead behind them: the offset, or the offset,
 // that of daylight saving time, and five numbers each for when that starts and
 // ends (see `zoneRuleTime`). `system` leaves it all to the operating system.
-record Zone { system: Boolean; starts: Array<Long>; offsets: Array<Int>; rules: Array<Int> }
+export record Zone { system: Boolean; starts: Array<Long>; offsets: Array<Int>; rules: Array<Int> }
 
-record ZonedDate {
+export record ZonedDate {
   year: Int
   month: Int
   day: Int
@@ -36,19 +36,19 @@ record ZonedDate {
 // ---------- rules ------------------------------------------------------------
 
 // A rule of POSIX, such as `EST5EDT,M3.2.0,M11.1.0`, being read.
-record ZoneReader { text: String; at: Array<Int> }
+export record ZoneReader { text: String; at: Array<Int> }
 
-private def zoneFail(r: ZoneReader): 'a = __fail("`#{r.text}` is not a rule for a time zone")
+def zoneFail(r: ZoneReader): 'a = __fail("`#{r.text}` is not a rule for a time zone")
 
-private def zonePeek(r: ZoneReader): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
+def zonePeek(r: ZoneReader): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
 
-private def zoneTake(r: ZoneReader, byte: Int): Boolean =
+def zoneTake(r: ZoneReader, byte: Int): Boolean =
   if(zonePeek(r) == byte) {
     r.at[0] = r.at[0] + 1
     true
   } else false
 
-private def zoneNumber(r: ZoneReader): Int = {
+def zoneNumber(r: ZoneReader): Int = {
   mutable n = 0
   mutable digits = 0
   while(48 <= zonePeek(r) && zonePeek(r) <= 57) {
@@ -62,7 +62,7 @@ private def zoneNumber(r: ZoneReader): Int = {
 }
 
 // `[+-]hh[:mm[:ss]]` in seconds.
-private def zoneSeconds(r: ZoneReader): Int = {
+def zoneSeconds(r: ZoneReader): Int = {
   val negative = zoneTake(r, 45)
   if(!negative) zoneTake(r, 43)
   mutable seconds = zoneNumber(r) * 3600
@@ -72,7 +72,7 @@ private def zoneSeconds(r: ZoneReader): Int = {
 }
 
 // The letters of an abbreviation, or anything in `<>`.
-private def zoneSkipName(r: ZoneReader): Unit = {
+def zoneSkipName(r: ZoneReader): Unit = {
   val from = r.at[0]
   if(zoneTake(r, 60)) {
     while(zonePeek(r) != 62) {
@@ -88,7 +88,7 @@ private def zoneSkipName(r: ZoneReader): Unit = {
 
 // `Mm.w.d`, `Jn` or `n`, then `/time`, as the kind (0, 1 or 2), up to three
 // numbers and the seconds of the time.
-private def zoneReadChange(r: ZoneReader, rules: Array<Int>): Unit = {
+def zoneReadChange(r: ZoneReader, rules: Array<Int>): Unit = {
   if(!zoneTake(r, 44)) zoneFail(r)
   if(zoneTake(r, 77)) {
     rules.push(0)
@@ -106,7 +106,7 @@ private def zoneReadChange(r: ZoneReader, rules: Array<Int>): Unit = {
   rules.push(if(zoneTake(r, 47)) zoneSeconds(r) else 7200)
 }
 
-private def zoneReadRule(text: String): Array<Int> = {
+def zoneReadRule(text: String): Array<Int> = {
   val r = ZoneReader { text; at = Array#fromList([0]) }
   val rules: Array<Int> = Array#empty()
   zoneSkipName(r)
@@ -127,7 +127,7 @@ private def zoneReadRule(text: String): Array<Int> = {
 
 // When the change at `rule[i]` is in `year`, in seconds since the epoch, as if
 // the clocks showed UTC.
-private def zoneRuleTime(rules: Array<Int>, i: Int, year: Int): Long = {
+def zoneRuleTime(rules: Array<Int>, i: Int, year: Int): Long = {
   val kind = rules[i]
   val number = rules[i + 1]
   val start = if(kind == 0) {
@@ -147,7 +147,7 @@ private def zoneRuleTime(rules: Array<Int>, i: Int, year: Int): Long = {
   start / 1000 + long(rules[i + 4])
 }
 
-private def zoneRuleOffset(rules: Array<Int>, seconds: Long): Int = {
+def zoneRuleOffset(rules: Array<Int>, seconds: Long): Int = {
   val standard = rules[0]
   if(Array#size(rules) == 1) return standard
   val saving = rules[1]
@@ -162,7 +162,7 @@ private def zoneRuleOffset(rules: Array<Int>, seconds: Long): Int = {
 // ---------- files ------------------------------------------------------------
 
 // The number in `count` bytes, the highest first.
-private def zoneInteger(data: String, at: Int, count: Int): Long = {
+def zoneInteger(data: String, at: Int, count: Int): Long = {
   mutable n = if(String#byteAt(data, at) >= 128) -1L else 0L
   mutable i = 0
   while(i < count) {
@@ -172,10 +172,10 @@ private def zoneInteger(data: String, at: Int, count: Int): Long = {
   n
 }
 
-private def zoneCount(data: String, at: Int): Int = int(zoneInteger(data, at, 4))
+def zoneCount(data: String, at: Int): Int = int(zoneInteger(data, at, 4))
 
 // The zone described by a file of the time zone database (RFC 9636).
-def zoneFromFile(path: String): Zone = {
+export def zoneFromFile(path: String): Zone = {
   val data = FileInput#all(path)
   if(String#byteLength(data) < 44 || String#byteSlice(data, 0, 4) != "TZif") __fail("`#{path}` is not a time zone file")
   attempt(() => zoneRead(data)) match {
@@ -184,7 +184,7 @@ def zoneFromFile(path: String): Zone = {
   }
 }
 
-private def zoneRead(data: String): Zone = {
+def zoneRead(data: String): Zone = {
   // The first part has 32-bit times. Another with 64 bits follows it, except
   // in files of version 1.
   def partSize(at: Int, width: Int): Int =
@@ -214,24 +214,26 @@ private def zoneRead(data: String): Zone = {
 
 // ---------- zones ------------------------------------------------------------
 
-def fixedZone(offset: Int): Zone = Zone { system = false; starts = Array#empty(); offsets = Array#fromList([offset]); rules = Array#empty() }
+export {
+  def fixedZone(offset: Int): Zone = Zone { system = false; starts = Array#empty(); offsets = Array#fromList([offset]); rules = Array#empty() }
 
-def utcZone(): Zone = fixedZone(0)
+  def utcZone(): Zone = fixedZone(0)
 
-// The zone of a POSIX rule: `JST-9`, `CET-1CEST,M3.5.0,M10.5.0/3`.
-def ruleZone(rules: String): Zone = Zone { system = false; starts = Array#empty(); offsets = Array#fromList([0]); rules = zoneReadRule(rules) }
+  // The zone of a POSIX rule: `JST-9`, `CET-1CEST,M3.5.0,M10.5.0/3`.
+  def ruleZone(rules: String): Zone = Zone { system = false; starts = Array#empty(); offsets = Array#fromList([0]); rules = zoneReadRule(rules) }
+}
 
 // The lines of std.zone_data, once something has asked for them, each between two
 // newlines.
-private val zoneLines: Array<String> = Array#new(1, "")
+val zoneLines: Array<String> = Array#new(1, "")
 
-private def zoneBuiltIn(): String = {
+def zoneBuiltIn(): String = {
   if(zoneLines[0] == "") zoneLines[0] = "\n" + textOf(inflate(fromBase64(replaceAll(zoneData(), "\n", "")))) + "\n"
   zoneLines[0]
 }
 
 // The names of all zones that `zone` has with it, in order: `Africa/Abidjan` and so on.
-def zoneNames(): List<String> = {
+export def zoneNames(): List<String> = {
   val sorted: Array<String> = Array#empty()
   foreach(line in split(zoneBuiltIn(), "\n")) if(line != "") {
     foreach(name in split(String#byteSlice(line, 0, String#byteIndexOf(line, "|")), " ")) sorted.push(name)
@@ -240,7 +242,7 @@ def zoneNames(): List<String> = {
   sorted.toList()
 }
 
-private def zoneIsName(name: String): Boolean = {
+def zoneIsName(name: String): Boolean = {
   mutable i = 0
   while(i < String#byteLength(name)) {
     val c = String#byteAt(name, i)
@@ -252,7 +254,7 @@ private def zoneIsName(name: String): Boolean = {
 }
 
 // A number in base 36.
-private def zoneShort(text: String): Long = {
+def zoneShort(text: String): Long = {
   val negative = startsWith(text, "-")
   mutable n = 0L
   mutable i = if(negative) 1 else 0
@@ -267,7 +269,7 @@ private def zoneShort(text: String): Long = {
 // The zone of a name such as `Europe/Berlin`. The time zone files of the system are
 // used where it has them, since those are updated with it. Otherwise it is one of those
 // that came with this library, so that the names are the same everywhere.
-def zone(name: String): Zone = {
+export def zone(name: String): Zone = {
   if(!zoneIsName(name)) __fail("`#{name}` is not the name of a time zone")
   val path = "/usr/share/zoneinfo/" + name
   if(Dir#isFile(path)) return zoneFromFile(path)
@@ -291,7 +293,7 @@ def zone(name: String): Zone = {
 
 // The zone the computer is set to. On Linux and macOS the environment variable
 // `TZ` can name another one, as for other programs.
-def localZone(): Zone = {
+export def localZone(): Zone = {
   if(__zoneOffset(0L) != -1) return Zone { system = true; starts = Array#empty(); offsets = Array#empty(); rules = Array#empty() }
   if(!hasEnv("TZ")) return if(FileOutput#exists("/etc/localtime")) zoneFromFile("/etc/localtime") else utcZone()
   val given = getEnv("TZ")
@@ -302,7 +304,7 @@ def localZone(): Zone = {
   else ruleZone(name)
 }
 
-private def zoneOffsetAt(zone: Zone, millis: Long): Int = {
+def zoneOffsetAt(zone: Zone, millis: Long): Int = {
   if(zone.system) return int(__zoneOffset(millis) / 1000)
   val seconds = timeFloorDiv(millis, 1000)
   // How many changes are not later.
@@ -316,7 +318,7 @@ private def zoneOffsetAt(zone: Zone, millis: Long): Int = {
   if(low == n && !zone.rules.isEmpty()) zoneRuleOffset(zone.rules, seconds) else zone.offsets[low]
 }
 
-private def zoneDate(zone: Zone, millis: Long): ZonedDate = {
+def zoneDate(zone: Zone, millis: Long): ZonedDate = {
   val offset = zoneOffsetAt(zone, millis)
   val shown = millis + long(offset) * 1000
   val date = toDate(shown)
@@ -324,7 +326,7 @@ private def zoneDate(zone: Zone, millis: Long): ZonedDate = {
   ZonedDate { year = date.year; month = date.month; day = date.day; hour = date.hour; minute = date.minute; second = date.second; millisecond; weekday = weekday(shown); offset }
 }
 
-private def zoneMillis(zone: Zone, shown: Long): Long = {
+def zoneMillis(zone: Zone, shown: Long): Long = {
   // The offsets on both sides of a change that may be near.
   val before = zoneOffsetAt(zone, shown - 86400000)
   val after = zoneOffsetAt(zone, shown + 86400000)
@@ -333,18 +335,18 @@ private def zoneMillis(zone: Zone, shown: Long): Long = {
   if(before == after || zoneOffsetAt(zone, early) == before || zoneOffsetAt(zone, late) != after) early else late
 }
 
-private def zoneOffsetText(offset: Int): String = {
+def zoneOffsetText(offset: Int): String = {
   val minutes = (if(offset < 0) -offset else offset) / 60
   (if(offset < 0) "-" else "+") + timePad2(minutes / 60) + ":" + timePad2(minutes % 60)
 }
 
-private def zoneDayName(weekday: Int): String =
+def zoneDayName(weekday: Int): String =
   Array#fromList(["Sunday" "Monday" "Tuesday" "Wednesday" "Thursday" "Friday" "Saturday"])[weekday]
 
-private def zoneMonthName(month: Int): String =
+def zoneMonthName(month: Int): String =
   Array#fromList(split("January February March April May June July August September October November December", " "))[month - 1]
 
-private def zoneFormat(zone: Zone, millis: Long, pattern: String): String = {
+def zoneFormat(zone: Zone, millis: Long, pattern: String): String = {
   val date = zoneDate(zone, millis)
   val hour12 = if(date.hour % 12 == 0) 12 else date.hour % 12
   val parts: Array<String> = Array#empty()
@@ -385,16 +387,16 @@ private def zoneFormat(zone: Zone, millis: Long, pattern: String): String = {
 // ---------- reading ------------------------------------------------------------
 
 // The text being read, and at `at[0]` how far.
-record ZoneText { text: String; pattern: String; at: Array<Int> }
+export record ZoneText { text: String; pattern: String; at: Array<Int> }
 
-private def zoneTextFail(r: ZoneText, what: String): 'a =
+def zoneTextFail(r: ZoneText, what: String): 'a =
   __fail("`#{r.text}` does not fit `#{r.pattern}`: #{what} is missing at byte #{r.at[0]}")
 
-private def zoneByte(r: ZoneText): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
+def zoneByte(r: ZoneText): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
 
-private def zoneSpaces(r: ZoneText): Unit = while(zoneByte(r) == 32) r.at[0] = r.at[0] + 1
+def zoneSpaces(r: ZoneText): Unit = while(zoneByte(r) == 32) r.at[0] = r.at[0] + 1
 
-private def zoneFigures(r: ZoneText, most: Int, what: String, least: Int, greatest: Int): Int = {
+def zoneFigures(r: ZoneText, most: Int, what: String, least: Int, greatest: Int): Int = {
   mutable n = 0
   mutable count = 0
   while(count < most && 48 <= zoneByte(r) && zoneByte(r) <= 57) {
@@ -409,7 +411,7 @@ private def zoneFigures(r: ZoneText, most: Int, what: String, least: Int, greate
 
 // Which of the names from `first` on comes next, written out or by its first three
 // letters, in either case.
-private def zoneName(r: ZoneText, names: (Int) => String, first: Int, last: Int, what: String): Int = {
+def zoneName(r: ZoneText, names: (Int) => String, first: Int, last: Int, what: String): Int = {
   val rest = toLowerCase(String#byteSlice(r.text, r.at[0], String#byteLength(r.text)))
   mutable i = first
   while(i <= last) {
@@ -425,7 +427,7 @@ private def zoneName(r: ZoneText, names: (Int) => String, first: Int, last: Int,
 }
 
 // 1 for AM and 2 for PM.
-private def zoneHalf(r: ZoneText): Int = {
+def zoneHalf(r: ZoneText): Int = {
   val rest = toLowerCase(String#byteSlice(r.text, r.at[0], String#byteLength(r.text)))
   if(!startsWith(rest, "am") && !startsWith(rest, "pm")) zoneTextFail(r, "AM or PM")
   r.at[0] = r.at[0] + 2
@@ -433,7 +435,7 @@ private def zoneHalf(r: ZoneText): Int = {
 }
 
 // `Z`, `UTC`, `GMT`, `+09:00`, `+0900` or `+09` in seconds.
-private def zoneReadOffset(r: ZoneText): Int = {
+def zoneReadOffset(r: ZoneText): Int = {
   val rest = String#byteSlice(r.text, r.at[0], String#byteLength(r.text))
   foreach(name in ["Z", "UTC", "GMT"]) if(startsWith(rest, name)) {
     r.at[0] = r.at[0] + length(name)
@@ -450,7 +452,7 @@ private def zoneReadOffset(r: ZoneText): Int = {
   if(sign == 45) -seconds else seconds
 }
 
-private def zoneParse(zone: Zone, text: String, pattern: String): Long = {
+def zoneParse(zone: Zone, text: String, pattern: String): Long = {
   val r = ZoneText { text; pattern; at = Array#fromList([0]) }
   mutable year = 1970
   mutable month = 1
@@ -514,7 +516,7 @@ private def zoneParse(zone: Zone, text: String, pattern: String): Long = {
   (if(offset != null) shown - long(offset) * 1000L else zoneMillis(zone, shown)) + long(millisecond)
 }
 
-extension (this: Zone) {
+export extension (this: Zone) {
   // Seconds that local time is ahead of UTC.
   def offsetAt(millis: Long): Int = zoneOffsetAt(this, millis)
 

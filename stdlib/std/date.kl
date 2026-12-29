@@ -8,47 +8,51 @@ import std.zone
 // Days of the calendar, without a time of day: birthdays, due dates, months. A
 // point in time stays a `Long`, as in `std.time`; a zone leads from one to the other.
 
-record Date { year: Int; month: Int; day: Int }
+export {
+  record Date { year: Int; month: Int; day: Int }
 
-// The first day of the week.
-enum WeekStart {
-  case Monday
-  case Sunday
+  // The first day of the week.
+  enum WeekStart {
+    case Monday
+    case Sunday
+  }
 }
 
-private def dateDays(d: Date): Int = int(timeFloorDiv(millisOf(d.year, d.month, d.day), 86400000L))
+def dateDays(d: Date): Int = int(timeFloorDiv(millisOf(d.year, d.month, d.day), 86400000L))
 
-private def dateOfDays(days: Int): Date = {
+def dateOfDays(days: Int): Date = {
   val found = toDate(long(days) * 86400000L)
   Date { year = found.year; month = found.month; day = found.day }
 }
 
-// How many days the month has. Month 13 is the January after it.
-def daysInMonth(year: Int, month: Int): Int =
-  int((millisOf(year, month + 1, 1) - millisOf(year, month, 1)) / 86400000L)
+export {
+  // How many days the month has. Month 13 is the January after it.
+  def daysInMonth(year: Int, month: Int): Int =
+    int((millisOf(year, month + 1, 1) - millisOf(year, month, 1)) / 86400000L)
 
-def isLeapYear(year: Int): Boolean = daysInMonth(year, 2) == 29
+  def isLeapYear(year: Int): Boolean = daysInMonth(year, 2) == 29
 
-// The date, or an error if the calendar has none like it.
-def date(year: Int, month: Int, day: Int): Date = {
-  if(month < 1 || month > 12) __fail("there is no month #{month}")
-  if(day < 1 || day > daysInMonth(year, month)) __fail("#{timePad4(year)}-#{timePad2(month)} has no day #{day}")
-  Date { year; month; day }
+  // The date, or an error if the calendar has none like it.
+  def date(year: Int, month: Int, day: Int): Date = {
+    if(month < 1 || month > 12) __fail("there is no month #{month}")
+    if(day < 1 || day > daysInMonth(year, month)) __fail("#{timePad4(year)}-#{timePad2(month)} has no day #{day}")
+    Date { year; month; day }
+  }
+
+  // The date on the calendar of the zone at a point in time, and now.
+  def dateAt(millis: Long, zone: Zone = localZone()): Date = {
+    val found = zone.date(millis)
+    Date { year = found.year; month = found.month; day = found.day }
+  }
+
+  def today(zone: Zone = localZone()): Date = dateAt(nowMillis(), zone)
+
+  // The date that `text` writes, as `2026-01-31` or in the way of `pattern`, like that
+  // of `parse` in `std.zone`.
+  def parseDate(text: String, pattern: String = "%Y-%m-%d"): Date = dateAt(utcZone().parse(text, pattern), utcZone())
 }
 
-// The date on the calendar of the zone at a point in time, and now.
-def dateAt(millis: Long, zone: Zone = localZone()): Date = {
-  val found = zone.date(millis)
-  Date { year = found.year; month = found.month; day = found.day }
-}
-
-def today(zone: Zone = localZone()): Date = dateAt(nowMillis(), zone)
-
-// The date that `text` writes, as `2026-01-31` or in the way of `pattern`, like that
-// of `parse` in `std.zone`.
-def parseDate(text: String, pattern: String = "%Y-%m-%d"): Date = dateAt(utcZone().parse(text, pattern), utcZone())
-
-private def datePlusMonths(d: Date, months: Int): Date = {
+def datePlusMonths(d: Date, months: Int): Date = {
   val count = long(d.year) * 12L + long(d.month) - 1L + long(months)
   val year = int(timeFloorDiv(count, 12L))
   val month = int(count - long(year) * 12L) + 1
@@ -56,18 +60,18 @@ private def datePlusMonths(d: Date, months: Int): Date = {
   Date { year; month; day = if(d.day > last) last else d.day }
 }
 
-private def dateWeekday(d: Date): Int = {
+def dateWeekday(d: Date): Int = {
   val days = long(dateDays(d)) + 4L
   int(days - timeFloorDiv(days, 7L) * 7L)
 }
 
 // Monday of the first week, the one with January 4th in it.
-private def dateFirstWeek(year: Int): Int = {
+def dateFirstWeek(year: Int): Int = {
   val fourth = Date { year; month = 1; day = 4 }
   dateDays(fourth) - (dateWeekday(fourth) + 6) % 7
 }
 
-private def dateWeek(d: Date): (Int, Int) = {
+def dateWeek(d: Date): (Int, Int) = {
   val days = dateDays(d)
   val year =
     if(days >= dateFirstWeek(d.year + 1)) d.year + 1
@@ -76,7 +80,7 @@ private def dateWeek(d: Date): (Int, Int) = {
   (year, (days - dateFirstWeek(year)) / 7 + 1)
 }
 
-private def dateMonthsUntil(from: Date, to: Date): Int = {
+def dateMonthsUntil(from: Date, to: Date): Int = {
   val months = (to.year - from.year) * 12 + to.month - from.month
   // The last of a month counts as the day the month does not have.
   if(months > 0 && dateDays(datePlusMonths(from, months)) > dateDays(to)) months - 1
@@ -84,7 +88,7 @@ private def dateMonthsUntil(from: Date, to: Date): Int = {
   else months
 }
 
-extension (this: Date) {
+export extension (this: Date) {
   // `2026-01-31`
   def toString(): String = timePad4(this.year) + "-" + timePad2(this.month) + "-" + timePad2(this.day)
 
@@ -138,7 +142,7 @@ extension (this: Date) {
 
 // ---------- lengths of time ----------------------------------------------------------
 
-private def durationParts(millis: Long, units: List<(String, Long)>): String = {
+def durationParts(millis: Long, units: List<(String, Long)>): String = {
   mutable left = millis
   mutable text = ""
   foreach((name, size) in units) {
@@ -150,12 +154,12 @@ private def durationParts(millis: Long, units: List<(String, Long)>): String = {
 }
 
 // Milliseconds as people read them: `1d 2h 3m 4s 5ms`, without what is 0.
-def formatDuration(millis: Long): String =
+export def formatDuration(millis: Long): String =
   if(millis == 0L) "0ms"
   else (if(millis < 0L) "-" else "") + durationParts(millis, [("d", 86400000L), ("h", 3600000L), ("m", 60000L), ("s", 1000L), ("ms", 1L)])
 
 // The milliseconds that `1h 30m`, `90s`, `1.5h` or `250ms` stand for, for settings.
-def parseDuration(text: String): Long = {
+export def parseDuration(text: String): Long = {
   def fail(): 'a = __fail("`#{text}` is not a length of time like `1h 30m` or `250ms`")
   val negative = startsWith(text, "-")
   mutable rest = trim(if(negative) substring(text, 1, length(text)) else text)
@@ -184,7 +188,7 @@ def parseDuration(text: String): Long = {
   if(negative) -millis else millis
 }
 
-instance JsonForm<Date> where {
+export instance JsonForm<Date> where {
   def toJson(value: Date): Json = JStr(value.toString())
   def readJson(json: Json, place: List<String>): Date = json match {
     case JStr(text) => attempt(() => parseDate(text)) match {

@@ -155,6 +155,8 @@ pub enum RunAction {
         paths: Vec<PathBuf>,
         check: bool,
     },
+    /// Make visibility explicit in modules written before the default changed.
+    MigrateExports(Vec<PathBuf>),
     /// `new`: begin a project.
     NewProject {
         directory: PathBuf,
@@ -206,6 +208,7 @@ impl RunAction {
         !matches!(
             self,
             RunAction::FormatFiles { .. }
+                | RunAction::MigrateExports(_)
                 | RunAction::DescribeModules { .. }
                 | RunAction::ListModules
                 | RunAction::SearchModules { .. }
@@ -622,6 +625,13 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 check: false,
             }
         }
+        [command, paths @ ..]
+            if command == "migrate-exports"
+                && !paths.is_empty()
+                && !paths.iter().any(|path| path.starts_with('-')) =>
+        {
+            RunAction::MigrateExports(paths.iter().map(PathBuf::from).collect())
+        }
         [command] if command == "guide" => RunAction::ShowGuide,
         [command] if command == "mcp" => RunAction::ServeAssistant,
         [command] if command == "doc" => RunAction::ListModules,
@@ -803,7 +813,7 @@ pub fn usage() -> String {
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \
-         fmt [--check] <path>... | rename <file>:<line> <name> <new name> | \
+         fmt [--check] <path>... | migrate-exports <path>... | rename <file>:<line> <name> <new name> | \
          doc [-o <directory> | --brief] [<path or module>...] | \
          doc --search <words> [<path>...] | guide | new [--lib] <directory> | \
          add <name> (--git <url> [--version <version> | --rev <rev>] | --path <path>) [--directory <directory>] | \
@@ -855,6 +865,7 @@ file of the project that means the same thing by it\n\
 --min-coverage requires a percentage of lines run, --json prints the report as data\n\
        fmt <path>...      : lay out these files, and every .kl file in these \
 directories, in the standard way; with --check only name the files that would change\n\
+       migrate-exports <path>... : mark public declarations in legacy modules in place\n\
        doc <path>...      : describe the modules among these files and directories in \
 Markdown, from their declarations and comments; with -o write a file for each, with --brief give each \
 declaration one line; a module of the standard library goes by its name, `std.list`, and what needs \

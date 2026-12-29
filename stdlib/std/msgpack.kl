@@ -8,22 +8,24 @@ import std.time.{formatIso}
 // MessagePack: what JSON says, in fewer bytes. Values of the program are written and read by the
 // rules of `encode` and `decode` of std.json.
 
-def encodeMsgpack(value: 'a): Array<Byte> where JsonForm<'a> = jsonToMsgpack(toJson(value))
+export {
+  def encodeMsgpack(value: 'a): Array<Byte> where JsonForm<'a> = jsonToMsgpack(toJson(value))
 
-// A run-time error if `bytes` are not one value of MessagePack, or not one of this type.
-def decodeMsgpack(bytes: Array<Byte>): 'a where JsonForm<'a> = fromJson(msgpackToJson(bytes))
+  // A run-time error if `bytes` are not one value of MessagePack, or not one of this type.
+  def decodeMsgpack(bytes: Array<Byte>): 'a where JsonForm<'a> = fromJson(msgpackToJson(bytes))
+}
 
-private def msgpackFail(what: String): 'a = __fail("this is not MessagePack: " + what)
+def msgpackFail(what: String): 'a = __fail("this is not MessagePack: " + what)
 
 // ---------- writing --------------------------------------------------------------------------
 
-def jsonToMsgpack(value: Json): Array<Byte> = {
+export def jsonToMsgpack(value: Json): Array<Byte> = {
   val out: Array<Byte> = Array#empty()
   msgpackPut(out, value, 0)
   out
 }
 
-private def msgpackPutBytes(out: Array<Byte>, value: Long, count: Int): Unit = {
+def msgpackPutBytes(out: Array<Byte>, value: Long, count: Int): Unit = {
   mutable i = count - 1
   while(i >= 0) {
     out.push(uint8(value >> (8 * i) & 255L))
@@ -33,7 +35,7 @@ private def msgpackPutBytes(out: Array<Byte>, value: Long, count: Int): Unit = {
 
 // How long something is: in the first byte if it is less than `few`, or behind one of the bytes
 // `one`, `one + 1` and `one + 2`. There is no `one` if that is 0.
-private def msgpackPutSize(out: Array<Byte>, size: Int, few: Int, first: Int, one: Int, two: Int): Unit =
+def msgpackPutSize(out: Array<Byte>, size: Int, few: Int, first: Int, one: Int, two: Int): Unit =
   if(size < few) out.push(uint8(first + size))
   else if(one != 0 && size < 256) {
     out.push(uint8(one))
@@ -46,12 +48,12 @@ private def msgpackPutSize(out: Array<Byte>, size: Int, few: Int, first: Int, on
     msgpackPutBytes(out, long(size), 4)
   }
 
-private def msgpackPutText(out: Array<Byte>, text: String): Unit = {
+def msgpackPutText(out: Array<Byte>, text: String): Unit = {
   msgpackPutSize(out, String#byteLength(text), 32, 160, 217, 218)
   out.addAll(bytesOf(text))
 }
 
-private def msgpackPutNumber(out: Array<Byte>, n: Long): Unit =
+def msgpackPutNumber(out: Array<Byte>, n: Long): Unit =
   if(n >= -32L && n < 128L) out.push(uint8(n & 255L))
   else {
     val place = if(n >= -128L && n < 256L) 0 else if(n >= -32768L && n < 65536L) 1 else if(n >= -2147483648L && n < 4294967296L) 2 else 3
@@ -59,14 +61,14 @@ private def msgpackPutNumber(out: Array<Byte>, n: Long): Unit =
     msgpackPutBytes(out, n, 1 << place)
   }
 
-private def msgpackPut(out: Array<Byte>, value: Json, depth: Int): Unit = {
+def msgpackPut(out: Array<Byte>, value: Json, depth: Int): Unit = {
   if(depth > jsonDepthLimit()) __fail("the value is nested too deeply")
   value match {
-    case JNull => out.push(192BY)
-    case JBool(b) => out.push(if(b) 195BY else 194BY)
+    case JNull => out.push(192B)
+    case JBool(b) => out.push(if(b) 195B else 194B)
     case JNum(n) => msgpackPutNumber(out, n)
     case JReal(x) => {
-      out.push(203BY)
+      out.push(203B)
       msgpackPutBytes(out, __doubleBits(x), 8)
     }
     case JStr(text) => msgpackPutText(out, text)
@@ -88,7 +90,7 @@ private def msgpackPut(out: Array<Byte>, value: Json, depth: Int): Unit = {
 
 // Bytes of the kind `bin` become a text in base64, times one like "2026-01-31T12:00:00Z", and a
 // whole number that no `Long` holds a text of its digits. Keys that are numbers become texts.
-def msgpackToJson(bytes: Array<Byte>): Json = {
+export def msgpackToJson(bytes: Array<Byte>): Json = {
   val at = Array#new(1, 0)
   val value = msgpackTake(bytes, at, 0)
   if(at[0] != bytes.size()) msgpackFail("something follows the value")
@@ -96,14 +98,14 @@ def msgpackToJson(bytes: Array<Byte>): Json = {
 }
 
 // Go `count` bytes on, and say where they begin.
-private def msgpackSkip(bytes: Array<Byte>, at: Array<Int>, count: Long): Int = {
+def msgpackSkip(bytes: Array<Byte>, at: Array<Int>, count: Long): Int = {
   val from = at[0]
   if(count > long(bytes.size() - from)) msgpackFail("it ends early")
   at[0] = from + int(count)
   from
 }
 
-private def msgpackWhole(bytes: Array<Byte>, at: Array<Int>, count: Int): Long = {
+def msgpackWhole(bytes: Array<Byte>, at: Array<Int>, count: Int): Long = {
   val from = msgpackSkip(bytes, at, long(count))
   mutable value = 0L
   mutable i = 0
@@ -115,22 +117,22 @@ private def msgpackWhole(bytes: Array<Byte>, at: Array<Int>, count: Int): Long =
 }
 
 // The same with a sign.
-private def msgpackSigned(bytes: Array<Byte>, at: Array<Int>, count: Int): Long =
+def msgpackSigned(bytes: Array<Byte>, at: Array<Int>, count: Int): Long =
   msgpackWhole(bytes, at, count) << (64 - 8 * count) >> (64 - 8 * count)
 
-private def msgpackText(bytes: Array<Byte>, at: Array<Int>, size: Long): String = {
+def msgpackText(bytes: Array<Byte>, at: Array<Int>, size: Long): String = {
   val from = msgpackSkip(bytes, at, size)
   val some = bytes.slice(from, from + int(size))
   if(firstInvalid(some) >= 0) msgpackFail("a text is not UTF-8")
   textOf(some)
 }
 
-private def msgpackBinary(bytes: Array<Byte>, at: Array<Int>, size: Long): Json = {
+def msgpackBinary(bytes: Array<Byte>, at: Array<Int>, size: Long): Json = {
   val from = msgpackSkip(bytes, at, size)
   JStr(toBase64(bytes.slice(from, from + int(size))))
 }
 
-private def msgpackItems(bytes: Array<Byte>, at: Array<Int>, count: Long, depth: Int): Json = {
+def msgpackItems(bytes: Array<Byte>, at: Array<Int>, count: Long, depth: Int): Json = {
   // Each takes a byte at least, so a damaged count cannot make this go on for long.
   if(count > long(bytes.size() - at[0])) msgpackFail("it ends early")
   val items: Array<Json> = Array#empty()
@@ -142,7 +144,7 @@ private def msgpackItems(bytes: Array<Byte>, at: Array<Int>, count: Long, depth:
   JArr(items.toList())
 }
 
-private def msgpackMembers(bytes: Array<Byte>, at: Array<Int>, count: Long, depth: Int): Json = {
+def msgpackMembers(bytes: Array<Byte>, at: Array<Int>, count: Long, depth: Int): Json = {
   if(count * 2L > long(bytes.size() - at[0])) msgpackFail("it ends early")
   mutable members: Map<String, Json> = %[]
   mutable i = 0L
@@ -159,7 +161,7 @@ private def msgpackMembers(bytes: Array<Byte>, at: Array<Int>, count: Long, dept
   JObj(members)
 }
 
-private def msgpackExtension(bytes: Array<Byte>, at: Array<Int>, size: Long): Json = {
+def msgpackExtension(bytes: Array<Byte>, at: Array<Int>, size: Long): Json = {
   val kind = msgpackSigned(bytes, at, 1)
   if(kind != -1L) __fail("MessagePack has an extension of the kind #{kind}, which only the program that wrote it knows")
   if(size == 4L) msgpackTime(msgpackWhole(bytes, at, 4), 0L)
@@ -172,7 +174,7 @@ private def msgpackExtension(bytes: Array<Byte>, at: Array<Int>, size: Long): Js
   } else msgpackFail("a time has #{size} bytes")
 }
 
-private def msgpackTime(seconds: Long, nanos: Long): Json = {
+def msgpackTime(seconds: Long, nanos: Long): Json = {
   // The years 0 to 9999, which is what the text can say.
   if(nanos > 999999999L || seconds < -62167219200L || seconds > 253402300799L) msgpackFail("a time is out of range")
   val whole = String#byteSlice(formatIso(seconds * 1000L), 0, 19)
@@ -180,7 +182,7 @@ private def msgpackTime(seconds: Long, nanos: Long): Json = {
   JStr(whole + (if(nanos == 0L) "" else "." + String#byteSlice(digits, 1, 10)) + "Z")
 }
 
-private def msgpackTake(bytes: Array<Byte>, at: Array<Int>, depth: Int): Json = {
+def msgpackTake(bytes: Array<Byte>, at: Array<Int>, depth: Int): Json = {
   if(depth > jsonDepthLimit()) msgpackFail("it is nested too deeply")
   val first = int(msgpackWhole(bytes, at, 1))
   if(first < 128) JNum(long(first))
@@ -216,7 +218,7 @@ private def msgpackTake(bytes: Array<Byte>, at: Array<Int>, depth: Int): Json = 
 }
 
 // The number that the 32 bits of a `Float` stand for.
-private def msgpackSingle(bits: Long): Double = {
+def msgpackSingle(bits: Long): Double = {
   val sign = if((bits & 2147483648L) != 0L) -1.0 else 1.0
   val exponent = bits >> 23 & 255L
   val fraction = bits & 8388607L

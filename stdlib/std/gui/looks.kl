@@ -1,49 +1,49 @@
 // ---- looks: a light and a dark set of tones, and what stands out
 
-private val guiTone = 16777216
-private val toneWindow = 0
-private val toneCard = 1
-private val toneControl = 2
-private val toneHover = 3
-private val tonePressed = 4
-private val toneBorder = 5
-private val toneEdge = 6
-private val toneText = 7
-private val toneMuted = 8
-private val toneFaint = 9
-private val toneAccent = 10
-private val toneAccentHover = 11
-private val toneAccentPressed = 12
-private val toneOnAccent = 13
-private val toneChosen = 14
-private val toneOver = 15
-private val toneLine = 16
-private val toneField = 17
-private val toneDanger = 18
-private val toneTrack = 19
-private val toneHead = 20
-private val toneLink = 21
-private val toneSuccess = 22
-private val toneWarning = 23
+val guiTone = 16777216
+val toneWindow = 0
+val toneCard = 1
+val toneControl = 2
+val toneHover = 3
+val tonePressed = 4
+val toneBorder = 5
+val toneEdge = 6
+val toneText = 7
+val toneMuted = 8
+val toneFaint = 9
+val toneAccent = 10
+val toneAccentHover = 11
+val toneAccentPressed = 12
+val toneOnAccent = 13
+val toneChosen = 14
+val toneOver = 15
+val toneLine = 16
+val toneField = 17
+val toneDanger = 18
+val toneTrack = 19
+val toneHead = 20
+val toneLink = 21
+val toneSuccess = 22
+val toneWarning = 23
 // Added to another: a little of it, for the ground of a message
-private val toneSoft = 32
+val toneSoft = 32
 
-private val guiLightTones = Array#fromList([
+val guiLightTones = Array#fromList([
   0xF5F6F8, 0xFFFFFF, 0xFFFFFF, 0xF3F4F6, 0xE9EBEF, 0xD5D9E0, 0x9AA1AD, 0x1B1F27,
   0x5B6472, 0xA3A9B4, 0x2563EB, 0x2F6EF2, 0x1D4FC4, 0xFFFFFF, 0xDCE7FD, 0xF1F3F7,
   0xE2E5EA, 0xFFFFFF, 0xD03A3A, 0xD5D9E0, 0xF5F6F8, 0x1D55CF, 0x18794E, 0x9A6700
 ])
-private val guiDarkTones = Array#fromList([
+val guiDarkTones = Array#fromList([
   0x1F2126, 0x292C33, 0x33363F, 0x3C404A, 0x2C2F37, 0x444955, 0x6B7280, 0xF1F3F6,
   0xAEB4C0, 0x6F7683, 0x4C8DFF, 0x629BFF, 0x3D7AE6, 0xFFFFFF, 0x2C4268, 0x343841,
   0x3A3E48, 0x25282E, 0xE5645F, 0x4A4F5B, 0x292C33, 0x7FB0FF, 0x5CC58F, 0xE0B04A
 ])
 // "system" is 0, "light" 1 and "dark" 2; and the program's accent color or -1.
-private mutable guiMood = 0
-private mutable guiOwnAccent = -1
+mutable guiMood = 0
+mutable guiOwnAccent = -1
 
 // `rgb` with `part` percent of it, and the rest of `other`.
-private def guiMix(rgb: Int, other: Int, part: Int): Int = {
+def guiMix(rgb: Int, other: Int, part: Int): Int = {
   val red = (rgb / 65536 * part + other / 65536 * (100 - part)) / 100
   val green = (rgb / 256 % 256 * part + other / 256 % 256 * (100 - part)) / 100
   val blue = (rgb % 256 * part + other % 256 * (100 - part)) / 100
@@ -51,10 +51,10 @@ private def guiMix(rgb: Int, other: Int, part: Int): Int = {
 }
 
 // How bright a color looks, from 0 to 255.
-private def guiBrightness(rgb: Int): Int = (rgb / 65536 * 299 + rgb / 256 % 256 * 587 + rgb % 256 * 114) / 1000
-private def guiInkOn(rgb: Int): Int = if(guiBrightness(rgb) > 150) 0x101318 else 0xFFFFFF
+def guiBrightness(rgb: Int): Int = (rgb / 65536 * 299 + rgb / 256 % 256 * 587 + rgb % 256 * 114) / 1000
+def guiInkOn(rgb: Int): Int = if(guiBrightness(rgb) > 150) 0x101318 else 0xFFFFFF
 
-private def guiToneOf(tone: Int): Int = {
+def guiToneOf(tone: Int): Int = {
   val tones = if(guiDark) guiDarkTones else guiLightTones
   if(guiOwnAccent >= 0 && ((tone >= toneAccent && tone <= toneChosen) || tone == toneLink)) {
     // On a dark window the same color has to be a little lighter.
@@ -69,10 +69,10 @@ private def guiToneOf(tone: Int): Int = {
 }
 
 // A color of a widget as the program gave it: a number, a tone, or `other`.
-private def guiShade(color: Int, other: Int): Int = if(color < 0) other else if(color >= guiTone) guiToneOf(color - guiTone) else color
+def guiShade(color: Int, other: Int): Int = if(color < 0) other else if(color >= guiTone) guiToneOf(color - guiTone) else color
 
 // "#RRGGBB" as 0xRRGGBB, or the name of a tone, which changes with the theme.
-private def guiRgb(color: String): Int = {
+def guiRgb(color: String): Int = {
   if(color == "text") guiTone + toneText
   else if(color == "muted") guiTone + toneMuted
   else if(color == "accent") guiTone + toneLink
@@ -107,14 +107,14 @@ private def guiRgb(color: String): Int = {
 }
 
 // The tone of a message or a badge.
-private def guiLookTone(look: String): Int = if(look == "info") toneLink
+def guiLookTone(look: String): Int = if(look == "info") toneLink
   else if(look == "success") toneSuccess
   else if(look == "warning") toneWarning
   else if(look == "danger") toneDanger
   else __fail("gui: a look is \"info\", \"success\", \"warning\" or \"danger\", not \"#{look}\"")
 
 // What shows behind widget `id`: the color of what holds it.
-private def guiBehind(id: Int): Int = {
+def guiBehind(id: Int): Int = {
   val parent = guiInts[id][pParent]
   if(parent < 0) {
     guiGround(id)
@@ -127,7 +127,7 @@ private def guiBehind(id: Int): Int = {
 }
 
 // The color a widget has between its parts.
-private def guiGround(id: Int): Int = {
+def guiGround(id: Int): Int = {
   val kind = guiKind(id)
   if(guiInts[id][pFill] >= 0) guiShade(guiInts[id][pFill], 0)
   else if(kind == guiWindowKind) guiToneOf(if(guiInts[id][pStyle] == 1) toneCard else toneWindow)
@@ -135,33 +135,33 @@ private def guiGround(id: Int): Int = {
   else guiBehind(id)
 }
 
-private def guiInk(id: Int): Int = {
+def guiInk(id: Int): Int = {
   val numbers = guiInts[id]
   if(numbers[pEnabled] == 0) guiToneOf(toneFaint)
   else guiShade(numbers[pColor], guiToneOf(if(guiIsLink(numbers[pKind])) toneLink else if(guiIsStatus(numbers[pKind])) toneMuted else toneText))
 }
 
 // How a button looks.
-private val guiPlainStyle = 0
-private val guiPrimaryStyle = 1
-private val guiDangerStyle = 2
-private val guiFlatStyle = 3
+val guiPlainStyle = 0
+val guiPrimaryStyle = 1
+val guiDangerStyle = 2
+val guiFlatStyle = 3
 // A button that looks like a field: its icon is at the end.
-private val guiFieldStyle = 4
+val guiFieldStyle = 4
 // A text field to search with
-private val guiSearchStyle = 5
+val guiSearchStyle = 5
 // Pages with their titles in a list at the side, the list, and the pages
-private val guiSideStyle = 6
-private val guiTileStyle = 9
+val guiSideStyle = 6
+val guiTileStyle = 9
 // A title that opens and closes what is below it
-private val guiFoldStyle = 7
+val guiFoldStyle = 7
 // Pages with tabs for documents, and one of the pages
-private val guiDocsStyle = 10
-private val guiDocPageStyle = 11
+val guiDocsStyle = 10
+val guiDocPageStyle = 11
 
-private def guiSearches(id: Int): Boolean = guiKind(id) == guiTextFieldKind && guiInts[id][pStyle] == guiSearchStyle
+def guiSearches(id: Int): Boolean = guiKind(id) == guiTextFieldKind && guiInts[id][pStyle] == guiSearchStyle
 
-private def guiStyled(widget: Widget): Int = {
+def guiStyled(widget: Widget): Int = {
   val id = guiCheck(widget)
   if(guiKind(id) >= guiMenuKind) {
     __fail("gui: this widget has no looks to set")
@@ -169,28 +169,30 @@ private def guiStyled(widget: Widget): Int = {
   id
 }
 
-private def guiRestyle(id: Int): Unit = {
+def guiRestyle(id: Int): Unit = {
   backendStyle(id)
   guiResized(id)
 }
 
-// The color of the text of a widget. A color is "#RRGGBB", or the name of a
-// tone that follows the theme: "text", "muted", "accent", "danger", "success",
-// "warning", "window", "card", "border", "selection" or "fill".
-def setColor(widget: Widget, color: String): Unit = {
-  val id = guiStyled(widget)
-  guiInts[id][pColor] = guiRgb(color)
-  guiRestyle(id)
+export {
+  // The color of the text of a widget. A color is "#RRGGBB", or the name of a
+  // tone that follows the theme: "text", "muted", "accent", "danger", "success",
+  // "warning", "window", "card", "border", "selection" or "fill".
+  def setColor(widget: Widget, color: String): Unit = {
+    val id = guiStyled(widget)
+    guiInts[id][pColor] = guiRgb(color)
+    guiRestyle(id)
+  }
+
+  // The color behind a widget and what it holds.
+  def setBackground(widget: Widget, color: String): Unit = {
+    val id = guiStyled(widget)
+    guiInts[id][pFill] = guiRgb(color)
+    guiRestyleAll(id)
+  }
 }
 
-// The color behind a widget and what it holds.
-def setBackground(widget: Widget, color: String): Unit = {
-  val id = guiStyled(widget)
-  guiInts[id][pFill] = guiRgb(color)
-  guiRestyleAll(id)
-}
-
-private def guiRestyleAll(id: Int): Unit = if(guiIsMenuItem(guiKind(id))) backendStyle(id) else if(guiIsTray(guiKind(id))) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
+def guiRestyleAll(id: Int): Unit = if(guiIsMenuItem(guiKind(id))) backendStyle(id) else if(guiIsTray(guiKind(id))) backendTray(id) else if(guiKind(id) <= guiMenuKind) {
   if(guiKind(id) < guiMenuKind) {
     guiRestyle(id)
   }
@@ -203,7 +205,7 @@ private def guiRestyleAll(id: Int): Unit = if(guiIsMenuItem(guiKind(id))) backen
 }
 
 // The size of the text in points, and whether it is bold.
-def setFont(widget: Widget, size: Int, bold: Boolean): Unit = {
+export def setFont(widget: Widget, size: Int, bold: Boolean): Unit = {
   val id = guiStyled(widget)
   if(size < 1) {
     __fail("gui: a font size is at least 1")
@@ -213,31 +215,33 @@ def setFont(widget: Widget, size: Int, bold: Boolean): Unit = {
   guiRestyle(id)
 }
 
-private def guiSetStyle(button: Widget, style: Int): Unit = {
+def guiSetStyle(button: Widget, style: Int): Unit = {
   val id = guiCheckKind(button, guiButtonKind, "a button")
   guiInts[id][pStyle] = style
   guiRestyle(id)
 }
 
-// Make a button stand out as the one to press. Enter presses it too.
-def primary(button: Widget): Unit = guiSetStyle(button, guiPrimaryStyle)
+export {
+  // Make a button stand out as the one to press. Enter presses it too.
+  def primary(button: Widget): Unit = guiSetStyle(button, guiPrimaryStyle)
 
-// Make a button look like the dangerous one.
-def danger(button: Widget): Unit = guiSetStyle(button, guiDangerStyle)
+  // Make a button look like the dangerous one.
+  def danger(button: Widget): Unit = guiSetStyle(button, guiDangerStyle)
 
-// Show a button without a frame until the pointer is on it.
-def flat(button: Widget): Unit = guiSetStyle(button, guiFlatStyle)
+  // Show a button without a frame until the pointer is on it.
+  def flat(button: Widget): Unit = guiSetStyle(button, guiFlatStyle)
 
-// "light", "dark", or "system" to follow the setting of the system, which is
-// how a program begins.
-def setTheme(theme: String): Unit = {
-  guiMood = if(theme == "system") 0 else if(theme == "light") 1 else if(theme == "dark") 2 else __fail("gui: a theme is \"system\", \"light\" or \"dark\", not \"#{theme}\"")
-  guiStart()
-  guiRepaint()
+  // "light", "dark", or "system" to follow the setting of the system, which is
+  // how a program begins.
+  def setTheme(theme: String): Unit = {
+    guiMood = if(theme == "system") 0 else if(theme == "light") 1 else if(theme == "dark") 2 else __fail("gui: a theme is \"system\", \"light\" or \"dark\", not \"#{theme}\"")
+    guiStart()
+    guiRepaint()
+  }
 }
 
 // The color of what stands out: chosen lines, primary buttons, links.
-def setAccent(color: String): Unit = {
+export def setAccent(color: String): Unit = {
   val rgb = guiRgb(color)
   if(rgb >= guiTone) {
     __fail("gui: the accent is a color \"#RRGGBB\"")
@@ -248,12 +252,12 @@ def setAccent(color: String): Unit = {
 }
 
 // Whether the windows are dark now.
-def isDark(): Boolean = {
+export def isDark(): Boolean = {
   guiStart()
   guiDark
 }
 
-private def guiStart(): Unit = if(!guiStarted) {
+def guiStart(): Unit = if(!guiStarted) {
   guiStarted = true
   backendStart()
   guiDark = guiMood == 2 || (guiMood == 0 && backendDark())
@@ -261,7 +265,7 @@ private def guiStart(): Unit = if(!guiStarted) {
 }
 
 // Take over a new theme everywhere.
-private def guiRepaint(): Unit = {
+def guiRepaint(): Unit = {
   guiDark = guiMood == 2 || (guiMood == 0 && backendDark())
   backendTheme()
   mutable id = 0
@@ -275,7 +279,7 @@ private def guiRepaint(): Unit = {
   guiRedrawCanvases()
 }
 
-extension (this: Widget) {
+export extension (this: Widget) {
   def color(color: String): Widget = {
     setColor(this, color)
     this

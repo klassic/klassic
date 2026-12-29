@@ -3,24 +3,24 @@
 // The windows that are to be found again, what each is called, and what is
 // known of it: its place, its size and 1 if it fills the screen. The size is 0
 // before that is known.
-record GuiPlaced { window: Int; name: String; known: Array<Int>; seen: Array<Int> }
-private val guiPlaced: Array<GuiPlaced> = Array#empty()
+export record GuiPlaced { window: Int; name: String; known: Array<Int>; seen: Array<Int> }
+val guiPlaced: Array<GuiPlaced> = Array#empty()
 
 // How a window fills the screen: not, all of it, or as something that is not
 // kept in mind.
-private val guiNormalPlace = 0
-private val guiLargestPlace = 1
-private val guiOtherPlace = 2
+val guiNormalPlace = 0
+val guiLargestPlace = 1
+val guiOtherPlace = 2
 
 // The size of the inside of a window, its toolbar and status bar included and
 // its menus not. 0 stands for what is not known before the window is shown.
-def windowSize(window: Widget): (Int, Int) = {
+export def windowSize(window: Widget): (Int, Int) = {
   val id = guiCheckKind(window, guiWindowKind, "a window")
   if(guiInts[id][pFlag] == 0) (guiInts[id][pLow], guiInts[id][pHigh]) else (backendInner(id, true), backendInner(id, false))
 }
 
 // Give a window another size, as far as its contents and the screen allow.
-def setWindowSize(window: Widget, width: Int, height: Int): Unit = {
+export def setWindowSize(window: Widget, width: Int, height: Int): Unit = {
   val id = guiCheckKind(window, guiWindowKind, "a window")
   if(width < 1 || height < 1) {
     __fail("gui: a window needs a width and a height above 0")
@@ -36,7 +36,7 @@ def setWindowSize(window: Widget, width: Int, height: Int): Unit = {
 // Let a window appear where it was, and as large as it was, when the program
 // ran last. `name` says which program and which window that is, as in
 // "my-notes" and "my-notes/search". To be called before the window is shown.
-def rememberWindow(window: Widget, name: String): Unit = {
+export def rememberWindow(window: Widget, name: String): Unit = {
   guiKeepsWindow = true
   val id = guiCheckKind(window, guiWindowKind, "a window")
   if(name == "" || startsWith(name, "/") || endsWith(name, "/") || indexOf(name, "..") >= 0 || indexOf(name, "\\") >= 0 || indexOf(name, ":") >= 0) {
@@ -54,13 +54,13 @@ def rememberWindow(window: Widget, name: String): Unit = {
   }
 }
 
-private def guiPlacePath(name: String): String = {
+def guiPlacePath(name: String): String = {
   val folder = backendSettings()
   if(folder == "") "" else "#{folder}/#{name}/window.txt"
 }
 
 // A file that somebody has changed is not worth an error.
-private def guiReadPlace(path: String, known: Array<Int>): Unit = {
+def guiReadPlace(path: String, known: Array<Int>): Unit = {
   __attempt(() => {
     val numbers = Array#fromList(split(trim(FileInput#readAll(path)), " "))
     if(numbers.size() == known.size()) {
@@ -80,7 +80,7 @@ private def guiReadPlace(path: String, known: Array<Int>): Unit = {
   ()
 }
 
-private def guiPlaceOf(id: Int): Int = {
+def guiPlaceOf(id: Int): Int = {
   mutable at = guiPlaced.size() - 1
   while(at >= 0 && guiPlaced[at].window != id) {
     at -= 1
@@ -92,7 +92,7 @@ private def guiPlaceOf(id: Int): Int = {
 // closed. One that fills the screen goes back to what was known before. A
 // window may be moved first and said to fill the screen after that, so a place
 // counts once it is seen twice, or if this is the `last` look.
-private def guiNotePlaces(last: Boolean): Unit = if(guiKeepsWindow) {
+def guiNotePlaces(last: Boolean): Unit = if(guiKeepsWindow) {
   mutable at = 0
   while(at < guiPlaced.size()) {
     val id = guiPlaced[at].window
@@ -124,7 +124,7 @@ private def guiNotePlaces(last: Boolean): Unit = if(guiKeepsWindow) {
 
 // Write down where window `id` is, which goes. That it cannot be written, for
 // want of room say, is no reason to end a program.
-private def guiKeepPlace(id: Int): Unit = if(guiKeepsWindow) {
+def guiKeepPlace(id: Int): Unit = if(guiKeepsWindow) {
   val at = guiPlaceOf(id)
   if(at >= 0) {
     val placed = guiPlaced[at]
@@ -141,7 +141,7 @@ private def guiKeepPlace(id: Int): Unit = if(guiKeepsWindow) {
 }
 
 // The program ends with windows open.
-private def guiKeepPlaces(): Unit = if(guiKeepsWindow) {
+def guiKeepPlaces(): Unit = if(guiKeepsWindow) {
   guiNotePlaces(true)
   mutable at = 0
   while(at < guiPlaced.size()) {
@@ -154,7 +154,7 @@ private def guiKeepPlaces(): Unit = if(guiKeepsWindow) {
 
 // Whether the place of window `id` is known from an earlier run. A dialog is
 // shown over its window instead.
-private def guiHasPlace(id: Int): Boolean = guiKeepsWindow && {
+def guiHasPlace(id: Int): Boolean = guiKeepsWindow && {
   val at = guiPlaceOf(id)
   at >= 0 && guiInts[id][pValue] < 0 && guiPlaced[at].known[2] > 0
 }
@@ -163,7 +163,7 @@ private def guiHasPlace(id: Int): Boolean = guiKeepsWindow && {
 
 // Open an address of the web, or a new mail for a `mailto:` address, in the
 // program that the user has chosen for that. The answer is whether there is one.
-def openLink(address: String): Boolean = {
+export def openLink(address: String): Boolean = {
   val small = toLowerCase(address)
   if(!startsWith(small, "https://") && !startsWith(small, "http://") && !startsWith(small, "mailto:")) {
     // What else a system opens may be a program.
@@ -175,7 +175,7 @@ def openLink(address: String): Boolean = {
 
 // Open a file or a folder in the program that the user has for its kind, as a
 // double click on it does. That runs a file that is a program.
-def openDocument(path: String): Boolean = {
+export def openDocument(path: String): Boolean = {
   if(!Dir#exists(path)) {
     __fail("gui: there is no file \"#{path}\"")
   }

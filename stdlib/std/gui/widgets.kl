@@ -1,7 +1,7 @@
 // ---- making widgets
 
 // Let the system make widget `id`, once everything it shows is set.
-private def guiMake(id: Int): Widget = {
+def guiMake(id: Int): Widget = {
   guiMuted += 1
   backendMake(id)
   guiLeaveFiles(id)
@@ -14,7 +14,7 @@ private def guiMake(id: Int): Widget = {
 
 // A window, not yet on screen. It holds its widgets from top to bottom. A
 // length of 0 is the one that its widgets need.
-def window(title: String, width: Int = 0, height: Int = 0): Widget = {
+export def window(title: String, width: Int = 0, height: Int = 0): Widget = {
   guiStart()
   val id = guiAdd(guiWindowKind, -1)
   guiTexts[id][tText] = title
@@ -27,7 +27,7 @@ def window(title: String, width: Int = 0, height: Int = 0): Widget = {
 
 // A window that belongs to another one, which waits while `showDialog` shows
 // it.
-def dialog(owner: Widget, title: String, width: Int = 0, height: Int = 0): Widget = {
+export def dialog(owner: Widget, title: String, width: Int = 0, height: Int = 0): Widget = {
   val over = guiCheckKind(owner, guiWindowKind, "a window")
   val id = guiAdd(guiWindowKind, -1)
   guiTexts[id][tText] = title
@@ -38,19 +38,21 @@ def dialog(owner: Widget, title: String, width: Int = 0, height: Int = 0): Widge
   guiMake(id)
 }
 
-private def guiHolder(kind: Int, parent: Widget): Widget = guiMake(guiChild(kind, parent))
+def guiHolder(kind: Int, parent: Widget): Widget = guiMake(guiChild(kind, parent))
 
-// Widgets of a column are stacked, widgets of a row are side by side.
-def column(parent: Widget): Widget = guiHolder(guiColumnKind, parent)
-def row(parent: Widget): Widget = guiHolder(guiRowKind, parent)
+export {
+  // Widgets of a column are stacked, widgets of a row are side by side.
+  def column(parent: Widget): Widget = guiHolder(guiColumnKind, parent)
+  def row(parent: Widget): Widget = guiHolder(guiRowKind, parent)
 
-// Widgets side by side that go on in the next line where they have no room, as
-// words do: for tags, for tiles, or for a bar in a narrow window.
-def flow(parent: Widget): Widget = guiHolder(guiAFlow(), parent)
+  // Widgets side by side that go on in the next line where they have no room, as
+  // words do: for tags, for tiles, or for a bar in a narrow window.
+  def flow(parent: Widget): Widget = guiHolder(guiAFlow(), parent)
+}
 
 // Widgets in lines of `columns`, each column as wide as it needs. A form has
 // its labels in one column and its fields in the next.
-def grid(parent: Widget, columns: Int): Widget = {
+export def grid(parent: Widget, columns: Int): Widget = {
   if(columns < 1) {
     __fail("gui: a grid has at least one column")
   }
@@ -59,37 +61,39 @@ def grid(parent: Widget, columns: Int): Widget = {
   guiMake(id)
 }
 
-// A column in a frame with a title, and one on a surface of its own.
-def group(parent: Widget, title: String): Widget = {
-  val id = guiChild(guiAGroup(), parent)
-  guiTexts[id][tText] = title
-  guiMake(id)
-}
+export {
+  // A column in a frame with a title, and one on a surface of its own.
+  def group(parent: Widget, title: String): Widget = {
+    val id = guiChild(guiAGroup(), parent)
+    guiTexts[id][tText] = title
+    guiMake(id)
+  }
 
-def card(parent: Widget): Widget = guiHolder(guiACard(), parent)
+  def card(parent: Widget): Widget = guiHolder(guiACard(), parent)
 
-// A column that scrolls where it has no room for all it holds.
-def scrollPane(parent: Widget): Widget = guiHolder(guiAScroll(), parent)
+  // A column that scrolls where it has no room for all it holds.
+  def scrollPane(parent: Widget): Widget = guiHolder(guiAScroll(), parent)
 
-// Two parts with a divider between them that the user can move: side by side,
-// or with `stacked` one above the other. `share` is what the first part gets of
-// 100.
-def splitPane(parent: Widget, share: Int = 50, stacked: Boolean = false): Widget = {
-  val id = guiChild(guiASplit(), parent)
-  guiInts[id][pValue] = guiBetween(share, 0, 100) * 10
-  guiInts[id][pFlag] = guiOne(stacked)
-  guiMake(id)
-}
+  // Two parts with a divider between them that the user can move: side by side,
+  // or with `stacked` one above the other. `share` is what the first part gets of
+  // 100.
+  def splitPane(parent: Widget, share: Int = 50, stacked: Boolean = false): Widget = {
+    val id = guiChild(guiASplit(), parent)
+    guiInts[id][pValue] = guiBetween(share, 0, 100) * 10
+    guiInts[id][pFlag] = guiOne(stacked)
+    guiMake(id)
+  }
 
-// Room that nothing is in: it pushes what comes after it to the end.
-def spacer(parent: Widget): Widget = {
-  val id = guiChild(guiASpacer(), parent)
-  guiInts[id][pNaturalWide] = 0
-  Widget { id }
+  // Room that nothing is in: it pushes what comes after it to the end.
+  def spacer(parent: Widget): Widget = {
+    val id = guiChild(guiASpacer(), parent)
+    guiInts[id][pNaturalWide] = 0
+    Widget { id }
+  }
 }
 
 // A part of a window whose widgets lie where `place` puts them.
-def panel(parent: Widget, height: Int = 0): Widget = {
+export def panel(parent: Widget, height: Int = 0): Widget = {
   val id = guiChild(guiAPanel(), parent)
   if(height > 0) {
     guiInts[id][pTall] = height
@@ -99,7 +103,7 @@ def panel(parent: Widget, height: Int = 0): Widget = {
 
 // Put a widget of a panel `x` to the right of and `y` below the panel's upper
 // left corner, `width` by `height`.
-def place(widget: Widget, x: Int, y: Int, width: Int, height: Int): Unit = {
+export def place(widget: Widget, x: Int, y: Int, width: Int, height: Int): Unit = {
   val id = guiCheck(widget)
   val parent = guiInts[id][pParent]
   if(parent < 0 || !guiIsPanel(guiKind(parent))) {
@@ -117,30 +121,32 @@ def place(widget: Widget, x: Int, y: Int, width: Int, height: Int): Unit = {
 
 // ---- controls
 
-private def guiWritten(kind: Int, parent: Widget, text: String): Int = {
+def guiWritten(kind: Int, parent: Widget, text: String): Int = {
   val id = guiChild(kind, parent)
   guiTexts[id][tText] = text
   id
 }
 
-def label(parent: Widget, text: String): Widget = guiMake(guiWritten(guiLabelKind, parent, text))
+export {
+  def label(parent: Widget, text: String): Widget = guiMake(guiWritten(guiLabelKind, parent, text))
 
-// A label in large bold type, for the title of a window or of a part of it.
-def heading(parent: Widget, text: String): Widget = {
-  val id = guiWritten(guiLabelKind, parent, text)
-  guiInts[id][pSize] = 16
-  guiInts[id][pBold] = 1
-  guiMake(id)
+  // A label in large bold type, for the title of a window or of a part of it.
+  def heading(parent: Widget, text: String): Widget = {
+    val id = guiWritten(guiLabelKind, parent, text)
+    guiInts[id][pSize] = 16
+    guiInts[id][pBold] = 1
+    guiMake(id)
+  }
+
+  // Text over as many lines as it needs at the width it gets.
+  def paragraph(parent: Widget, text: String): Widget = {
+    val id = guiWritten(guiLabelKind, parent, text)
+    guiInts[id][pWrap] = 1
+    guiMake(id)
+  }
 }
 
-// Text over as many lines as it needs at the width it gets.
-def paragraph(parent: Widget, text: String): Widget = {
-  val id = guiWritten(guiLabelKind, parent, text)
-  guiInts[id][pWrap] = 1
-  guiMake(id)
-}
-
-def button(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widget = {
+export def button(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widget = {
   val id = guiWritten(guiButtonKind, parent, text)
   guiOn(id, aMain, onClick)
   if(guiIsToolbar(guiKind(parent.id))) {
@@ -150,55 +156,59 @@ def button(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widg
 }
 
 // Words to click on, as in a page of the web.
-def link(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widget = {
+export def link(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widget = {
   val id = guiWritten(guiALink(), parent, text)
   guiOn(id, aMain, onClick)
   guiMake(id)
 }
 
-private def guiField(parent: Widget, text: String, secret: Boolean, onChange: (String) => Unit): Widget = {
+def guiField(parent: Widget, text: String, secret: Boolean, onChange: (String) => Unit): Widget = {
   val id = guiWritten(guiTextFieldKind, parent, text)
   guiInts[id][pFlag] = guiOne(secret)
   guiOn(id, aMain, () => onChange(backendText(id)))
   guiMake(id)
 }
 
-// A line of text the user can edit. `onChange` gets the text after each edit.
-def textField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, false, onChange)
+export {
+  // A line of text the user can edit. `onChange` gets the text after each edit.
+  def textField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, false, onChange)
 
-// A text field that shows dots in place of what is typed.
-def passwordField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, true, onChange)
+  // A text field that shows dots in place of what is typed.
+  def passwordField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = guiField(parent, text, true, onChange)
 
-// A text field to search with: it shows a magnifying glass, and a cross or Escape
-// empties it. `onChange` gets the text after each edit.
-def searchField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
-  val id = guiWritten(guiTextFieldKind, parent, text)
-  guiInts[id][pStyle] = guiSearchStyle
-  guiOn(id, aMain, () => onChange(backendText(id)))
-  guiMake(id)
+  // A text field to search with: it shows a magnifying glass, and a cross or Escape
+  // empties it. `onChange` gets the text after each edit.
+  def searchField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+    val id = guiWritten(guiTextFieldKind, parent, text)
+    guiInts[id][pStyle] = guiSearchStyle
+    guiOn(id, aMain, () => onChange(backendText(id)))
+    guiMake(id)
+  }
+
+  // Lines of text the user can edit, separated by "\n". `onChange` gets all of
+  // it after each edit.
+  def textArea(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+    val id = guiWritten(guiATextArea(), parent, text)
+    guiOn(id, aMain, () => onChange(backendText(id)))
+    guiMake(id)
+  }
 }
 
-// Lines of text the user can edit, separated by "\n". `onChange` gets all of
-// it after each edit.
-def textArea(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
-  val id = guiWritten(guiATextArea(), parent, text)
-  guiOn(id, aMain, () => onChange(backendText(id)))
-  guiMake(id)
-}
-
-private def guiMarkBox(kind: Int, parent: Widget, text: String, checked: Boolean, onToggle: (Boolean) => Unit): Widget = {
+def guiMarkBox(kind: Int, parent: Widget, text: String, checked: Boolean, onToggle: (Boolean) => Unit): Widget = {
   val id = guiWritten(kind, parent, text)
   guiInts[id][pValue] = guiOne(checked)
   guiOn(id, aMain, () => onToggle(guiInts[id][pValue] == 1))
   guiMake(id)
 }
 
-def checkbox(parent: Widget, text: String, checked: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = guiMarkBox(guiACheckbox(), parent, text, checked, onToggle)
+export {
+  def checkbox(parent: Widget, text: String, checked: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = guiMarkBox(guiACheckbox(), parent, text, checked, onToggle)
 
-// A checkbox that looks like a switch, for what takes effect at once.
-def toggle(parent: Widget, text: String, on: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = guiMarkBox(guiASwitch(), parent, text, on, onToggle)
+  // A checkbox that looks like a switch, for what takes effect at once.
+  def toggle(parent: Widget, text: String, on: Boolean = false, onToggle: (Boolean) => Unit = guiIgnoreMark): Widget = guiMarkBox(guiASwitch(), parent, text, on, onToggle)
+}
 
-private def guiRanged(kind: Int, parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit): Widget = {
+def guiRanged(kind: Int, parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit): Widget = {
   val id = guiChild(kind, parent)
   guiInts[id][pLow] = low
   guiInts[id][pHigh] = high
@@ -207,20 +217,22 @@ private def guiRanged(kind: Int, parent: Widget, low: Int, high: Int, value: Int
   guiMake(id)
 }
 
-// A slider over the whole numbers from `low` to `high`.
-def slider(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit = guiIgnore): Widget = guiRanged(guiASlider(), parent, low, high, value, onChange)
+export {
+  // A slider over the whole numbers from `low` to `high`.
+  def slider(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit = guiIgnore): Widget = guiRanged(guiASlider(), parent, low, high, value, onChange)
 
-// A field for a whole number from `low` to `high`, with arrows to step it.
-def numberBox(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit = guiIgnore): Widget = guiRanged(guiANumber(), parent, low, high, value, onChange)
+  // A field for a whole number from `low` to `high`, with arrows to step it.
+  def numberBox(parent: Widget, low: Int, high: Int, value: Int, onChange: (Int) => Unit = guiIgnore): Widget = guiRanged(guiANumber(), parent, low, high, value, onChange)
 
-// How far something has come, from 0 to 100. `setValue` moves it.
-def progressBar(parent: Widget, value: Int = 0): Widget = guiRanged(guiAProgress(), parent, 0, 100, value, guiIgnore)
+  // How far something has come, from 0 to 100. `setValue` moves it.
+  def progressBar(parent: Widget, value: Int = 0): Widget = guiRanged(guiAProgress(), parent, 0, 100, value, guiIgnore)
 
-// A line between what is before and what comes after.
-def separator(parent: Widget): Widget = guiHolder(guiASeparator(), parent)
+  // A line between what is before and what comes after.
+  def separator(parent: Widget): Widget = guiHolder(guiASeparator(), parent)
+}
 
 // The system has a new value for a widget the user moves.
-private def guiMoved(id: Int, value: Int): Unit = {
+def guiMoved(id: Int, value: Int): Unit = {
   val shown = guiBetween(value, guiInts[id][pLow], guiInts[id][pHigh])
   if(guiInts[id][pValue] != shown) {
     guiInts[id][pValue] = shown
@@ -228,21 +240,23 @@ private def guiMoved(id: Int, value: Int): Unit = {
   }
 }
 
-private def guiMarked(id: Int, on: Boolean): Unit = if((guiInts[id][pValue] == 1) != on) {
+def guiMarked(id: Int, on: Boolean): Unit = if((guiInts[id][pValue] == 1) != on) {
   guiInts[id][pValue] = guiOne(on)
   guiRaise(id, aMain)
 }
 
-// Choices of which one is taken, shown one under another. `chosen` is the
-// place of the one taken at first, counted from 0. `selected`, `select`,
-// `choose` and `onSelect` work as on a list box.
-def radioGroup(parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit = guiIgnore): Widget = guiOneOf(guiARadioGroup(), parent, items, chosen, onSelect)
+export {
+  // Choices of which one is taken, shown one under another. `chosen` is the
+  // place of the one taken at first, counted from 0. `selected`, `select`,
+  // `choose` and `onSelect` work as on a list box.
+  def radioGroup(parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit = guiIgnore): Widget = guiOneOf(guiARadioGroup(), parent, items, chosen, onSelect)
 
-// The same choices side by side in one frame, for a few short ones: how a list is
-// shown, or the span of a chart.
-def segments(parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit = guiIgnore): Widget = guiOneOf(guiASegments(), parent, items, chosen, onSelect)
+  // The same choices side by side in one frame, for a few short ones: how a list is
+  // shown, or the span of a chart.
+  def segments(parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit = guiIgnore): Widget = guiOneOf(guiASegments(), parent, items, chosen, onSelect)
+}
 
-private def guiOneOf(kind: Int, parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit): Widget = {
+def guiOneOf(kind: Int, parent: Widget, items: List<String>, chosen: Int, onSelect: (Int) => Unit): Widget = {
   if(chosen < 0 || chosen >= size(items)) {
     __fail("gui: a group of radio buttons has one of its choices taken")
   }
@@ -262,7 +276,7 @@ private def guiOneOf(kind: Int, parent: Widget, items: List<String>, chosen: Int
   Widget { id }
 }
 
-private def guiMarkRadios(group: Int): Unit = {
+def guiMarkRadios(group: Int): Unit = {
   val kids = guiKids[group]
   guiMuted += 1
   mutable at = 0
@@ -275,7 +289,7 @@ private def guiMarkRadios(group: Int): Unit = {
 }
 
 // The user has pressed radio button `id`.
-private def guiPicked(id: Int): Unit = {
+def guiPicked(id: Int): Unit = {
   val group = guiInts[id][pParent]
   val place = guiInts[id][pLow]
   if(guiInts[group][pValue] != place) {
@@ -287,14 +301,14 @@ private def guiPicked(id: Int): Unit = {
 
 // Pages of which one is seen at a time, chosen by their titles. Make the
 // pages with `page`. `onSelect` gets the place of the page the user turns to.
-def tabs(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
+export def tabs(parent: Widget, onSelect: (Int) => Unit = guiIgnore): Widget = {
   val id = guiChild(guiATabs(), parent)
   guiOn(id, aMain, () => onSelect(guiInts[id][pValue]))
   guiMake(id)
 }
 
 // A column that is one page of `tabs`, of `documents` or of a `navigation`.
-def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) guiSidePage(tabs.id, title) else if(guiIsDocs(tabs.id)) guiDocPage(tabs.id, title) else {
+export def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) guiSidePage(tabs.id, title) else if(guiIsDocs(tabs.id)) guiDocPage(tabs.id, title) else {
   val into = guiCheckKind(tabs, guiTabsKind, "tabs")
   val id = guiAdd(guiAPage(), into)
   guiTexts[id][tText] = title
@@ -307,7 +321,7 @@ def page(tabs: Widget, title: String): Widget = if(guiCanTurn(guiCheck(tabs))) g
 }
 
 // The page at `place` of tabs `id` is to be seen.
-private def guiTurn(id: Int, place: Int): Unit = if(guiInts[id][pValue] != place) {
+def guiTurn(id: Int, place: Int): Unit = if(guiInts[id][pValue] != place) {
   guiInts[id][pValue] = place
   guiMuted += 1
   backendSetValue(id)
@@ -316,21 +330,21 @@ private def guiTurn(id: Int, place: Int): Unit = if(guiInts[id][pValue] != place
   guiStain(id)
 }
 
-private def guiTurned(id: Int, place: Int): Unit = if(guiInts[id][pValue] != place) {
+def guiTurned(id: Int, place: Int): Unit = if(guiInts[id][pValue] != place) {
   guiTurn(id, place)
   guiRaise(id, aMain)
 }
 
 // A bar of buttons along the top of a window. Its buttons have no frame; give
 // them icons with `setIcon`.
-def toolbar(window: Widget): Widget = {
+export def toolbar(window: Widget): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   guiMake(guiAdd(guiAToolbar(), owner))
 }
 
 // A bar along the bottom of a window that holds other widgets: the state of the
 // program, how far it is, or the buttons of a dialog.
-def footer(window: Widget): Widget = {
+export def footer(window: Widget): Widget = {
   guiMakesFooter = true
   val id = guiAdd(guiAToolbar(), guiCheckKind(window, guiWindowKind, "a window"))
   guiInts[id][pFlag] = 1
@@ -340,7 +354,7 @@ def footer(window: Widget): Widget = {
 }
 
 // A line of text along the bottom of a window. `setText` changes it.
-def statusBar(window: Widget, text: String = ""): Widget = {
+export def statusBar(window: Widget, text: String = ""): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   val id = guiAdd(guiAStatus(), owner)
   guiTexts[id][tText] = text
@@ -348,7 +362,7 @@ def statusBar(window: Widget, text: String = ""): Widget = {
 }
 
 // A few words shown while the pointer rests on a widget.
-def setTooltip(widget: Widget, text: String): Unit = {
+export def setTooltip(widget: Widget, text: String): Unit = {
   val id = guiStyled(widget)
   guiTexts[id][tTip] = text
   if(guiHandle(id) != 0L) {
@@ -361,13 +375,13 @@ def setTooltip(widget: Widget, text: String): Unit = {
 // out the texts of buttons and labels by itself. A field has the name of the label
 // in front of it, and a button with only an icon that of its tooltip.
 
-private def guiNamedAfterLabel(id: Int): Boolean = {
+def guiNamedAfterLabel(id: Int): Boolean = {
   val kind = guiKind(id)
   guiEdits(id) || guiIsSlider(kind) || guiIsNumber(kind) || guiIsDrop(kind) || guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind) || guiIsProgress(kind) || (kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) || guiHasFigureValue(id)
 }
 
 // The label in front of a widget that shares its row, column or grid, or -1.
-private def guiLabelOf(id: Int): Int = {
+def guiLabelOf(id: Int): Int = {
   val parent = guiInts[id][pParent]
   mutable found = -1
   if(parent >= 0) {
@@ -383,7 +397,7 @@ private def guiLabelOf(id: Int): Int = {
   found
 }
 
-private def guiSpokenName(id: Int): String = {
+def guiSpokenName(id: Int): String = {
   val kind = guiKind(id)
   val label = if(guiTexts[id][tSpoken] == "" && guiNamedAfterLabel(id)) guiLabelOf(id) else -1
   val words = if(label >= 0) guiTexts[label][tText] else guiTexts[id][tSpoken]
@@ -399,7 +413,7 @@ private def guiSpokenName(id: Int): String = {
   else name
 }
 
-private def guiSpeak(id: Int): Unit = if(guiKind(id) < guiMenuKind && guiHandle(id) != 0L) {
+def guiSpeak(id: Int): Unit = if(guiKind(id) < guiMenuKind && guiHandle(id) != 0L) {
   val name = guiSpokenName(id)
   if(name != "") {
     backendSpeak(id, name)
@@ -408,7 +422,7 @@ private def guiSpeak(id: Int): Unit = if(guiKind(id) < guiMenuKind && guiHandle(
 
 // What a screen reader calls a widget, for those that have neither a text nor a
 // label in front of them, such as a canvas.
-def setAccessibleName(widget: Widget, name: String): Unit = {
+export def setAccessibleName(widget: Widget, name: String): Unit = {
   val id = guiStyled(widget)
   guiTexts[id][tSpoken] = name
   guiSpeak(id)
@@ -416,7 +430,7 @@ def setAccessibleName(widget: Widget, name: String): Unit = {
 
 // What an empty text field says about itself, or a list, a table or a tree in which
 // nothing is shown.
-def setPlaceholder(field: Widget, text: String): Unit = {
+export def setPlaceholder(field: Widget, text: String): Unit = {
   val id = guiPart(guiCheck(field))
   if(guiKind(id) != guiTextFieldKind && !guiHasLines(id)) {
     __fail("gui: this widget is not a text field, a list box, a table or a tree")
@@ -427,7 +441,7 @@ def setPlaceholder(field: Widget, text: String): Unit = {
 
 // Mark a field as wrong, with the reason as its tooltip. "" takes the mark
 // away.
-def setError(field: Widget, reason: String): Unit = {
+export def setError(field: Widget, reason: String): Unit = {
   val id = guiStyled(field)
   val kind = guiKind(id)
   if(!guiEdits(id) && !guiIsDrop(kind) && !guiIsNumber(kind) && !(kind == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle)) {
@@ -440,11 +454,11 @@ def setError(field: Widget, reason: String): Unit = {
 
 // ---- what a widget shows
 
-private def guiEdits(id: Int): Boolean = guiKind(id) == guiTextFieldKind || guiIsTextArea(guiKind(id))
+def guiEdits(id: Int): Boolean = guiKind(id) == guiTextFieldKind || guiIsTextArea(guiKind(id))
 
 // The text of a label, button, checkbox, text field, text area or menu item,
 // or a window's title.
-def setText(widget: Widget, text: String): Unit = {
+export def setText(widget: Widget, text: String): Unit = {
   val id = guiCheck(widget)
   if(guiKind(id) == guiButtonKind && guiInts[id][pStyle] == guiFieldStyle) {
     __fail("gui: the text of this widget is its value, see setDate and setPickedColor")
@@ -486,12 +500,12 @@ def setText(widget: Widget, text: String): Unit = {
   }
 }
 
-def text(widget: Widget): String = {
+export def text(widget: Widget): String = {
   val id = guiCheck(widget)
   if(guiEdits(id)) backendText(id) else guiTexts[id][tText]
 }
 
-private def guiMarkable(widget: Widget): Int = {
+def guiMarkable(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
   if(!guiIsCheckbox(kind) && !guiIsSwitch(kind) && !guiIsMenuItem(kind) && kind != guiButtonKind && !guiIsFold(id)) {
@@ -502,7 +516,7 @@ private def guiMarkable(widget: Widget): Int = {
 
 // Set a check box, a switch or an item of a menu on or off, or keep a button
 // pressed, as for "Bold" in an editor.
-def setChecked(widget: Widget, checked: Boolean = true): Unit = {
+export def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   val id = guiMarkable(widget)
   guiInts[id][pValue] = guiOne(checked)
   if(guiKind(id) == guiButtonKind) {
@@ -516,9 +530,9 @@ def setChecked(widget: Widget, checked: Boolean = true): Unit = {
   }
 }
 
-def isChecked(widget: Widget): Boolean = guiInts[guiMarkable(widget)][pValue] == 1
+export def isChecked(widget: Widget): Boolean = guiInts[guiMarkable(widget)][pValue] == 1
 
-private def guiCounts(widget: Widget): Int = {
+def guiCounts(widget: Widget): Int = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
   if(!guiIsSlider(kind) && !guiIsNumber(kind) && !guiIsProgress(kind) && !guiHasFigureValue(id)) {
@@ -527,7 +541,7 @@ private def guiCounts(widget: Widget): Int = {
   id
 }
 
-def setValue(widget: Widget, value: Int): Unit = if(guiHasFigureValue(guiCounts(widget))) guiSetFigure(widget.id, guiBetween(value, 0, guiFigureAt(widget.id).most)) else {
+export def setValue(widget: Widget, value: Int): Unit = if(guiHasFigureValue(guiCounts(widget))) guiSetFigure(widget.id, guiBetween(value, 0, guiFigureAt(widget.id).most)) else {
   val id = widget.id
   guiInts[id][pValue] = guiBetween(value, guiInts[id][pLow], guiInts[id][pHigh])
   guiMuted += 1
@@ -535,11 +549,11 @@ def setValue(widget: Widget, value: Int): Unit = if(guiHasFigureValue(guiCounts(
   guiMuted -= 1
 }
 
-def value(widget: Widget): Int = guiInts[guiCounts(widget)][pValue]
+export def value(widget: Widget): Int = guiInts[guiCounts(widget)][pValue]
 
 // Let a progress bar show that something goes on, for work of which nobody knows
 // how much is left, or let it show its value again. A `spinner` turns or is not seen.
-def setBusy(bar: Widget, busy: Boolean = true): Unit = if(guiIsSpinner(guiCheck(bar))) guiSpin(bar.id, busy) else {
+export def setBusy(bar: Widget, busy: Boolean = true): Unit = if(guiIsSpinner(guiCheck(bar))) guiSpin(bar.id, busy) else {
   val id = guiCheckKind(bar, guiProgressKind, "a progress bar")
   if(guiInts[id][pFlag] != guiOne(busy)) {
     guiInts[id][pFlag] = guiOne(busy)
@@ -549,7 +563,7 @@ def setBusy(bar: Widget, busy: Boolean = true): Unit = if(guiIsSpinner(guiCheck(
 
 // For systems whose bars do not move by themselves: `backendBusyStep` moves one
 // on. `pLength` has its timer.
-private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
+def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
   val timer = every(Widget { id = guiOwner(id) }, 30, () => if(guiAlive(id) && guiInts[id][pFlag] == 1) backendBusyStep(id) else stop(Widget { id = guiInts[id][pLength] }))
   guiInts[id][pLength] = timer.id
 } else {
@@ -557,7 +571,7 @@ private def guiMoveBar(id: Int): Unit = if(guiInts[id][pFlag] == 1) {
   backendSetValue(id)
 }
 
-def setEnabled(widget: Widget, enabled: Boolean = true): Unit = {
+export def setEnabled(widget: Widget, enabled: Boolean = true): Unit = {
   val id = guiCheck(widget)
   if(guiKind(id) < guiLabelKind) {
     // What holds widgets hands it on.
@@ -579,10 +593,10 @@ def setEnabled(widget: Widget, enabled: Boolean = true): Unit = {
   }
 }
 
-def isEnabled(widget: Widget): Boolean = guiInts[guiCheck(widget)][pEnabled] == 1
+export def isEnabled(widget: Widget): Boolean = guiInts[guiCheck(widget)][pEnabled] == 1
 
 // Hide a widget, which then takes no room, or show it again.
-def setVisible(widget: Widget, visible: Boolean = true): Unit = {
+export def setVisible(widget: Widget, visible: Boolean = true): Unit = {
   val id = guiCheck(widget)
   if(guiInts[id][pParent] < 0) {
     __fail("gui: a window is shown with `show` and closed with `close`")
@@ -594,7 +608,7 @@ def setVisible(widget: Widget, visible: Boolean = true): Unit = {
 
 // What `setVisible` said last. The user only sees a widget if what it is in is
 // visible too.
-def isVisible(widget: Widget): Boolean = {
+export def isVisible(widget: Widget): Boolean = {
   val id = guiCheck(widget)
   if(guiInts[id][pParent] < 0) {
     __fail("gui: a window is shown with `show` and closed with `close`")
@@ -602,26 +616,28 @@ def isVisible(widget: Widget): Boolean = {
   guiInts[id][pShown] == 1
 }
 
-// Give a widget the keyboard.
-def focus(widget: Widget): Unit = {
-  val id = guiKeyPart(guiCheck(widget))
-  if(guiHandle(id) != 0L) {
-    backendFocus(id)
+export {
+  // Give a widget the keyboard.
+  def focus(widget: Widget): Unit = {
+    val id = guiKeyPart(guiCheck(widget))
+    if(guiHandle(id) != 0L) {
+      backendFocus(id)
+    }
   }
-}
 
-// Whether a widget has the keyboard, or gets it back when the user turns to its
-// window again.
-def hasFocus(widget: Widget): Boolean = {
-  val id = guiKeyPart(guiCheck(widget))
-  guiHandle(id) != 0L && backendKeeps(id)
+  // Whether a widget has the keyboard, or gets it back when the user turns to its
+  // window again.
+  def hasFocus(widget: Widget): Boolean = {
+    val id = guiKeyPart(guiCheck(widget))
+    guiHandle(id) != 0L && backendKeeps(id)
+  }
 }
 
 // ---- handlers
 
 // What the user would do: press a button or flip a checkbox. The handler runs
 // at the next `step` or in `run`.
-def click(widget: Widget): Unit = {
+export def click(widget: Widget): Unit = {
   val id = guiPart(guiCheck(widget))
   val kind = guiKind(id)
   if(guiInts[id][pEnabled] == 1) {
@@ -641,7 +657,7 @@ def click(widget: Widget): Unit = {
 
 // Replace the handler of a button, a link, an image, a menu item or an icon made
 // with `trayIcon`.
-def onClick(widget: Widget, handler: () => Unit): Unit = {
+export def onClick(widget: Widget, handler: () => Unit): Unit = {
   val id = guiCheck(widget)
   val kind = guiKind(id)
   if(kind != guiButtonKind && !guiIsMenuItem(kind) && !guiIsLink(kind) && !guiIsImage(kind) && !guiIsTray(kind)) {
@@ -658,7 +674,7 @@ def onClick(widget: Widget, handler: () => Unit): Unit = {
 }
 
 // Replace the `onChange` of a text field or a text area.
-def onEdit(field: Widget, handler: (String) => Unit): Unit = {
+export def onEdit(field: Widget, handler: (String) => Unit): Unit = {
   val id = guiCheck(field)
   if(!guiEdits(id)) {
     __fail("gui: this widget is not a text field or a text area")
@@ -666,28 +682,30 @@ def onEdit(field: Widget, handler: (String) => Unit): Unit = {
   guiOn(id, aMain, () => handler(backendText(id)))
 }
 
-// Replace the handler of a slider or a number box.
-def onChange(widget: Widget, handler: (Int) => Unit): Unit = {
-  val id = guiCounts(widget)
-  guiOn(id, aMain, () => handler(guiInts[id][pValue]))
-}
+export {
+  // Replace the handler of a slider or a number box.
+  def onChange(widget: Widget, handler: (Int) => Unit): Unit = {
+    val id = guiCounts(widget)
+    guiOn(id, aMain, () => handler(guiInts[id][pValue]))
+  }
 
-// Replace the handler of a checkbox or a switch.
-def onToggle(widget: Widget, handler: (Boolean) => Unit): Unit = {
-  val id = guiMarkable(widget)
-  guiOn(id, aMain, () => handler(guiInts[id][pValue] == 1))
-}
+  // Replace the handler of a checkbox or a switch.
+  def onToggle(widget: Widget, handler: (Boolean) => Unit): Unit = {
+    val id = guiMarkable(widget)
+    guiOn(id, aMain, () => handler(guiInts[id][pValue] == 1))
+  }
 
-// Run `handler` when the user presses Enter in a text field.
-def onEnter(field: Widget, handler: () => Unit): Unit = {
-  val id = guiCheckKind(field, guiTextFieldKind, "a text field")
-  guiOn(id, aActivate, handler)
-  guiInts[id][pColumns] = 1
+  // Run `handler` when the user presses Enter in a text field.
+  def onEnter(field: Widget, handler: () => Unit): Unit = {
+    val id = guiCheckKind(field, guiTextFieldKind, "a text field")
+    guiOn(id, aActivate, handler)
+    guiInts[id][pColumns] = 1
+  }
 }
 
 // Call `handler` with true when a widget gets the keyboard, and with false when
 // it loses it.
-def onFocus(widget: Widget, handler: (Boolean) => Unit): Unit = {
+export def onFocus(widget: Widget, handler: (Boolean) => Unit): Unit = {
   val id = guiCheck(widget)
   guiOn(id, aFocus, () => {
     if(guiMakesTimes && !backendFocused(id)) {
@@ -705,9 +723,9 @@ def onFocus(widget: Widget, handler: (Boolean) => Unit): Unit = {
 
 // Whether a widget without others in it is a stop. Timers, menus and shortcuts,
 // which come last, are not even views.
-private def guiTakesKeys(kind: Int): Boolean = kind < guiMenuKind && kind != guiLabelKind && !guiIsProgress(kind) && kind != guiSeparatorKind && kind != guiSpacerKind && kind != guiImageKind && kind != guiStatusKind
+def guiTakesKeys(kind: Int): Boolean = kind < guiMenuKind && kind != guiLabelKind && !guiIsProgress(kind) && kind != guiSeparatorKind && kind != guiSpacerKind && kind != guiImageKind && kind != guiStatusKind
 
-private def guiAddStops(id: Int, into: Array<Int>): Unit = foreach(kid in guiKids[id]) {
+def guiAddStops(id: Int, into: Array<Int>): Unit = foreach(kid in guiKids[id]) {
   val kind = guiKind(kid)
   if(guiIsRadio(kind) && guiInView(kid) && guiInts[kid][pEnabled] == 1) {
     // One of a group: the one that is chosen, or else the first
@@ -726,7 +744,7 @@ private def guiAddStops(id: Int, into: Array<Int>): Unit = foreach(kid in guiKid
   }
 }
 
-private def guiAnyRadio(id: Int): Boolean = {
+def guiAnyRadio(id: Int): Boolean = {
   mutable any = false
   foreach(kid in guiKids[id]) {
     any = any || guiInts[kid][pValue] == 1
@@ -734,7 +752,7 @@ private def guiAnyRadio(id: Int): Boolean = {
   any
 }
 
-private def guiStopsOf(window: Int): Array<Int> = {
+def guiStopsOf(window: Int): Array<Int> = {
   val stops: Array<Int> = Array#empty()
   guiAddStops(window, stops)
   stops
@@ -742,11 +760,11 @@ private def guiStopsOf(window: Int): Array<Int> = {
 
 // ---- keys
 
-private val guiShiftKey = 1
-private val guiControlKey = 2
-private val guiAltKey = 4
+val guiShiftKey = 1
+val guiControlKey = 2
+val guiAltKey = 4
 
-private def guiParseKeys(id: Int, keys: String): Unit = {
+def guiParseKeys(id: Int, keys: String): Unit = {
   mutable rest = keys
   mutable mods = 0
   mutable at = indexOf(rest, "+")
@@ -773,7 +791,7 @@ private def guiParseKeys(id: Int, keys: String): Unit = {
 }
 
 // How a menu writes the shortcut of item `id`.
-private def guiKeysText(id: Int): String = {
+def guiKeysText(id: Int): String = {
   val mods = guiInts[id][pMods]
   (if(mods / guiControlKey % 2 == 1) "Ctrl+" else "") + (if(mods / guiAltKey % 2 == 1) "Alt+" else "") + (if(mods % 2 == 1) "Shift+" else "") + guiTexts[id][tKey]
 }
@@ -782,7 +800,7 @@ private def guiKeysText(id: Int): String = {
 // window. Ctrl is the Command key on macOS. Keys with names are "Enter",
 // "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
 // "PageUp", "PageDown", "Left", "Right", "Up", "Down" and "F1" to "F12".
-def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
+export def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
   val owner = guiCheckKind(window, guiWindowKind, "a window")
   val id = guiAdd(guiAShortcut(), owner)
   guiParseKeys(id, keys)
@@ -791,7 +809,7 @@ def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
 }
 
 // The system tells of a key in window `owner`; whether a shortcut takes it.
-private def guiKeyed(owner: Int, mods: Int, key: String): Boolean = {
+def guiKeyed(owner: Int, mods: Int, key: String): Boolean = {
   // Some keyboards want Shift for a sign such as "+".
   val sign = length(key) == 1 && toUpperCase(key) == toLowerCase(key) && indexOf("0123456789", key) < 0
   val loose = if(sign && mods % 2 == 1) mods - guiShiftKey else mods
@@ -813,7 +831,7 @@ private def guiKeyed(owner: Int, mods: Int, key: String): Boolean = {
 
 // Enter was pressed on `focused`, or on no widget with -1: a field with a
 // handler for it takes it, otherwise the primary button of the window.
-private def guiEntered(owner: Int, focused: Int): Boolean = {
+def guiEntered(owner: Int, focused: Int): Boolean = {
   val field = focused >= 0 && guiKind(focused) == guiTextFieldKind && guiInts[focused][pColumns] == 1
   if(field) {
     guiRaise(focused, aActivate)
@@ -844,11 +862,11 @@ private def guiEntered(owner: Int, focused: Int): Boolean = {
 // parentheses at its end it is certain, as is usual where titles are not in Latin
 // letters: "ファイル (F)".
 
-private def guiIsLatin(letter: String): Boolean = letter >= "A" && letter <= "Z" || letter >= "a" && letter <= "z"
+def guiIsLatin(letter: String): Boolean = letter >= "A" && letter <= "Z" || letter >= "a" && letter <= "z"
 
 // The place of the letter in the title of menu or item `id`, or -1, if those in
 // `taken` are taken.
-private def guiAccessIn(title: String, taken: String): Int = {
+def guiAccessIn(title: String, taken: String): Int = {
   val size = length(title)
   if(size > 2 && substring(title, size - 3, size - 2) == "(" && guiIsLatin(substring(title, size - 2, size - 1)) && endsWith(title, ")")) size - 2 else {
     mutable first = -1
@@ -869,7 +887,7 @@ private def guiAccessIn(title: String, taken: String): Int = {
   }
 }
 
-private def guiAccess(id: Int): Int = {
+def guiAccess(id: Int): Int = {
   val kids = guiKids[guiInts[id][pParent]]
   mutable taken = ""
   mutable place = -1
@@ -889,7 +907,7 @@ private def guiAccess(id: Int): Int = {
 }
 
 // The title of a menu or an item for the system, with `mark` in front of its letter.
-private def guiWithAccess(id: Int, mark: String): String = {
+def guiWithAccess(id: Int, mark: String): String = {
   val title = guiTexts[id][tText]
   val place = guiAccess(id)
   def plain(words: String): String = replaceAll(words, mark, mark + mark)
@@ -898,7 +916,7 @@ private def guiWithAccess(id: Int, mark: String): String = {
 
 // A menu in the bar of a window, or one inside a menu. On macOS the bar at the
 // top of the screen holds the menus of all windows.
-def menu(parent: Widget, title: String): Widget = {
+export def menu(parent: Widget, title: String): Widget = {
   val into = guiMenuIn(parent).id
   if(guiKind(into) != guiWindowKind && !guiIsMenu(guiKind(into))) {
     __fail("gui: only a window or a menu has menus")
@@ -912,7 +930,7 @@ def menu(parent: Widget, title: String): Widget = {
 
 // The menu that opens at the pointer when the user presses the right button
 // on a widget.
-def contextMenu(widget: Widget): Widget = {
+export def contextMenu(widget: Widget): Widget = {
   val into = guiCheck(widget)
   val id = guiAdd(guiAMenu(), into)
   guiInts[id][pFlag] = 1
@@ -925,7 +943,7 @@ def contextMenu(widget: Widget): Widget = {
 
 // The context menu of widget `id`, or of what holds it; or -1. A field has one of
 // the system, to copy and paste, which only a menu of its own replaces.
-private def guiContextOf(id: Int): Int = {
+def guiContextOf(id: Int): Int = {
   mutable found = -1
   mutable at = id
   while(found < 0 && at >= 0) {
@@ -942,11 +960,11 @@ private def guiContextOf(id: Int): Int = {
   found
 }
 
-private def guiMenuOf(menu: Widget): Int = guiCheckKind(guiMenuIn(menu), guiMenuKind, "a menu")
+def guiMenuOf(menu: Widget): Int = guiCheckKind(guiMenuIn(menu), guiMenuKind, "a menu")
 
 // A line of a menu. `shortcut` is written beside it and works everywhere in the
 // window, as "Ctrl+S".
-def menuItem(menu: Widget, text: String, onClick: () => Unit = guiNothing, shortcut: String = ""): Widget = {
+export def menuItem(menu: Widget, text: String, onClick: () => Unit = guiNothing, shortcut: String = ""): Widget = {
   val id = guiAdd(guiAMenuItem(), guiMenuOf(menu))
   guiTexts[id][tText] = text
   guiParseKeys(id, shortcut)
@@ -956,7 +974,7 @@ def menuItem(menu: Widget, text: String, onClick: () => Unit = guiNothing, short
 }
 
 // A line of a menu with a mark that choosing it sets and takes away.
-def menuCheck(menu: Widget, text: String, checked: Boolean, onToggle: (Boolean) => Unit = guiIgnoreMark, shortcut: String = ""): Widget = {
+export def menuCheck(menu: Widget, text: String, checked: Boolean, onToggle: (Boolean) => Unit = guiIgnoreMark, shortcut: String = ""): Widget = {
   val id = guiAdd(guiAMenuItem(), guiMenuOf(menu))
   guiTexts[id][tText] = text
   guiInts[id][pFlag] = 1
@@ -969,14 +987,14 @@ def menuCheck(menu: Widget, text: String, checked: Boolean, onToggle: (Boolean) 
 }
 
 // A line between the items of a menu.
-def menuSeparator(menu: Widget): Unit = {
+export def menuSeparator(menu: Widget): Unit = {
   val id = guiAdd(guiAMenuLine(), guiMenuOf(menu))
   backendMenuItem(id)
 }
 
 // ---- timers
 
-private def guiTimer(window: Widget, millis: Int, repeats: Boolean, handler: () => Unit): Widget = {
+def guiTimer(window: Widget, millis: Int, repeats: Boolean, handler: () => Unit): Widget = {
   val owner = guiCheck(window)
   if(guiKind(owner) != guiWindowKind) {
     __fail("gui: a timer belongs to a window")
@@ -993,7 +1011,7 @@ private def guiTimer(window: Widget, millis: Int, repeats: Boolean, handler: () 
 
 // Timer `id` has fired. One that is still waiting to be handled is not added
 // again.
-private def guiTicked(id: Int): Unit = {
+def guiTicked(id: Int): Unit = {
   mutable at = guiRaisedAt
   while(at < guiRaisedIds.size() && guiRaisedIds[at] != id) {
     at += 1
@@ -1004,17 +1022,19 @@ private def guiTicked(id: Int): Unit = {
   }
 }
 
-// Run `handler` once, `millis` milliseconds from now, unless the window is
-// closed or the timer stopped before.
-def after(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, false, handler)
+export {
+  // Run `handler` once, `millis` milliseconds from now, unless the window is
+  // closed or the timer stopped before.
+  def after(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, false, handler)
 
-// Run `handler` every `millis` milliseconds while the window is open.
-def every(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, true, handler)
+  // Run `handler` every `millis` milliseconds while the window is open.
+  def every(window: Widget, millis: Int, handler: () => Unit): Widget = guiTimer(window, millis, true, handler)
+}
 
 // Compute `work()` on another thread while the program goes on, then call `done`
 // with the value, unless the window has been closed. `work` cannot use widgets.
 // An error in it is one of the handler.
-def inBackground(window: Widget, work: () => 'a, done: ('a) => Unit): Unit = {
+export def inBackground(window: Widget, work: () => 'a, done: ('a) => Unit): Unit = {
   val running = task(work)
   val timers: Array<Widget> = Array#empty()
   timers.push(every(window, 15, () => {
@@ -1025,7 +1045,7 @@ def inBackground(window: Widget, work: () => 'a, done: ('a) => Unit): Unit = {
   }))
 }
 
-def stop(timer: Widget): Unit = {
+export def stop(timer: Widget): Unit = {
   val id = timer.id
   if(guiAlive(id)) {
     if(!guiIsTimer(guiKind(id))) {
@@ -1038,11 +1058,11 @@ def stop(timer: Widget): Unit = {
 // ---- the program's life
 
 // Called when the user closes the window, in place of closing it.
-def onClose(window: Widget, handler: () => Unit): Unit = guiOn(guiCheckKind(window, guiWindowKind, "a window"), aMain, handler)
+export def onClose(window: Widget, handler: () => Unit): Unit = guiOn(guiCheckKind(window, guiWindowKind, "a window"), aMain, handler)
 
 // Call `handler` with the width and the height of the inside of a window or of
 // a widget after they have changed.
-def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
+export def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   val id = guiCheck(widget)
   val window = guiKind(id) == guiWindowKind
   guiInts[id][pSpan] = 2
@@ -1060,11 +1080,11 @@ def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
 }
 
 // Keep the destination until delivery: a window can close before the next step.
-private val guiDropped: Array<(Int, List<String>)> = Array#empty()
+val guiDropped: Array<(Int, List<String>)> = Array#empty()
 
 // Call `handler` with the paths of the files that the user drags from another
 // program and drops anywhere on a window.
-def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
+export def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
   val id = guiCheckKind(window, guiWindowKind, "a window")
   guiOn(id, aFiles, () => {
     val paths = guiDropped[0]._2
@@ -1086,20 +1106,20 @@ def onFilesDropped(window: Widget, handler: (List<String>) => Unit): Unit = {
 
 // A field of the system would take a dropped file as a text, its path. In a
 // window that wants files it leaves them to the window.
-private def guiLeaveFiles(id: Int): Unit = if(guiInts[guiOwner(id)][pMany] == 1 && (guiKind(id) == guiTextFieldKind || guiIsTextArea(guiKind(id)) || guiIsNumber(guiKind(id)))) {
+def guiLeaveFiles(id: Int): Unit = if(guiInts[guiOwner(id)][pMany] == 1 && (guiKind(id) == guiTextFieldKind || guiIsTextArea(guiKind(id)) || guiIsNumber(guiKind(id)))) {
   backendLeaveFiles(id)
 }
 
-private def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiMuted == 0 && guiAlive(id) && guiInts[id][pMany] == 1 && size(paths) > 0) {
+def guiFilesFell(id: Int, paths: List<String>): Unit = if(guiMuted == 0 && guiAlive(id) && guiInts[id][pMany] == 1 && size(paths) > 0) {
   guiDropped.push((id, paths))
   guiRaise(id, aFiles)
 }
 
 // What the user would do: drop files on a window. The handler runs at the next
 // `step` or in `run`.
-def dropFiles(window: Widget, paths: List<String>): Unit = guiFilesFell(guiCheckKind(window, guiWindowKind, "a window"), paths)
+export def dropFiles(window: Widget, paths: List<String>): Unit = guiFilesFell(guiCheckKind(window, guiWindowKind, "a window"), paths)
 
-private def guiForget(id: Int): Unit = {
+def guiForget(id: Int): Unit = {
   val kids = Array#fromList(Array#toList(guiKids[id]))
   mutable at = 0
   while(at < kids.size()) {
@@ -1128,7 +1148,7 @@ private def guiForget(id: Int): Unit = {
 }
 
 // Take a widget, and all it holds, out of its window.
-def remove(widget: Widget): Unit = {
+export def remove(widget: Widget): Unit = {
   val id = guiCheck(widget)
   if(guiInts[id][pParent] < 0) {
     __fail("gui: a window is closed with `close`")
@@ -1143,7 +1163,7 @@ def remove(widget: Widget): Unit = {
   guiMuted -= 1
 }
 
-def close(window: Widget): Unit = {
+export def close(window: Widget): Unit = {
   val id = window.id
   if(guiAlive(id)) {
     if(guiKind(id) != guiWindowKind) {
@@ -1166,9 +1186,9 @@ def close(window: Widget): Unit = {
   }
 }
 
-def isOpen(window: Widget): Boolean = guiAlive(window.id)
+export def isOpen(window: Widget): Boolean = guiAlive(window.id)
 
-def openWindows(): Int = {
+export def openWindows(): Int = {
   mutable count = 0
   mutable id = 0
   while(id < guiInts.size()) {
@@ -1181,7 +1201,7 @@ def openWindows(): Int = {
 }
 
 // The size a window has before the user changes it.
-private def guiFirstSize(id: Int): Unit = {
+def guiFirstSize(id: Int): Unit = {
   val numbers = guiInts[id]
   val wish = guiMost(guiWish(id, false), guiLeastWidth(id))
   val wide = if(numbers[pLow] > 0) numbers[pLow] else guiMost(wish, 160)
@@ -1189,7 +1209,7 @@ private def guiFirstSize(id: Int): Unit = {
   backendResize(id, wide, tall)
 }
 
-private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
+def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   guiInts[id][pFlag] = 1
   guiInts[id][pShown] = 1
   guiPaint()
@@ -1211,11 +1231,11 @@ private def guiShowWindow(id: Int): Unit = if(guiInts[id][pFlag] == 0) {
   backendShow(id)
 }
 
-def show(window: Widget): Unit = guiShowWindow(guiCheckKind(window, guiWindowKind, "a window"))
+export def show(window: Widget): Unit = guiShowWindow(guiCheckKind(window, guiWindowKind, "a window"))
 
 // Show a dialog and wait until it is closed. Meanwhile the window it belongs
 // to takes no input, and handlers go on running.
-def showDialog(dialog: Widget): Unit = {
+export def showDialog(dialog: Widget): Unit = {
   val id = guiCheckKind(dialog, guiWindowKind, "a window")
   val owner = guiInts[id][pValue]
   if(owner < 0) {
@@ -1228,11 +1248,11 @@ def showDialog(dialog: Widget): Unit = {
   }
 }
 
-def setTitle(window: Widget, title: String): Unit = setText(window, title)
+export def setTitle(window: Widget, title: String): Unit = setText(window, title)
 
 // How a window fills the screen: "normal", "maximized", "minimized" or
 // "fullscreen".
-def setWindowState(window: Widget, state: String): Unit = {
+export def setWindowState(window: Widget, state: String): Unit = {
   val id = guiCheckKind(window, guiWindowKind, "a window")
   if(state != "normal" && state != "maximized" && state != "minimized" && state != "fullscreen") {
     __fail("gui: a window is \"normal\", \"maximized\", \"minimized\" or \"fullscreen\", not \"#{state}\"")
@@ -1241,7 +1261,7 @@ def setWindowState(window: Widget, state: String): Unit = {
 }
 
 // Deliver what has happened. With `wait`, first sleep until something does.
-def step(wait: Boolean): Unit = {
+export def step(wait: Boolean): Unit = {
   guiStart()
   guiPaint()
   guiSettle()
@@ -1254,24 +1274,26 @@ def step(wait: Boolean): Unit = {
   }
 }
 
-// Make `run` return once the handler that calls this is done.
-def quit(): Unit = {
-  guiQuitting = true
-}
-
-// Call `handler` with the message of a run-time error in a handler, and go on.
-// Without this such an error ends the program; one that is not run from a
-// terminal shows the message and lets the user choose.
-def onFailure(handler: (String) => Unit): Unit = {
-  if(guiFailed.size() > 0) {
-    guiFailed.pop()
+export {
+  // Make `run` return once the handler that calls this is done.
+  def quit(): Unit = {
+    guiQuitting = true
   }
-  guiFailed.push(handler)
+
+  // Call `handler` with the message of a run-time error in a handler, and go on.
+  // Without this such an error ends the program; one that is not run from a
+  // terminal shows the message and lets the user choose.
+  def onFailure(handler: (String) => Unit): Unit = {
+    if(guiFailed.size() > 0) {
+      guiFailed.pop()
+    }
+    guiFailed.push(handler)
+  }
 }
 
 // Show every window that is not hidden and deliver events until all windows are closed or
 // `quit` is called. A dialog is left to `showDialog`.
-def run(): Unit = {
+export def run(): Unit = {
   guiQuitting = false
   guiShowTrays(true)
   mutable id = 0
@@ -1288,7 +1310,7 @@ def run(): Unit = {
   guiShowTrays(false)
 }
 
-extension (this: Widget) {
+export extension (this: Widget) {
   def tooltip(text: String): Widget = {
     setTooltip(this, text)
     this

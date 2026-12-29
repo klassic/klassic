@@ -100,7 +100,7 @@ fn a_program_is_built_again_when_a_file_in_it_changes() {
     );
     project.write(
         "lib/words.kl",
-        "module lib.words\ndef note(): String = FileInput#embedded(\"note.txt\")\n",
+        "module lib.words\nexport def note(): String = FileInput#embedded(\"note.txt\")\n",
     );
     project.write("lib/note.txt", "one");
     project.write("files/a", "");
@@ -122,11 +122,13 @@ fn a_program_is_built_again_when_a_file_in_it_changes() {
     ] {
         project.write(
             "lib/words.kl",
-            &format!("module lib.words\ndef note() = FileInput#embedded(\"{path}\")\n"),
+            &format!(
+                "module lib.words\nexport def note(): String = FileInput#embedded(\"{path}\")\n"
+            ),
         );
         let (code, _, errors) = project.run(&["check", "main.kl"]);
         assert_eq!(code, Some(1));
-        assert!(errors.contains("lib.words:2:14: "), "{errors}");
+        assert!(errors.contains("lib.words:2:29: "), "{errors}");
         assert!(errors.contains(problem), "{errors}");
     }
     project.write("main.kl", "val name = \"a\"\nDir#embedded(name)\n");
@@ -138,7 +140,7 @@ fn a_program_is_built_again_when_a_file_in_it_changes() {
 fn a_program_is_built_again_only_after_a_change() {
     let project = Project::new("change");
     project.write("main.kl", "import a.b\nprintln(answer())\n");
-    project.write("a/b.kl", "module a.b\ndef answer(): Int = 1\n");
+    project.write("a/b.kl", "module a.b\nexport def answer(): Int = 1\n");
     assert_eq!(project.run(&["main.kl"]), printed("1\n"));
     assert!(uses_the_entry(&project, || {
         assert_eq!(project.run(&["main.kl"]), printed("1\n"));
@@ -148,13 +150,13 @@ fn a_program_is_built_again_only_after_a_change() {
         assert_eq!(project.run(&["build", "main.kl", "-o", "p"]).0, Some(0));
     }));
     // As long as before, and perhaps within the same tick of the clock.
-    project.write("a/b.kl", "module a.b\ndef answer(): Int = 2\n");
+    project.write("a/b.kl", "module a.b\nexport def answer(): Int = 2\n");
     assert_eq!(project.run(&["main.kl"]), printed("2\n"));
     assert_eq!(project.entries().len(), 2);
     project.write("main.kl", "import a.b\nprintln(answer() + 1)\n");
     assert_eq!(project.run(&["main.kl"]), printed("3\n"));
     // What was there before is still known.
-    project.write("a/b.kl", "module a.b\ndef answer(): Int = 1\n");
+    project.write("a/b.kl", "module a.b\nexport def answer(): Int = 1\n");
     project.write("main.kl", "import a.b\nprintln(answer())\n");
     assert_eq!(project.run(&["main.kl"]), printed("1\n"));
     assert_eq!(project.entries().len(), 3);

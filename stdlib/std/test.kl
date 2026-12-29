@@ -6,43 +6,45 @@ import std.result.{attempt}
 // Checks for `@test` functions, beside the builtins `assert` and `assertResult`. The
 // `assert...` functions end the test, the `expect...` functions report and go on.
 
-// The two values have to be equal. Of texts with several lines the message has only
-// what differs.
-def assertEquals(a: 'a, b: 'a): Unit = if(a != b) {
-  val one = toString(a)
-  val other = toString(b)
-  __fail(if(one.contains("\n") || other.contains("\n")) "the texts differ\n" + unifiedDiff(one + "\n", other + "\n", "first", "second").trim() else one + " is not " + other)
-}
+export {
+  // The two values have to be equal. Of texts with several lines the message has only
+  // what differs.
+  def assertEquals(a: 'a, b: 'a): Unit = if(a != b) {
+    val one = toString(a)
+    val other = toString(b)
+    __fail(if(one.contains("\n") || other.contains("\n")) "the texts differ\n" + unifiedDiff(one + "\n", other + "\n", "first", "second").trim() else one + " is not " + other)
+  }
 
-def assertNotEquals(a: 'a, b: 'a): Unit = if(a == b) __fail("both are " + toString(a))
+  def assertNotEquals(a: 'a, b: 'a): Unit = if(a == b) __fail("both are " + toString(a))
 
-// For numbers that calculations bring only near to each other.
-def assertNear(a: Double, b: Double, within: Double = 1.0e-9): Unit = if(!(a - b <= within && b - a <= within)) __fail(toString(a) + " is not within " + toString(within) + " of " + toString(b))
+  // For numbers that calculations bring only near to each other.
+  def assertNear(a: Double, b: Double, within: Double = 1.0e-9): Unit = if(!(a - b <= within && b - a <= within)) __fail(toString(a) + " is not within " + toString(within) + " of " + toString(b))
 
-// `body` has to stop with a run-time error, whose message is the answer.
-def assertFails(body: () => 'a): String = attempt(body) match {
-  case Err(message) => message
-  case Ok(value) => __fail("no error, but the value " + toString(value))
-}
+  // `body` has to stop with a run-time error, whose message is the answer.
+  def assertFails(body: () => 'a): String = attempt(body) match {
+    case Err(message) => message
+    case Ok(value) => __fail("no error, but the value " + toString(value))
+  }
 
-def passed(name: String): Unit = println("[ OK ] " + name)
+  def passed(name: String): Unit = println("[ OK ] " + name)
 
-def failed(name: String, reason: String): Unit = printlnError("[FAIL] " + name + ": " + reason)
+  def failed(name: String, reason: String): Unit = printlnError("[FAIL] " + name + ": " + reason)
 
-def expectTrue(name: String, value: Boolean): Unit = if(value) passed(name) else failed(name, "expected true but got false")
+  def expectTrue(name: String, value: Boolean): Unit = if(value) passed(name) else failed(name, "expected true but got false")
 
-def expectFalse(name: String, value: Boolean): Unit = if(value) failed(name, "expected false but got true") else passed(name)
+  def expectFalse(name: String, value: Boolean): Unit = if(value) failed(name, "expected false but got true") else passed(name)
 
-def expectEqualsInt(name: String, expected: Int, actual: Int): Unit = if((expected == actual)) passed(name) else failed(name, "expected " + toString(expected) + " but got " + toString(actual))
+  def expectEqualsInt(name: String, expected: Int, actual: Int): Unit = if((expected == actual)) passed(name) else failed(name, "expected " + toString(expected) + " but got " + toString(actual))
 
-def expectEqualsString(name: String, expected: String, actual: String): Unit = if((expected == actual)) passed(name) else failed(name, "expected " + expected + " but got " + actual)
+  def expectEqualsString(name: String, expected: String, actual: String): Unit = if((expected == actual)) passed(name) else failed(name, "expected " + expected + " but got " + actual)
 
-def fail(name: String, reason: String): Unit = failed(name, reason)
+  def fail(name: String, reason: String): Unit = failed(name, reason)
 
-// Runs `body` as a named test suite. The header `[suite] <name>`
-// prints first; `body` must be a thunk (`() => { ... }`) so the
-// header lands before the contained `expect...` lines.
-def suite(name: String, body: () => Unit): Unit = {
-  println("[suite] " + name)
-  body()
+  // Runs `body` as a named test suite. The header `[suite] <name>`
+  // prints first; `body` must be a thunk (`() => { ... }`) so the
+  // header lands before the contained `expect...` lines.
+  def suite(name: String, body: () => Unit): Unit = {
+    println("[suite] " + name)
+    body()
+  }
 }

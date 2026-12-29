@@ -2,19 +2,19 @@
 
 // The field of the panel, its bar and the rows of ready colors, in dots of 1/96
 // of an inch.
-private val guiHueWide = 252
-private val guiHueTall = 140
-private val guiHueBar = 150
-private val guiHueReady = 176
-private val guiHueStep = 28
+val guiHueWide = 252
+val guiHueTall = 140
+val guiHueBar = 150
+val guiHueReady = 176
+val guiHueStep = 28
 
 // Gray and the colors that people look for first, dark and light.
-private val guiReadyColors = Array#fromList([
+val guiReadyColors = Array#fromList([
   "#000000", "#4B5563", "#DC2626", "#EA580C", "#CA8A04", "#16A34A", "#0891B2", "#2563EB", "#9333EA",
   "#FFFFFF", "#D1D5DB", "#FECACA", "#FED7AA", "#FEF08A", "#BBF7D0", "#A5F3FC", "#BFDBFE", "#E9D5FF"
 ])
 
-private def guiHexColor(rgb: Int): String = {
+def guiHexColor(rgb: Int): String = {
   val digits = "0123456789ABCDEF"
   mutable written = ""
   mutable rest = rgb
@@ -28,7 +28,7 @@ private def guiHexColor(rgb: Int): String = {
 }
 
 // Whether a text is a color in numbers.
-private def guiIsHex(text: String): Boolean = {
+def guiIsHex(text: String): Boolean = {
   mutable good = length(text) == 7 && startsWith(text, "#")
   mutable i = 1
   while(good && i < 7) {
@@ -38,10 +38,10 @@ private def guiIsHex(text: String): Boolean = {
   good
 }
 
-private def guiCheckColor(color: String): String = if(color == "") "" else if(guiIsHex(color)) toUpperCase(color) else __fail("gui: a color to pick is written \"#RRGGBB\", not \"#{color}\"")
+def guiCheckColor(color: String): String = if(color == "") "" else if(guiIsHex(color)) toUpperCase(color) else __fail("gui: a color to pick is written \"#RRGGBB\", not \"#{color}\"")
 
 // The color of a hue from 0 to 360, with a strength and a brightness from 0 to 1.
-private def guiHued(hue: Double, strength: Double, bright: Double): Int = {
+def guiHued(hue: Double, strength: Double, bright: Double): Int = {
   val sector = int(hue / 60.0) % 6
   val part = hue / 60.0 - double(int(hue / 60.0))
   val low = bright * (1.0 - strength)
@@ -55,7 +55,7 @@ private def guiHued(hue: Double, strength: Double, bright: Double): Int = {
 
 // The hue, the strength and the brightness of a color, into `hues`. The hue of a
 // gray and the strength of black stay as they were.
-private def guiReadHue(hues: Array<Double>, rgb: Int): Unit = {
+def guiReadHue(hues: Array<Double>, rgb: Int): Unit = {
   val red = double(rgb / 65536) / 255.0
   val green = double(rgb / 256 % 256) / 255.0
   val blue = double(rgb % 256) / 255.0
@@ -72,7 +72,7 @@ private def guiReadHue(hues: Array<Double>, rgb: Int): Unit = {
   hues[2] = top
 }
 
-private def guiDrawHues(page: Widget, hues: Array<Double>, chosen: String): Unit = {
+def guiDrawHues(page: Widget, hues: Array<Double>, chosen: String): Unit = {
   // The ground of what holds it: a popup or a dialog
   clear(page, if(guiInts[guiOwner(page.id)][pStyle] == 1) "card" else "window")
   // Each piece reaches under the ones after it, so that nothing shows between
@@ -110,7 +110,7 @@ private def guiDrawHues(page: Widget, hues: Array<Double>, chosen: String): Unit
   }
 }
 
-private def guiKnob(page: Widget, x: Double, y: Double, color: Int): Unit = {
+def guiKnob(page: Widget, x: Double, y: Double, color: Int): Unit = {
   // Whole inside the canvas
   val left = double(guiBetween(guiNearest(x), 8, guiHueWide - 8))
   val top = double(guiMost(guiNearest(y), 8))
@@ -120,7 +120,7 @@ private def guiKnob(page: Widget, x: Double, y: Double, color: Int): Unit = {
 }
 
 // What a color is chosen with, inside `parent`. `onTake` gets each new one.
-private def guiColorPanel(parent: Widget, color: String, onTake: (String) => Unit): Unit = {
+def guiColorPanel(parent: Widget, color: String, onTake: (String) => Unit): Unit = {
   // Blue, for the hue of a color without one
   val hues = Array#fromList([220.0, 0.0, 0.0])
   if(color != "") {
@@ -182,7 +182,7 @@ private def guiColorPanel(parent: Widget, color: String, onTake: (String) => Uni
 
 // A field that shows a color and opens a panel to choose another one. `onChange`
 // gets each color the user takes, as "#RRGGBB". "" is no color.
-def colorPicker(parent: Widget, color: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+export def colorPicker(parent: Widget, color: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
   val id = guiWritten(guiButtonKind, parent, guiCheckColor(color))
   guiInts[id][pStyle] = guiFieldStyle
   guiInts[id][pLeastWide] = 120
@@ -201,7 +201,7 @@ def colorPicker(parent: Widget, color: String = "", onChange: (String) => Unit =
   guiMake(id)
 }
 
-private def guiColorField(picker: Widget): Int = {
+def guiColorField(picker: Widget): Int = {
   val id = guiCheckKind(picker, guiButtonKind, "a color picker")
   if(guiInts[id][pStyle] != guiFieldStyle || guiTexts[id][tIcon] != "color") {
     __fail("gui: this widget is not a color picker")
@@ -209,18 +209,20 @@ private def guiColorField(picker: Widget): Int = {
   id
 }
 
-// The color a picker shows, or "".
-def pickedColor(picker: Widget): String = guiTexts[guiColorField(picker)][tText]
+export {
+  // The color a picker shows, or "".
+  def pickedColor(picker: Widget): String = guiTexts[guiColorField(picker)][tText]
 
-def setPickedColor(picker: Widget, color: String): Unit = {
-  val id = guiColorField(picker)
-  guiTexts[id][tText] = guiCheckColor(color)
-  backendSetText(id)
-  guiSpeak(id)
+  def setPickedColor(picker: Widget, color: String): Unit = {
+    val id = guiColorField(picker)
+    guiTexts[id][tText] = guiCheckColor(color)
+    backendSetText(id)
+    guiSpeak(id)
+  }
 }
 
 // Ask for a color in a dialog, which begins with `color`.
-def askColor(window: Widget, color: String = "#2563EB"): Option<String> = {
+export def askColor(window: Widget, color: String = "#2563EB"): Option<String> = {
   guiCheckKind(window, guiWindowKind, "a window")
   val first = guiCheckColor(color)
   if(guiScripted()) guiScript[0] else {
@@ -242,9 +244,9 @@ def askColor(window: Widget, color: String = "#2563EB"): Option<String> = {
 }
 
 // The color of the icon of a button: a color picker shows its color.
-private def guiFaceInk(id: Int, ink: Int): Int = if(guiInts[id][pStyle] == guiFieldStyle && guiTexts[id][tIcon] == "color") (if(guiTexts[id][tText] == "") guiToneOf(toneBorder) else guiRgb(guiTexts[id][tText])) else ink
+def guiFaceInk(id: Int, ink: Int): Int = if(guiInts[id][pStyle] == guiFieldStyle && guiTexts[id][tIcon] == "color") (if(guiTexts[id][tText] == "") guiToneOf(toneBorder) else guiRgb(guiTexts[id][tText])) else ink
 
-extension (this: Widget) {
+export extension (this: Widget) {
   def pickedColor(): String = pickedColor(this)
   def setPickedColor(color: String): Unit = setPickedColor(this, color)
 }

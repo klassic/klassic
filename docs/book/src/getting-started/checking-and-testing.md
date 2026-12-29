@@ -192,9 +192,9 @@ With `--coverage`, the `coverage` object includes `covered`, `total`,
 
 ## Documentation
 
-`klassic doc` describes modules in Markdown. It takes the declarations that a
-module does not keep [private](../tour/modules.md), and the comments right above
-them:
+`klassic doc` describes modules in Markdown using their
+[exported declarations](../tour/modules.md#what-a-module-exports)
+and the comments right above them.
 
 ```bash
 klassic doc src/fizz.kl

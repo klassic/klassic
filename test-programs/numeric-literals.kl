@@ -1,7 +1,7 @@
 // Byte
-println(100BY)
-println(127BY)
-println(255BY)
+println(100B)
+println(127B)
+println(255B)
 
 // UInt32 and UInt64
 println(4294967295U)

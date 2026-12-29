@@ -228,9 +228,13 @@ fn page_of(path: &Path) -> Result<Option<Page>, u8> {
 /// `notes` where the source has none.
 fn page_from(text: &str, program: Expr, notes: &[TypeNote]) -> Option<Page> {
     let items = top_level(program);
-    let (module, private, header) = module_header(&items)?;
+    let (module, hidden, header) = module_header(&items)?;
+    let hidden: std::collections::HashSet<_> = hidden.iter().copied().collect();
     let mut entries = Vec::new();
     for item in &items {
+        if hidden.contains(&item.span()) {
+            continue;
+        }
         match item {
             Expr::RecordDeclaration { name, span, .. }
             | Expr::EnumDeclaration { name, span, .. }
@@ -245,7 +249,7 @@ fn page_from(text: &str, program: Expr, notes: &[TypeNote]) -> Option<Page> {
                 annotation,
                 span,
                 ..
-            } if !private.contains(name) => {
+            } => {
                 let keyword = if *mutable { "mutable" } else { "val" };
                 let ty = match annotation {
                     Some(annotation) => Some(annotation.text.as_str()),
@@ -257,7 +261,7 @@ fn page_from(text: &str, program: Expr, notes: &[TypeNote]) -> Option<Page> {
                 };
                 entries.push(entry(Section::Values, name, &code, text, *span));
             }
-            Expr::DefDecl { name, .. } if !private.contains(name) => {
+            Expr::DefDecl { .. } => {
                 entries.extend(function(Section::Functions, item, text, notes));
             }
             Expr::TheoremDeclaration { name, body, .. } => {
@@ -297,14 +301,12 @@ fn top_level(program: Expr) -> Vec<Expr> {
     }
 }
 
-/// The name of the module, its private names, and where that is written.
-fn module_header(items: &[Expr]) -> Option<(&str, &[String], Span)> {
+/// The module name, hidden declarations and header position.
+fn module_header(items: &[Expr]) -> Option<(&str, &[Span], Span)> {
     items.iter().find_map(|item| match item {
         Expr::ModuleHeader {
-            name,
-            private,
-            span,
-        } if !name.is_empty() => Some((name.as_str(), private.as_slice(), *span)),
+            name, hidden, span, ..
+        } if !name.is_empty() => Some((name.as_str(), hidden.as_slice(), *span)),
         _ => None,
     })
 }

@@ -9,16 +9,16 @@ import std.json.{Json, JsonForm, JNum, JStr, jsonMismatch}
 // The number is the sum of `limbs[i]` * 2^(30 * i), without its sign. The last limb
 // is not 0, and 0 is not negative, so equal numbers are equal values. Nothing
 // changes the limbs of a number once it is made.
-record BigInt { negative: Boolean; limbs: Array<Long> }
+export record BigInt { negative: Boolean; limbs: Array<Long> }
 
 // ---------- without a sign ---------------------------------------------------
 
-private def limbsTrim(a: Array<Long>): Array<Long> = {
+def limbsTrim(a: Array<Long>): Array<Long> = {
   while(a.size() > 0 && a[a.size() - 1] == 0L) a.pop()
   a
 }
 
-private def limbsPart(a: Array<Long>, from: Int, to: Int): Array<Long> = {
+def limbsPart(a: Array<Long>, from: Int, to: Int): Array<Long> = {
   val count = (if(to < a.size()) to else a.size()) - from
   if(count <= 0) return Array#empty()
   val part: Array<Long> = Array#new(count, 0L)
@@ -30,7 +30,7 @@ private def limbsPart(a: Array<Long>, from: Int, to: Int): Array<Long> = {
   limbsTrim(part)
 }
 
-private def limbsCompare(a: Array<Long>, b: Array<Long>): Int = {
+def limbsCompare(a: Array<Long>, b: Array<Long>): Int = {
   if(a.size() != b.size()) return if(a.size() < b.size()) -1 else 1
   mutable i = a.size() - 1
   while(i >= 0) {
@@ -40,7 +40,7 @@ private def limbsCompare(a: Array<Long>, b: Array<Long>): Int = {
   0
 }
 
-private def limbsAdd(a: Array<Long>, b: Array<Long>): Array<Long> = {
+def limbsAdd(a: Array<Long>, b: Array<Long>): Array<Long> = {
   if(a.size() < b.size()) return limbsAdd(b, a)
   val sum: Array<Long> = Array#new(a.size(), 0L)
   mutable carry = 0L
@@ -62,7 +62,7 @@ private def limbsAdd(a: Array<Long>, b: Array<Long>): Array<Long> = {
 }
 
 // a - b, where b is not the larger one.
-private def limbsSubtract(a: Array<Long>, b: Array<Long>): Array<Long> = {
+def limbsSubtract(a: Array<Long>, b: Array<Long>): Array<Long> = {
   val rest: Array<Long> = Array#new(a.size(), 0L)
   mutable carry = 0L
   mutable i = 0
@@ -75,7 +75,7 @@ private def limbsSubtract(a: Array<Long>, b: Array<Long>): Array<Long> = {
   limbsTrim(rest)
 }
 
-private def limbsMultiply(a: Array<Long>, b: Array<Long>): Array<Long> = {
+def limbsMultiply(a: Array<Long>, b: Array<Long>): Array<Long> = {
   val n = a.size()
   val m = b.size()
   if(n < m) return limbsMultiply(b, a)
@@ -96,7 +96,7 @@ private def limbsMultiply(a: Array<Long>, b: Array<Long>): Array<Long> = {
 
 // The product of the `n` limbs of `a` from `aAt` on and the `m` of `b` from `bAt` on,
 // written to `n + m` limbs of `out` from `outAt` on.
-private def limbsMultiplyShort(out: Array<Long>, outAt: Int, a: Array<Long>, aAt: Int, n: Int, b: Array<Long>, bAt: Int, m: Int): Unit = {
+def limbsMultiplyShort(out: Array<Long>, outAt: Int, a: Array<Long>, aAt: Int, n: Int, b: Array<Long>, bAt: Int, m: Int): Unit = {
   mutable i = 0
   while(i < n) {
     out[outAt + i] = 0L
@@ -121,7 +121,7 @@ private def limbsMultiplyShort(out: Array<Long>, outAt: Int, a: Array<Long>, aAt
 
 // The same for two numbers of `n` limbs by Karatsuba's three products of half the
 // length, with room to work in `work` from `free` on.
-private def limbsMultiplyLarge(out: Array<Long>, outAt: Int, a: Array<Long>, aAt: Int, b: Array<Long>, bAt: Int, n: Int, work: Array<Long>, free: Int): Unit = {
+def limbsMultiplyLarge(out: Array<Long>, outAt: Int, a: Array<Long>, aAt: Int, b: Array<Long>, bAt: Int, n: Int, work: Array<Long>, free: Int): Unit = {
   if(n < 40) return limbsMultiplyShort(out, outAt, a, aAt, n, b, bAt, n)
   val half = (n + 1) / 2
   val aLess = limbsDistance(work, free, a, aAt, half, n - half)
@@ -166,7 +166,7 @@ private def limbsMultiplyLarge(out: Array<Long>, outAt: Int, a: Array<Long>, aAt
 
 // How far the `half` limbs of `a` from `at` on and the `rest` behind them are apart,
 // written to `out`. The answer is whether the first ones are less.
-private def limbsDistance(out: Array<Long>, outAt: Int, a: Array<Long>, at: Int, half: Int, rest: Int): Boolean = {
+def limbsDistance(out: Array<Long>, outAt: Int, a: Array<Long>, at: Int, half: Int, rest: Int): Boolean = {
   mutable carry = 0L
   mutable i = 0
   while(i < half) {
@@ -188,7 +188,7 @@ private def limbsDistance(out: Array<Long>, outAt: Int, a: Array<Long>, at: Int,
 }
 
 // sum += a * 2^(30 * at)
-private def limbsAddAt(sum: Array<Long>, a: Array<Long>, at: Int): Unit = {
+def limbsAddAt(sum: Array<Long>, a: Array<Long>, at: Int): Unit = {
   mutable carry = 0L
   mutable i = 0
   while(i < a.size() || carry > 0L) {
@@ -200,7 +200,7 @@ private def limbsAddAt(sum: Array<Long>, a: Array<Long>, at: Int): Unit = {
 }
 
 // Divide `a` in place by a number below 2^30; the answer is what is left.
-private def limbsDivideSmall(a: Array<Long>, divisor: Long): Long = {
+def limbsDivideSmall(a: Array<Long>, divisor: Long): Long = {
   mutable rest = 0L
   mutable i = a.size() - 1
   // Nine decimal digits, where dividing by a constant is faster.
@@ -224,7 +224,7 @@ private def limbsDivideSmall(a: Array<Long>, divisor: Long): Long = {
   rest
 }
 
-private def limbsShiftLeft(a: Array<Long>, bits: Int): Array<Long> = {
+def limbsShiftLeft(a: Array<Long>, bits: Int): Array<Long> = {
   if(a.size() == 0) return a
   val whole = bits / 30
   val few = bits % 30
@@ -241,7 +241,7 @@ private def limbsShiftLeft(a: Array<Long>, bits: Int): Array<Long> = {
   shifted
 }
 
-private def limbsShiftRight(a: Array<Long>, bits: Int): Array<Long> = {
+def limbsShiftRight(a: Array<Long>, bits: Int): Array<Long> = {
   val whole = bits / 30
   val few = bits % 30
   val shifted: Array<Long> = Array#empty()
@@ -254,7 +254,7 @@ private def limbsShiftRight(a: Array<Long>, bits: Int): Array<Long> = {
   limbsTrim(shifted)
 }
 
-private def limbsBits(a: Array<Long>): Int = {
+def limbsBits(a: Array<Long>): Int = {
   if(a.size() == 0) return 0
   mutable bits = 30 * (a.size() - 1)
   mutable top = a[a.size() - 1]
@@ -266,7 +266,7 @@ private def limbsBits(a: Array<Long>): Int = {
 }
 
 // The quotient and what is left: long division, Knuth's algorithm D.
-private def limbsDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Long>) = {
+def limbsDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Long>) = {
   if(limbsCompare(a, b) < 0) return (Array#empty(), a)
   if(b.size() == 1) {
     val quotient = limbsPart(a, 0, a.size())
@@ -322,9 +322,9 @@ private def limbsDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Lon
 
 // ---------- making numbers ---------------------------------------------------
 
-private def bigSigned(negative: Boolean, limbs: Array<Long>): BigInt = BigInt { negative = negative && limbs.size() > 0; limbs }
+def bigSigned(negative: Boolean, limbs: Array<Long>): BigInt = BigInt { negative = negative && limbs.size() > 0; limbs }
 
-private def bigAdd(a: BigInt, b: BigInt, negate: Boolean): BigInt = {
+def bigAdd(a: BigInt, b: BigInt, negate: Boolean): BigInt = {
   val bNegative = b.negative != negate
   if(a.negative == bNegative) return bigSigned(a.negative, limbsAdd(a.limbs, b.limbs))
   if(limbsCompare(a.limbs, b.limbs) >= 0) bigSigned(a.negative, limbsSubtract(a.limbs, b.limbs))
@@ -332,7 +332,7 @@ private def bigAdd(a: BigInt, b: BigInt, negate: Boolean): BigInt = {
 }
 
 // `n` as a number without limits.
-def big(n: Long): BigInt = {
+export def big(n: Long): BigInt = {
   val limbs: Array<Long> = Array#empty()
   // Counted below zero, where there is room for the least `Long`.
   mutable rest = if(n > 0L) -n else n
@@ -343,17 +343,17 @@ def big(n: Long): BigInt = {
   BigInt { negative = n < 0L; limbs }
 }
 
-private def bigDigit(byte: Int): Int =
+def bigDigit(byte: Int): Int =
   if(byte >= 48 && byte <= 57) byte - 48
   else if(byte >= 97 && byte <= 122) byte - 87
   else if(byte >= 65 && byte <= 90) byte - 55
   else 99
 
-private def bigStart(text: String): Int =
+def bigStart(text: String): Int =
   if(String#byteLength(text) > 0 && (String#byteAt(text, 0) == 45 || String#byteAt(text, 0) == 43)) 1 else 0
 
 // Whether `parseBigInt` takes the text.
-def isBigInt(text: String, base: Int = 10): Boolean = {
+export def isBigInt(text: String, base: Int = 10): Boolean = {
   mutable i = bigStart(text)
   if(i == String#byteLength(text)) return false
   while(i < String#byteLength(text)) {
@@ -364,7 +364,7 @@ def isBigInt(text: String, base: Int = 10): Boolean = {
 }
 
 // How many digits to the base fit into one limb, and what one more is worth.
-private def bigChunk(base: Int): (Int, Long) = {
+def bigChunk(base: Int): (Int, Long) = {
   mutable count = 0
   mutable worth = 1L
   while(worth * long(base) <= 1073741824L) {
@@ -374,19 +374,19 @@ private def bigChunk(base: Int): (Int, Long) = {
   if(worth == 1073741824L) (count - 1, worth / long(base)) else (count, worth)
 }
 
-private def bigCheckBase(base: Int): Unit =
+def bigCheckBase(base: Int): Unit =
   if(base < 2 || base > 36) __fail("the base is #{base}, not between 2 and 36")
 
 // The number that `text` writes to the base 2 to 36: digits, letters in either case,
 // and a sign if need be.
-def parseBigInt(text: String, base: Int = 10): BigInt = {
+export def parseBigInt(text: String, base: Int = 10): BigInt = {
   bigCheckBase(base)
   if(!isBigInt(text, base)) __fail("\"#{text}\" is not a whole number to the base #{base}")
   val start = bigStart(text)
   bigSigned(start == 1 && String#byteAt(text, 0) == 45, bigRead(text, start, String#byteLength(text), base))
 }
 
-private def bigRead(text: String, from: Int, to: Int, base: Int): Array<Long> = {
+def bigRead(text: String, from: Int, to: Int, base: Int): Array<Long> = {
   if(to - from > 1000) {
     val lower = (to - from) / 2
     val high = bigRead(text, from, to - lower, base)
@@ -420,7 +420,7 @@ private def bigRead(text: String, from: Int, to: Int, base: Int): Array<Long> = 
 }
 
 // The number in `bytes`, the highest first, as cryptography writes them.
-def bigOfBytes(bytes: Array<Byte>): BigInt = {
+export def bigOfBytes(bytes: Array<Byte>): BigInt = {
   val limbs: Array<Long> = Array#empty()
   mutable value = 0L
   mutable bits = 0
@@ -441,20 +441,20 @@ def bigOfBytes(bytes: Array<Byte>): BigInt = {
 
 // ---------- calculating ------------------------------------------------------
 
-private def bigMultiply(a: BigInt, b: BigInt): BigInt = bigSigned(a.negative != b.negative, limbsMultiply(a.limbs, b.limbs))
+def bigMultiply(a: BigInt, b: BigInt): BigInt = bigSigned(a.negative != b.negative, limbsMultiply(a.limbs, b.limbs))
 
-private def bigDivide(a: BigInt, b: BigInt): (BigInt, BigInt) = {
+def bigDivide(a: BigInt, b: BigInt): (BigInt, BigInt) = {
   if(b.limbs.size() == 0) __fail("division by zero")
   val (quotient, rest) = limbsDivide(a.limbs, b.limbs)
   (bigSigned(a.negative != b.negative, quotient), bigSigned(a.negative, rest))
 }
 
-private def bigModulo(a: BigInt, b: BigInt): BigInt = {
+def bigModulo(a: BigInt, b: BigInt): BigInt = {
   val (_, rest) = bigDivide(a, b)
   if(rest.negative) bigSigned(false, limbsSubtract(b.limbs, rest.limbs)) else rest
 }
 
-private def bigPower(a: BigInt, exponent: Int): BigInt = {
+def bigPower(a: BigInt, exponent: Int): BigInt = {
   if(exponent < 0) __fail("the exponent #{exponent} is below 0")
   mutable result = big(1L)
   mutable square = a
@@ -467,10 +467,10 @@ private def bigPower(a: BigInt, exponent: Int): BigInt = {
   result
 }
 
-private def bigBit(a: BigInt, at: Int): Boolean =
+def bigBit(a: BigInt, at: Int): Boolean =
   at / 30 < a.limbs.size() && ((a.limbs[at / 30] >> (at % 30)) & 1L) == 1L
 
-private def bigPowerModulo(a: BigInt, exponent: BigInt, modulus: BigInt): BigInt = {
+def bigPowerModulo(a: BigInt, exponent: BigInt, modulus: BigInt): BigInt = {
   if(exponent.negative) return bigPowerModulo(bigInverse(a, modulus), bigSigned(false, exponent.limbs), modulus)
   mutable result = bigModulo(big(1L), modulus)
   val base = bigModulo(a, modulus)
@@ -483,7 +483,7 @@ private def bigPowerModulo(a: BigInt, exponent: BigInt, modulus: BigInt): BigInt
   result
 }
 
-private def bigGcd(a: BigInt, b: BigInt): BigInt = {
+def bigGcd(a: BigInt, b: BigInt): BigInt = {
   mutable x = a.limbs
   mutable y = b.limbs
   while(y.size() > 0) {
@@ -494,7 +494,7 @@ private def bigGcd(a: BigInt, b: BigInt): BigInt = {
   BigInt { negative = false; limbs = x }
 }
 
-private def bigInverse(a: BigInt, modulus: BigInt): BigInt = {
+def bigInverse(a: BigInt, modulus: BigInt): BigInt = {
   mutable x = bigModulo(a, modulus)
   mutable y = bigSigned(false, modulus.limbs)
   mutable u = big(1L)
@@ -512,7 +512,7 @@ private def bigInverse(a: BigInt, modulus: BigInt): BigInt = {
 }
 
 // Newton's method from above.
-private def bigRoot(a: BigInt): BigInt = {
+def bigRoot(a: BigInt): BigInt = {
   if(a.negative) __fail("a number below 0 has no square root")
   if(a.limbs.size() == 0) return a
   mutable root = limbsShiftLeft(big(1L).limbs, (limbsBits(a.limbs) + 1) / 2)
@@ -525,12 +525,12 @@ private def bigRoot(a: BigInt): BigInt = {
   a
 }
 
-private def bigCompare(a: BigInt, b: BigInt): Int =
+def bigCompare(a: BigInt, b: BigInt): Int =
   if(a.negative != b.negative) (if(a.negative) -1 else 1)
   else if(a.negative) limbsCompare(b.limbs, a.limbs)
   else limbsCompare(a.limbs, b.limbs)
 
-private def bigText(a: BigInt, base: Int): String = {
+def bigText(a: BigInt, base: Int): String = {
   bigCheckBase(base)
   val rest = limbsPart(a.limbs, 0, a.limbs.size())
   val (count, worth) = bigChunk(base)
@@ -546,8 +546,8 @@ private def bigText(a: BigInt, base: Int): String = {
       i += 1
     }
   }
-  if(digits.size() == 0) digits.push(48BY)
-  if(a.negative) digits.push(45BY)
+  if(digits.size() == 0) digits.push(48B)
+  if(a.negative) digits.push(45B)
   mutable low = 0
   mutable high = digits.size() - 1
   while(low < high) {
@@ -560,10 +560,10 @@ private def bigText(a: BigInt, base: Int): String = {
   rawText(digits)
 }
 
-private def bigFitsLong(a: BigInt): Boolean =
+def bigFitsLong(a: BigInt): Boolean =
   limbsBits(a.limbs) < 64 || a.negative && a.limbs == big(-9223372036854775808L).limbs
 
-private def bigToLong(a: BigInt): Long = {
+def bigToLong(a: BigInt): Long = {
   if(!bigFitsLong(a)) __fail("the number is too large for a Long")
   mutable value = 0L
   mutable i = a.limbs.size() - 1
@@ -575,7 +575,7 @@ private def bigToLong(a: BigInt): Long = {
 }
 
 // The nearest `Double`, the even one of two that are as near.
-private def bigToDouble(a: BigInt): Double = {
+def bigToDouble(a: BigInt): Double = {
   val bits = limbsBits(a.limbs)
   if(bits > 1024) return if(a.negative) -1.0 / 0.0 else 1.0 / 0.0
   val drop = if(bits > 62) bits - 62 else 0
@@ -592,7 +592,7 @@ private def bigToDouble(a: BigInt): Double = {
 }
 
 // Miller and Rabin's test, for a number above 1.
-private def bigIsPrime(a: BigInt): Boolean = {
+def bigIsPrime(a: BigInt): Boolean = {
   val primes = [2L 3L 5L 7L 11L 13L 17L 19L 23L 29L 31L 37L 41L 43L 47L 53L 59L 61L 67L 71L]
   foreach(prime in primes) {
     if(a == big(prime)) return true
@@ -615,7 +615,7 @@ private def bigIsPrime(a: BigInt): Boolean = {
   true
 }
 
-extension (this: BigInt) {
+export extension (this: BigInt) {
   def plus(other: BigInt): BigInt = bigAdd(this, other, false)
   def minus(other: BigInt): BigInt = bigAdd(this, other, true)
   def times(other: BigInt): BigInt = bigMultiply(this, other)
@@ -682,7 +682,7 @@ extension (this: BigInt) {
   // The number without its sign, the highest byte first, in at least `count` bytes.
   def toBytes(count: Int = 0): Array<Byte> = {
     val needed = (limbsBits(this.limbs) + 7) / 8
-    val bytes: Array<Byte> = Array#new(if(needed < count) count else needed, 0BY)
+    val bytes: Array<Byte> = Array#new(if(needed < count) count else needed, 0B)
     mutable i = 0
     while(i < needed) {
       val at = 8 * i
@@ -696,7 +696,7 @@ extension (this: BigInt) {
 }
 
 // In JSON such a number is text, since most programs read numbers as `Double`s.
-instance JsonForm<BigInt> where {
+export instance JsonForm<BigInt> where {
   def toJson(value: BigInt): Json = JStr(value.toString())
   def readJson(json: Json, place: List<String>): BigInt = json match {
     case JStr(text) if isBigInt(text) => parseBigInt(text)
