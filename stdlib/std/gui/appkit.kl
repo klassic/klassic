@@ -42,6 +42,7 @@ extern "/usr/lib/libobjc.A.dylib" def sendAA(object: Long, name: Long, a: Long, 
 extern "/usr/lib/libobjc.A.dylib" def sendAAA(object: Long, name: Long, a: Long, b: Long, c: Long): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendAAAA(object: Long, name: Long, a: Long, b: Long, c: Long, d: Long): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendD(object: Long, name: Long, d: Double): Long = "objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" def sendAD(object: Long, name: Long, arg: Long, d: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendDD(object: Long, name: Long, d: Double, e: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendDDDD(object: Long, name: Long, a: Double, b: Double, c: Double, d: Double): Long = "objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" def sendP(object: Long, name: Long, p: GuiSpot): Long = "objc_msgSend"
@@ -492,7 +493,19 @@ private def guiStandardMenus(target: Long): Unit = {
 
 private def guiColorOf(rgb: Int): Long = sendDDDD(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"), double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
 
-private def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = sendDD(objcClass("NSFont"), selector(if(mono) "monospacedSystemFontOfSize:weight:" else "systemFontOfSize:weight:"), points, if(bold) 0.3 else 0.0)
+private def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = {
+  val fonts = objcClass("NSFont")
+  if(mono) {
+    // A font lookup can return nil. Never put that into the attributes
+    // dictionary. Use the same face for measuring and painting.
+    val name = if(bold) "Menlo-Bold" else "Menlo-Regular"
+    val named = sendAD(fonts, selector("fontWithName:size:"), guiString(name), points)
+    if(named != 0L) return named
+    val fixed = sendD(fonts, selector("userFixedPitchFontOfSize:"), points)
+    if(fixed != 0L) return fixed
+  }
+  sendDD(fonts, selector("systemFontOfSize:weight:"), points, if(bold) 0.3 else 0.0)
+}
 
 // Sizes are points of 72 to an inch elsewhere; here a point is one of the 96
 // that lengths are given in.
