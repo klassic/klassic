@@ -1,6 +1,6 @@
 # Klassic garbage collection docs
 
-## Current state (v0.15.0)
+## Current state (v0.16.0)
 
 Direct native builds (ELF on Linux x86-64 and arm64, PE on Windows x86-64, Mach-O on
 macOS ARM64) use the generational collector by default. `--gc=legacy`

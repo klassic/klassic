@@ -173,8 +173,8 @@ which it would otherwise show as addresses; `klassic debug --script` prints
 where that is:
 
 ```text
-(gdb) source /home/me/.cache/klassic/0.15.0/klassic_debugger.py
-(lldb) command script import /home/me/.cache/klassic/0.15.0/klassic_debugger.py
+(gdb) source /home/me/.cache/klassic/0.16.0/klassic_debugger.py
+(lldb) command script import /home/me/.cache/klassic/0.16.0/klassic_debugger.py
 ```
 
 `break klassic.error` stops at run-time errors. For an editor that shows values
