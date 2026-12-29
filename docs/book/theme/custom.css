@@ -521,19 +521,9 @@ ul#searchresults span.teaser {
 }
 
 .kl-eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 0.9rem;
   color: var(--kl-strong);
   font-size: 2rem;
   font-weight: 700;
-}
-
-.kl-eyebrow::before {
-  content: "";
-  width: 3.2rem;
-  height: 3.2rem;
-  background: url("../favicon.svg") center / contain no-repeat;
 }
 
 .content main .kl-wordmark h1 {
