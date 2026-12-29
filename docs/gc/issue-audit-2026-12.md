@@ -162,6 +162,27 @@ same Linux host started at 256 pages and reported 824 pages for the
 single-object control and 1,024 pages for the busy run. A shared physical
 page pool spanning Young and Old remains [separate work](shared-pool-plan.md).
 
+With `--gc-workers` limiting the pool on a Linux x86-64 host with at
+least five available CPUs, the same workload gave the following counts.
+All four limits built for all four direct targets. Windows and Linux ran
+both the quiet and busy workloads and the single-worker delayed uncommit
+and recommit test.
+
+| Limit | All helper fields | Scanner fields | Extra marker fields | Old marks completed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0 | 0 | 0 | 23 |
+| 2 | 65,844 | 0 | 0 | 18 |
+| 3 | 145,103 | 109,115 | 0 | 30 |
+| 4 | 160,837 | 105,225 | 21,227 | 30 |
+
+No run copied an unmarked object. Neither optional marker processed
+fields in the quiet control. Counts depend on scheduling.
+The emitted-code tests also exercise the boundaries deterministically.
+After a burst, the promotion threshold stayed at 1 until an extra page
+was free, then returned to 4. With a 1 GiB heap geometry and controlled
+survivor cohorts the active Young page counts were 256, 450, 450, 256,
+768, 1,024, 512 and 256. Losing one survivor page kept the 450-page size.
+
 ## Release evidence (#678, #679, #681, #682)
 
 Use the [current capability table](g01-g15-status.md) for termination,

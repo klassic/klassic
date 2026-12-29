@@ -887,9 +887,10 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
 }
 
-/// Choose the greatest source-age threshold whose retained cohorts fit
-/// the copy budget. Copy-time checks enforce capacity when the estimate
-/// is stale or a burst alone exceeds the budget.
+/// Retain cohorts within the copy budget. Require one more page of
+/// headroom to raise the threshold than to keep it, so small changes in
+/// survival do not toggle promotion. Copy-time checks enforce capacity
+/// when the estimate is stale or a burst alone exceeds the budget.
 fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     let done = a.create_text_label();
     let adaptive = a.create_text_label();
@@ -916,6 +917,14 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     // cohort must fit before the threshold can move one age higher.
     for age in 1..super::MAX_YOUNG_AGE {
         let fits = a.create_text_label();
+        // Charge the extra page once, at the first cohort that would
+        // have been promoted under the previous threshold.
+        let compare = a.create_text_label();
+        a.load_ptr(R::V2, R::V3, d(super::RT_PROMOTION_AGE));
+        a.cmp_reg_imm8(R::V2, age as i8);
+        a.jcc_label(C::NotEqual, compare);
+        a.sub_reg_imm32(R::V0, imm(super::HEAP_PAGE_BYTES));
+        a.bind_text_label(compare);
         a.load_ptr(R::V2, R::V3, d(ages + 8 * age));
         a.add_reg_reg(R::V1, R::V2);
         a.cmp_reg_reg(R::V0, R::V1);

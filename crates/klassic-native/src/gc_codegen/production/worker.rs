@@ -632,6 +632,10 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     };
     a.call_label(w.hooks.spawn);
     a.store_ptr(R::V3, d(RT_WORKER_ALIVE), R::V0);
+    if l.geo.worker_limit == 1 {
+        // The primary worker and allocation path can also reclaim pages.
+        return;
+    }
     let done = a.create_text_label();
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, done);
@@ -864,6 +868,11 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
     a.load_ptr(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
+    if g.worker_limit == 1 {
+        // With no separate reclamation thread, this worker also owns
+        // the idle uncommit timer and releases pages in bounded steps.
+        super::uncommit::worker_turn(a, l, top);
+    }
     lea_rt(a, R::V7, RT_WORK_SEQ);
     rest(a, Sleeper::Primary, w.hooks.park, w.hooks.doze);
     load_runtime(a, runtime);

@@ -42,6 +42,7 @@ pub struct ExecutionConfig {
     pub gc_generational: bool,
     /// Whether the user requires the generational collector.
     pub gc_generational_explicit: bool,
+    pub gc_workers: Option<u8>,
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
     pub gc_allocation_rate_limit: u64,
@@ -67,6 +68,7 @@ impl ExecutionConfig {
             gc_poison: false,
             gc_generational: false,
             gc_generational_explicit: false,
+            gc_workers: None,
             gc_live_limit: 0,
             gc_young_rate_limit: 0,
             gc_allocation_rate_limit: 0,
@@ -281,6 +283,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_poison = false;
     let mut gc_mode = None;
     let mut gc_heap_options = None;
+    let mut gc_workers = None;
     let mut gc_live_limit = 0;
     let mut gc_young_rate_limit = 0;
     let mut gc_allocation_rate_limit = 0;
@@ -365,6 +368,16 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                     "generational" => gc_mode = Some(true),
                     other => return Err(CommandLineError::UnknownGcMode(other.to_owned())),
                 }
+                index += 1;
+            }
+            flag if flag.starts_with("--gc-workers=") => {
+                let count = flag["--gc-workers=".len()..]
+                    .parse::<u8>()
+                    .map_err(|_| CommandLineError::InvalidGcOption(flag.to_owned()))?;
+                if !(1..=4).contains(&count) {
+                    return Err(CommandLineError::InvalidGcOption(flag.to_owned()));
+                }
+                gc_workers = Some(count);
                 index += 1;
             }
             flag if flag.starts_with("--gc-assume-live-bytes=")
@@ -466,6 +479,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_epoch_stress = gc_epoch_stress;
     config.gc_large_pages = gc_large_pages;
     config.gc_poison = gc_poison;
+    config.gc_workers = gc_workers;
     config.gc_live_limit = gc_live_limit;
     config.gc_young_rate_limit = gc_young_rate_limit;
     config.gc_allocation_rate_limit = gc_allocation_rate_limit;
@@ -836,6 +850,7 @@ pub fn usage() -> String {
                           (at most the hard max)\n\
        --gc-uncommit-delay-ms=<ms> : return free pages idle this long to the OS\n\
        --gc-min-heap=<bytes> : committed heap that uncommit keeps (at most the soft max)\n\
+       --gc-workers=<count> : cap generational GC workers at 1 to 4 (default 4)\n\
        --gc-assume-live-bytes=<bytes> : report when a GC trace exceeds this live footprint\n\
        --gc-assume-young-bytes-per-ms=<rate> : report when the Young refill rate exceeds this bound\n\
        --gc-assume-allocation-bytes-per-ms=<rate> : report when total heap allocation exceeds this rate\n\
@@ -927,6 +942,9 @@ pub fn render_command_line_error(error: &CommandLineError) -> String {
         CommandLineError::UnknownGcMode(argument) => format!(
             "error: unknown --gc mode '{argument}'\n  help: supported modes: legacy, generational\n"
         ),
+        CommandLineError::InvalidGcOption(argument) if argument.starts_with("--gc-workers=") => {
+            format!("error: invalid GC option value in '{argument}', expected 1 to 4 workers\n")
+        }
         CommandLineError::InvalidGcOption(argument) => {
             format!("error: invalid GC option value in '{argument}'\n")
         }

@@ -6,7 +6,7 @@ use crate::gc_abi::HEAP_PAGE_BYTES;
 use crate::gc_codegen::production::test_support::{
     Counter, emit_collection, emit_full_collection, emit_is_old, emit_marked,
     emit_sample_old_pressure, emit_tenuring_collection, emit_young_mark_retry,
-    emit_young_prediction,
+    emit_young_prediction, emit_young_size_sample,
 };
 use crate::portable_asm::{PortableAsm, Reg as R};
 
@@ -182,6 +182,61 @@ fn tenuring_age_follows_the_young_copy_budget() {
     assert_eq!(burst.get("threshold"), 1);
     assert_eq!(burst.get("promoted"), 1);
     assert_eq!(burst.get("payload"), MAGIC as i64);
+}
+
+#[test]
+fn tenuring_requires_headroom_to_raise_the_threshold_after_a_burst() {
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        for (name, count) in [("quiet", 0), ("burst", 280), ("near", 277), ("room", 272)] {
+            h.young_mark_start();
+            h.drain_young();
+            if count > 0 {
+                h.repeat(count, |h| h.alloc(1, 60_000, D));
+            }
+            emit_collection(h.g, &h.l);
+            h.settle();
+            h.report_counter(name, Counter::YoungPromotionAge);
+        }
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("quiet"), 4);
+    assert_eq!(output.get("burst"), 1);
+    // The 277 objects fit with less than one spare page. At 272 there
+    // is enough headroom to retain survivors longer again.
+    assert_eq!(output.get("near"), 1, "{}", output.text());
+    assert_eq!(output.get("room"), 4);
+}
+
+#[test]
+fn young_capacity_ignores_small_dips_and_tracks_sustained_demand() {
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        let mut labels = h.g.gc_gen.as_ref().unwrap().labels.clone();
+        labels.geo = crate::gc_codegen::production::HeapGeometry::new(1 << 30).unwrap();
+        for (name, pages) in [
+            ("floor", 0),
+            ("growth", 50),
+            ("dip", 49),
+            ("quiet", 0),
+            ("busy", 256),
+            ("cap", 520),
+            ("cooling", 0),
+            ("back_to_floor", 0),
+        ] {
+            h.report(name, |h| emit_young_size_sample(h.g, &labels, pages));
+        }
+    }
+    let output = run(probe, 0, false);
+    assert_eq!(output.get("floor"), 256);
+    // Eight allocation pages plus a copy page per page of survivors.
+    assert_eq!(output.get("growth"), 450);
+    assert_eq!(output.get("dip"), 450, "{}", output.text());
+    assert_eq!(output.get("quiet"), 256);
+    assert_eq!(output.get("busy"), 768);
+    assert_eq!(output.get("cap"), 1024);
+    assert_eq!(output.get("cooling"), 512);
+    assert_eq!(output.get("back_to_floor"), 256);
 }
 
 #[test]

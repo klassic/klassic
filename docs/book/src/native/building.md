@@ -52,6 +52,21 @@ supported subset to machine code and writes the executable.
 `klassic file.kl` and `klassic -e` do the same for the host and run the
 result immediately.
 
+## Limiting garbage collection workers
+
+Use `klassic --gc-workers=2 build main.kl -o main` to limit a generational
+build to two collector threads. The limit is 1 through 4 and defaults to 4.
+It leaves the program's own threads alone. At 1 the primary worker also
+reclaims pages. At 2 a second worker can help with marking and reclamation.
+The third and fourth workers require at least four and five visible CPUs
+respectively. They help mark Old objects when the queue stays busy.
+
+Use `--gc-log-format=json` to check `reclaim_worker_started`,
+`scanner_started` and `mark_extra_started`. The `mark_helper_fields`
+counter records field visits by all helpers combined. The scanner and
+extra marker also report their contributions in `mark_scanner_fields`
+and `mark_extra_fields`.
+
 ## Programs with windows
 
 A program that uses [`std.gui`](../reference/gui.md) is better off without a

@@ -587,6 +587,22 @@ pub(crate) fn emit_young_prediction<E: PortableAsm>(a: &mut E, cycle_ns: u64) {
     );
 }
 
+/// Feed the production size selector a survivor cohort of whole pages.
+/// Leave the measured allocation rate at zero to isolate survivor demand.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) fn emit_young_size_sample<E: PortableAsm>(
+    a: &mut E,
+    l: &Labels<E::TextLabel>,
+    survivors: u64,
+) {
+    let bytes = survivors * super::HEAP_PAGE_BYTES;
+    super::store_rt_imm(a, super::lane::YOUNG.valid, 1);
+    super::store_rt_imm(a, super::young_lane::CUT_AGE_BYTES, bytes);
+    super::store_rt_imm(a, super::young_lane::PROMOTION_BOUND, bytes);
+    super::young_size::choose(a, l);
+    a.load_ptr(R::V0, R::V3, d(super::young_size::PAGES));
+}
+
 /// Simulate a pin count on the Old page holding the payload in V0.
 pub(crate) fn emit_old_pin_count<E: PortableAsm>(a: &mut E, count: u64) {
     let g = &HeapGeometry::default();

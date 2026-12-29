@@ -84,6 +84,9 @@ pub struct NativeCompilerConfig {
     /// `--gc-soft-max` (0: unset): lowers the direct generational mark
     /// triggers (`gc_codegen::production::HeapBounds`).
     pub gc_soft_max: u64,
+    /// Maximum GC workers on a direct generational build (1..=4).
+    /// CPU availability and the mark backlog still govern participation.
+    pub gc_workers: Option<u8>,
     pub gc_live_limit: u64,
     pub gc_young_rate_limit: u64,
     pub gc_allocation_rate_limit: u64,
