@@ -2736,7 +2736,7 @@ mod remset_log;
 #[path = "gc_generational/pauses.rs"]
 mod pauses;
 
-#[cfg(target_os = "linux")]
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 #[path = "gc_generational/races.rs"]
 mod races;
 

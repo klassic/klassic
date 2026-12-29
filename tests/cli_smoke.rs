@@ -22325,6 +22325,7 @@ fn windows_gc_stress_and_poison_stay_correct() {
 
     let build = Command::new(klassic_bin())
         .args([
+            "--gc=legacy",
             "--gc-stress",
             "--gc-log",
             "--gc-poison",

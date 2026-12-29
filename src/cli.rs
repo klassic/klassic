@@ -720,9 +720,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         _ => return Err(CommandLineError::Usage),
     };
     config.gc_generational = gc_mode.unwrap_or(
-        action.compiles_natively()
-            && !gc_poison
-            && (explicit_target || NativeTarget::host().is_some()),
+        action.compiles_natively() && (explicit_target || NativeTarget::host().is_some()),
     );
     config.gc_generational_explicit = gc_mode == Some(true);
 
@@ -1161,6 +1159,15 @@ mod tests {
         let parsed = parse_command_line(&args).expect("build command should parse");
         assert!(parsed.config.gc_poison);
         assert!(matches!(parsed.action, RunAction::BuildFile { .. }));
+        assert_eq!(
+            parsed.config.gc_generational,
+            NativeTarget::host().is_some()
+        );
+        let mut legacy = vec!["--gc=legacy".to_string()];
+        legacy.extend(args);
+        let parsed = parse_command_line(&legacy).unwrap();
+        assert!(parsed.config.gc_poison);
+        assert!(!parsed.config.gc_generational);
     }
 
     #[test]
