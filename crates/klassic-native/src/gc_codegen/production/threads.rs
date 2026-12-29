@@ -386,6 +386,7 @@ pub(crate) struct ThreadOffsets {
     pub gate_serving: i32,
     pub gate_slots: i32,
     pub live: i32,
+    pub foreign_closed: i32,
     /// Records `[0, high)` are the only ones ever used.
     pub high: i32,
     pub cell_bytes: i32,
@@ -436,6 +437,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         gate_serving: d(RT_GATE_SERVING),
         gate_slots: d(std::mem::offset_of!(super::Runtime, gate_slots)),
         live: d(RT_LIVE_THREADS),
+        foreign_closed: d(offset_of!(super::Runtime, foreign_closed)),
         high: d(RT_THREAD_HIGH),
         cell_bytes: size_of::<RootCell>() as i32,
         cells_step: CELLS_STEP,

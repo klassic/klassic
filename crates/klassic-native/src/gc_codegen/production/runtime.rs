@@ -689,6 +689,9 @@ pub(super) struct Runtime {
     pub(super) pace: pace::State,
     /// The heap offset up to which Young is committed (`on_demand.rs`).
     pub(super) young_usable: u64,
+    /// The owner has begun its final join. Only registered mutators may
+    /// create more work. Read and written under the registry gate.
+    pub(super) foreign_closed: u64,
 }
 
 /// The third collector thread's private state (`scanner.rs`).

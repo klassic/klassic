@@ -679,8 +679,10 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
 
     const REPLACEMENT: u32 = 4;
     const SOURCE: u32 = 5;
-    fn probe(g: &mut X64Runtime, _: u64) {
+    const WITNESS: u32 = 6;
+    fn probe(g: &mut X64Runtime, readers: u64) {
         let threads = g.gc_gen.as_ref().unwrap().threads.unwrap();
+        let hooks = g.gc_gen.as_ref().unwrap().labels.mutators.unwrap();
         let mut h = H::begin(g);
         h.alloc(1, 16, REPLACEMENT);
         h.set_scalar(Src::Raw(REPLACEMENT), 0, MAGIC_B + 1);
@@ -690,29 +692,23 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.root(A);
         h.weak_new(Src::Root(A));
         h.keep(B);
+        h.weak_new(Src::Root(A));
+        h.keep(WITNESS);
 
         let ready = h.g.asm.data_label_with_i64s(&[0]);
         let reused = h.g.asm.data_label_with_i64s(&[0]);
-        let captures = h.g.asm.data_label_with_i64s(&[0]);
         let reader = h.g.create_text_label();
-        let wait = h.g.create_text_label();
         let retry = h.g.create_text_label();
         let stale = h.g.create_text_label();
         let fail = h.g.create_text_label();
         let done = h.g.create_text_label();
-        h.g.asm.lea_text_addr(crate::Reg::Rdi, reader);
-        h.g.mov_imm64(R::V6, 2048);
-        h.g.mov_data_addr(R::V2, captures);
-        h.g.call_label(threads.spawn);
-        h.g.bind_text_label(wait);
-        h.g.mov_data_addr(R::V1, ready);
-        h.g.atomic_load_acquire(R::V0, R::V1);
-        h.g.test_reg_reg(R::V0, R::V0);
-        h.g.jcc_label(Cc::Equal, wait);
-        // The reader's output cell is the only strong root left for A.
+        h.spawn_and_wait(readers, reader, ready, fail);
+        // Only the readers' published output cells now keep A alive.
         h.pop_root();
+        h.g.call_label(hooks.enter_gate);
         h.mark_start();
         emit_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
         h.settle();
         h.report_counter("collections", Counter::Collections);
         h.report_counter("unmarked", Counter::Unmarked);
@@ -731,6 +727,14 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
             h.g.mov_data_addr(R::V1, ready);
             h.g.atomic_load_acquire(R::V0, R::V1);
         });
+        // The witness has no explicit release. Once all readers are gone,
+        // a Full collection must clear it, even if the owner stays alive.
+        h.g.call_label(hooks.enter_gate);
+        emit_full_collection(h.g, &h.l);
+        h.g.call_label(hooks.leave_gate);
+        h.settle();
+        h.report("witness", |h| h.weak_value(WITNESS));
+        h.report_counter("cleared", Counter::WeakCleared);
         h.g.jmp_label(done);
 
         h.g.bind_text_label(reader);
@@ -744,9 +748,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.g.jcc_label(Cc::Equal, fail);
         h.value(Src::Root(C));
         h.keep(SOURCE);
-        h.g.mov_data_addr(R::V1, ready);
-        h.g.mov_imm64(R::V0, 1);
-        h.g.atomic_store_release(R::V1, R::V0);
+        h.arrive(ready);
         h.g.bind_text_label(retry);
         h.g.emit_mutator_poll();
         h.weak_value(B);
@@ -759,12 +761,7 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.g.bind_text_label(fail);
         h.g.plat_exit(1);
         h.g.bind_text_label(stale);
-        let wait_for_reuse = h.g.create_text_label();
-        h.g.bind_text_label(wait_for_reuse);
-        h.g.mov_data_addr(R::V1, reused);
-        h.g.atomic_load_acquire(R::V0, R::V1);
-        h.g.test_reg_reg(R::V0, R::V0);
-        h.g.jcc_label(Cc::Equal, wait_for_reuse);
+        h.wait_for(reused, 1);
         h.weak_value(B);
         h.g.test_reg_reg(R::V0, R::V0);
         h.g.jcc_label(Cc::NotEqual, fail);
@@ -777,18 +774,20 @@ fn another_mutator_cannot_load_a_recycled_weak_entry_through_a_stale_handle() {
         h.g.cmp_reg_imm32(R::V0, MAGIC_B as i32);
         h.g.jcc_label(Cc::NotEqual, fail);
         h.pop_root();
-        h.g.mov_data_addr(R::V1, ready);
-        h.g.mov_imm64(R::V0, 2);
-        h.g.atomic_store_release(R::V1, R::V0);
+        h.arrive(ready);
         h.g.jmp_label(threads.exit);
         h.g.bind_text_label(done);
     }
-    let output = super::run_with_mutators(probe);
-    assert_eq!(output.get("released"), 1);
-    assert_eq!(output.get("replacement_handle"), 1_i64 << 32);
-    assert_eq!(output.get("reader_state"), 2);
-    assert_eq!(output.get("collections"), 1);
-    assert_eq!(output.get("unmarked"), 0);
+    for readers in [1, 2, 8] {
+        let output = super::run_with_mutators_arg(probe, readers);
+        assert_eq!(output.get("released"), 1);
+        assert_eq!(output.get("replacement_handle"), 1_i64 << 32);
+        assert_eq!(output.get("reader_state"), 2 * readers as i64);
+        assert_eq!(output.get("witness"), 0);
+        assert_eq!(output.get("cleared"), 1);
+        assert_eq!(output.get("collections"), 1);
+        assert_eq!(output.get("unmarked"), 0);
+    }
 }
 
 #[test]

@@ -1,0 +1,53 @@
+// Keep two copied native strings and a captured managed value live while a
+// callback permits the workers to allocate. C reads both strings after return.
+import std.concurrent
+import std.result.{attempt, fail}
+
+extern "@LIBRARY@" def nested_strings(first: String, call: (Int) => Int, second: String): Int
+extern "@LIBRARY@" def keep(f: Long): Unit
+extern "@LIBRARY@" def call_kept(x: Int): Int
+
+val owners = String#parseInt(head(CommandLine#args()))
+val ready: Channel<Int> = channel()
+val start: Channel<Int> = channel()
+val done: Channel<Int> = channel()
+def launch(owner: Int): Unit = thread(() => {
+  val before = "worker #{owner}"
+  ready.send(owner)
+  assert(start.receiveWithin(30000) == Some(1))
+  mutable i = 0
+  while(i < 12) {
+    val items = ["#{owner}" "moved #{i}"]
+    assert(head(items) == "#{owner}")
+    i += 1
+  }
+  assert(before == "worker #{owner}")
+  done.send(1)
+})
+foreach(i in range(0, owners)) launch(i)
+foreach(i in range(0, owners)) assert(ready.receiveWithin(30000) != None)
+
+def install(count: Int): Unit = {
+  val captured = "callback #{count}"
+  keep(__lasting("i>i", (n: Int) => {
+    assert(captured == "callback #{count}")
+    n + count
+  }))
+}
+install(owners)
+val first = "first #{owners}"
+val second = "second #{owners}"
+mutable cleanups = 0
+val result = nested_strings(first, (n: Int) => {
+  foreach(i in range(0, owners)) start.send(1)
+  val error: Result<Int, String> = attempt(() => {
+    foreach(i in range(0, owners)) assert(done.receiveWithin(30000) == Some(1))
+    fail("callback #{n}")
+  } finally { cleanups += 1 })
+  assert(error == Err("callback 1"))
+  call_kept(n)
+}, second)
+assert(cleanups == 1)
+assert(result == 1 + owners + length(first) + length(second))
+assert(call_kept(10) == 10 + owners)
+println("ok")

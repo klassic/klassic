@@ -3366,6 +3366,10 @@ impl X64Runtime {
             flush_mutator_buffers(&mut self.asm);
         }
         self.asm.mov_imm64(Reg::Rdx, 0);
+        // A root buffer may be reused, but the native stack it described
+        // belongs to the departing thread.
+        self.asm.store_ptr(Reg::R15, o.floor, Reg::Rdx);
+        self.asm.store_ptr(Reg::R15, o.recover, Reg::Rdx);
         self.asm.store_ptr(Reg::R15, o.state, Reg::Rdx);
         self.asm.store_ptr(Reg::R15, o.running, Reg::Rdx);
         self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
@@ -3394,6 +3398,10 @@ impl X64Runtime {
             take_ticket(&mut self.asm, o.gate_next);
             self.asm.mov_reg_reg(Reg::R12, Reg::Rax);
             wait_turn(&mut self.asm, windows_sleep, &o, Reg::R12);
+            // A failed late attach must not claim a record or replace native TLS.
+            self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.foreign_closed);
+            self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
+            self.asm.jcc_label(Condition::NotEqual, unavailable);
             claim_record(&mut self.asm, unavailable);
             self.asm.load_ptr(Reg::Rax, Reg::R15, o.cells);
             self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
@@ -3406,15 +3414,18 @@ impl X64Runtime {
             self.asm.store_ptr(Reg::R15, o.top, Reg::Rax);
             self.asm.add_reg_imm32(Reg::Rax, usable);
             self.asm.store_ptr(Reg::R15, o.limit, Reg::Rax);
-            self.asm.store_ptr(Reg::R15, o.floor, Reg::R13);
             if let Some(tls) = windows_tls {
                 self.asm.mov_reg_reg(Reg::Rsi, Reg::R15);
                 self.asm.call_label(tls.bind);
             } else {
+                // Keep the native base private until installing the new
+                // one succeeds. Failed admission leaves the slot clean.
+                self.asm.push_reg(Reg::R12);
                 self.asm.mov_imm64(Reg::Rdi, arch_get);
-                self.asm.lea(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_reg_reg(Reg::Rsi, Reg::Rsp);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
+                self.asm.pop_reg(Reg::R12);
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
                 self.asm.jcc_label(Condition::NotEqual, unavailable);
                 self.asm.mov_imm64(Reg::Rdi, arch_set);
@@ -3423,7 +3434,9 @@ impl X64Runtime {
                 self.asm.syscall();
                 self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
                 self.asm.jcc_label(Condition::NotEqual, unavailable);
+                self.asm.store_ptr(Reg::R15, o.native_fs, Reg::R12);
             }
+            self.asm.store_ptr(Reg::R15, o.floor, Reg::R13);
             publish_record(&mut self.asm);
             self.asm.call_label(t.unblock);
             release(&mut self.asm, windows_sleep, &o);
@@ -3450,6 +3463,8 @@ impl X64Runtime {
                 self.asm.call_label(tls.bind);
             } else {
                 self.asm.load_ptr(Reg::Rsi, Reg::R15, o.native_fs);
+                self.asm.mov_imm64(Reg::Rax, 0);
+                self.asm.store_ptr(Reg::R15, o.native_fs, Reg::Rax);
                 self.asm.mov_imm64(Reg::Rdi, arch_set);
                 self.asm.mov_imm64(Reg::Rax, ARCH_PRCTL);
                 self.asm.syscall();
@@ -3520,6 +3535,14 @@ impl X64Runtime {
         self.asm.bind_text_label(t.join);
         self.asm.push_reg(Reg::Rbx);
         load_runtime(&mut self.asm, runtime);
+        if let Some(h) = hooks {
+            // Close admission before even the zero-live fast path. An attach
+            // already inside the gate must publish before we count owners.
+            self.asm.call_label(h.enter_gate);
+            self.asm.mov_imm64(Reg::Rax, 1);
+            self.asm.store_ptr(Reg::Rbx, o.foreign_closed, Reg::Rax);
+            self.asm.call_label(h.leave_gate);
+        }
         self.asm.load_ptr(Reg::Rax, Reg::Rbx, o.live);
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, none);
