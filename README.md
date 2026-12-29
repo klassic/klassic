@@ -1,5 +1,7 @@
 # Klassic
 
+<img align="right" src="./docs/book/src/images/pico.png" width="128" height="128" alt="Pico, the Klassic mascot" title="Pico">
+
 <table>
   <tr>
     <td><strong>English</strong></td>
@@ -267,6 +269,11 @@ cargo test
 
 The compiler crates live under `crates/`, sample programs under
 `test-programs/` and the Book under `docs/book/`.
+
+## Meet Pico
+
+[Pico](docs/book/src/images/pico.png) is a long-tailed tit from Hokkaido.
+Look closely at the orange wing and you'll see the Klassic REPL prompt, `>`.
 
 ## License
 

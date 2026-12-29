@@ -1,4 +1,5 @@
 <div class="kl-hero">
+<img class="kl-pico" src="images/pico.png" width="1254" height="1254" alt="Pico" title="Pico">
 <div class="kl-eyebrow">Klassic</div>
 <div class="kl-wordmark">
 
