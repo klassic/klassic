@@ -1948,17 +1948,17 @@ fn declare_parts(whole: &str, pattern: &Pattern, mutable: bool) -> Vec<Expr> {
                     span,
                 }),
                 arms: vec![MatchArm {
-                    pattern: only(pattern, &name),
+                    pattern: only(pattern, name),
                     guard: None,
                     body: Expr::Identifier {
-                        name: name.clone(),
+                        name: name.to_owned(),
                         span,
                     },
                     span,
                 }],
                 span,
             }),
-            name,
+            name: name.to_owned(),
             span,
         })
         .collect()
@@ -2000,15 +2000,47 @@ fn each_combination(
     Ok(combinations.into_iter().map(whole).collect())
 }
 
-fn pattern_variables(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
+fn pattern_variables<'a>(pattern: &'a Pattern, names: &mut Vec<(&'a str, Span)>) {
     match pattern {
         Pattern::Constructor { args, .. } => {
             args.iter().for_each(|arg| pattern_variables(arg, names));
         }
         Pattern::Field { value, .. } => pattern_variables(value, names),
-        Pattern::Variable { name, span } => names.push((name.clone(), *span)),
+        Pattern::Variable { name, span } => names.push((name, *span)),
         _ => {}
     }
+}
+
+/// Each alternative binds its own names, once each. A wildcard binds none.
+fn check_pattern_bindings(patterns: &[Pattern]) -> Result<(), Diagnostic> {
+    let mut names = Vec::new();
+    let mut alternatives = Vec::new();
+    for pattern in patterns {
+        let start = names.len();
+        pattern_variables(pattern, &mut names);
+        if patterns.len() == 1 && names.len() < 2 {
+            return Ok(());
+        }
+        let mut own = klassic_span::collections::HashSet::default();
+        for &(name, span) in &names[start..] {
+            if !own.insert(name) {
+                return Err(Diagnostic::parse(span, format!("`{name}` is bound twice")));
+            }
+        }
+        if patterns.len() > 1 {
+            alternatives.push(own);
+        }
+    }
+    // The body can count on every name, whichever pattern matched.
+    for own in alternatives {
+        if let Some((name, span)) = names.iter().find(|(name, _)| !own.contains(name)) {
+            return Err(Diagnostic::parse(
+                *span,
+                format!("`{name}` has to be bound in each of these patterns; or use `_`"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `body` with the names of the taken apart parameters declared before it.
@@ -3217,28 +3249,7 @@ impl Parser {
                 _ => return Err(Diagnostic::parse(self.peek().span, "expected `case`")),
             }
             let patterns = self.parse_pattern()?;
-            if patterns.len() > 1 {
-                let mut names = Vec::new();
-                for pattern in &patterns {
-                    pattern_variables(pattern, &mut names);
-                }
-                // The body can count on every name, whichever pattern matched.
-                for pattern in &patterns {
-                    let mut own = Vec::new();
-                    pattern_variables(pattern, &mut own);
-                    let missing = names
-                        .iter()
-                        .find(|(name, _)| !own.iter().any(|(known, _)| known == name));
-                    if let Some((name, span)) = missing {
-                        return Err(Diagnostic::parse(
-                            *span,
-                            format!(
-                                "`{name}` has to be bound in each of these patterns; or use `_`"
-                            ),
-                        ));
-                    }
-                }
-            }
+            check_pattern_bindings(&patterns)?;
             let guard = if matches!(self.peek().kind, TokenKind::If) {
                 self.bump();
                 Some(self.parse_expression()?)
@@ -3440,8 +3451,16 @@ impl Parser {
     fn parse_record_pattern(&mut self) -> Result<Vec<Pattern>, Diagnostic> {
         let (name, start) = self.expect_identifier()?;
         let mut fields = Vec::new();
+        let mut seen = klassic_span::collections::HashSet::default();
         let end = self.parse_record_fields(|parser| {
             let (field, at) = parser.expect_identifier()?;
+            // In `Point { x; x }` the repeated field is the more specific error.
+            if !seen.insert(field.clone()) {
+                return Err(Diagnostic::parse(
+                    at,
+                    format!("the field `{field}` is here twice"),
+                ));
+            }
             let values = if matches!(parser.peek().kind, TokenKind::Assign) {
                 parser.bump();
                 parser.consume_separators();
@@ -3558,16 +3577,15 @@ impl Parser {
         ) || self.record_ahead(at)
     }
 
-    /// The span of `...`, which the lexer reads as three dots.
-    fn expect_ellipsis(&mut self) -> Result<Span, Diagnostic> {
-        let mut span = self.peek().span;
+    /// The lexer reads `...` as three dots.
+    fn expect_ellipsis(&mut self) -> Result<(), Diagnostic> {
         for _ in 0..3 {
             if !matches!(self.peek().kind, TokenKind::Dot) {
                 return Err(Diagnostic::parse(self.peek().span, "expected `...`"));
             }
-            span = span.merge(self.bump().span);
+            self.bump();
         }
-        Ok(span)
+        Ok(())
     }
 
     /// `[]`, `[a, b]` for a list of just these elements, or `[a, ...rest]`
@@ -3588,15 +3606,12 @@ impl Parser {
                 ));
             }
             if matches!(self.peek().kind, TokenKind::Dot) {
-                let dots = self.expect_ellipsis()?;
+                self.expect_ellipsis()?;
                 let (name, span) = self.expect_identifier()?;
                 rest = Some(if name == "_" {
                     Pattern::Wildcard { span }
                 } else {
-                    Pattern::Variable {
-                        name,
-                        span: dots.merge(span),
-                    }
+                    Pattern::Variable { name, span }
                 });
             } else {
                 elements.push(self.parse_pattern()?);
@@ -3997,13 +4012,7 @@ impl Parser {
                 "only names, and tuples and records of names, can stand here; use `match`",
             ));
         }
-        let mut names = Vec::new();
-        pattern_variables(&pattern, &mut names);
-        for (position, (name, span)) in names.iter().enumerate() {
-            if names[..position].iter().any(|(earlier, _)| earlier == name) {
-                return Err(Diagnostic::parse(*span, format!("`{name}` is bound twice")));
-            }
-        }
+        check_pattern_bindings(std::slice::from_ref(&pattern))?;
         Ok(Binding::Parts(pattern))
     }
 
@@ -7950,6 +7959,30 @@ mod tests {
                 assert!(matches!(expressions[1], Expr::Assign { .. }));
             }
             other => panic!("unexpected program: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pattern_cannot_bind_the_same_name_twice() {
+        for program in [
+            "val (x, x) = (1, 2)",
+            "(1, 2) match { case (x, x) => 0 }",
+            "v match { case Some((x, Pair(1, x))) => 0 }",
+            "v match { case Point { x; y = x } => 0 }",
+            "v match { case #Point(x, x) => 0 }",
+            "v match { case [x, x] => 0 }",
+            "v match { case [x, ...x] => 0 }",
+            "v match { case A(x) | B(x, x) => 0 }",
+            "v match { case (x, None | Some(x)) => 0 }",
+        ] {
+            let error = parse_source(&SourceFile::new("test.kl", program)).expect_err(program);
+            assert_eq!(error.message, "`x` is bound twice", "{program}");
+            let start = program.rfind('x').unwrap();
+            assert_eq!(
+                error.span,
+                Some(super::Span::new(start, start + 1)),
+                "{program}"
+            );
         }
     }
 
