@@ -76,7 +76,9 @@ and I/O appear under the dependency required by the operation.
 
 On WASI, the runtime writes standard output and standard error to distinct
 descriptors and uses the monotonic clock for elapsed time. Delays use
-Preview 1 clock subscriptions. The Core test host provides the same
+Preview 1 clock subscriptions. After an early wake the runtime checks
+elapsed time and waits for the balance, rounding a final sub-millisecond
+wait up to one millisecond. The Core test host provides the same
 services through JavaScript imports. Browser applications must use a
 timer instead of blocking the page. Random bytes come from WASI
 `random_get` or the host's `crypto.getRandomValues`. A host failure is

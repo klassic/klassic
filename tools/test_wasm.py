@@ -109,10 +109,19 @@ def check_diagnostics(compiler, directory):
         assert "unavailable.kl:2:" in result.stderr and message in result.stderr, result.stderr
 
 
+def check_wasi_sleep(compiler, directory):
+    source = directory / "delay.kl"
+    source.write_text("sleep(3)\n", encoding="utf8")
+    output = directory / "delay.wasm"
+    run(compiler, "build", "--target", "wasm32-wasip1", source, "-o", output)
+    run("node", "--no-warnings", "tools/test_wasi_sleep.mjs", output)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         os.environ["KLASSIC_CACHE"] = str(Path(temp) / "cache")
         check_diagnostics(Path(sys.argv[1]).resolve(), Path(temp))
+        check_wasi_sleep(Path(sys.argv[1]).resolve(), Path(temp))
         cases = sys.argv[2:] or CASES
         for case in cases:
             compare(Path(sys.argv[1]).resolve(), case, Path(temp))

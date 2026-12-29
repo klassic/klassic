@@ -58,6 +58,9 @@ for GitHub Actions results on the latest revision.
   Each engine also ran the generated HTML, JavaScript and Wasm files
   under a subdirectory on an independent static HTTP server. The build
   rejected a conflicting handwritten script without modifying it.
+* A deterministic WASI clock test wakes a 3 ms sleep after 1 ms and
+  requires another poll for exactly 2 ms. The real host still runs
+  the original metrics program and checks its full transcript.
 * Five negative builds checked the error location and the absence of
   output for a blocking browser delay, unsupported WASI imports of
   `std.gui` and `std.browser`, a thread and a host file write. The delay
@@ -243,6 +246,27 @@ output validation and writing. A second timer starts before source reading.
 The parent measures total elapsed time with a monotonic clock through
 process exit. No version-command time is subtracted.
 
+The original Windows samples linked above used wall timestamps at the two
+entry points. To avoid a mismatch in clock resolution on Windows CI,
+the current harness reads QueryPerformanceCounter in both processes
+at those same points. The interval definitions and checks are unchanged.
+The [five-trial counter recheck](phases-windows-qpc.jsonl) below
+ran under a different host load. Compare rebuilds within the same
+series. Use the paired runs below for execution comparisons.
+
+| Modules | Interval | Clean | Unchanged | Private | Warm ratio | Private ratio |
+|---|---|---:|---:|---:|---:|---:|
+| 100 | Before main | 24.96 / 473.38 | 18.60 / 23.92 | 18.93 / 22.35 | — | — |
+| 100 | Launch to publication | 319.97 / 824.86 | 28.33 / 35.57 | 37.77 / 45.61 | 8.85% | 11.80% |
+| 100 | Main to exit | 304.15 / 358.74 | 14.29 / 15.72 | 24.89 / 28.97 | 4.70% | 8.18% |
+| 100 | Main to publication | 296.76 / 351.48 | 9.47 / 11.65 | 18.84 / 23.26 | 3.19% | 6.35% |
+| 1000 | Before main | 19.41 / 27.83 | 15.44 / 16.05 | 13.26 / 14.59 | — | — |
+| 1000 | Launch to publication | 4213.08 / 4857.76 | 74.05 / 85.19 | 97.24 / 115.76 | 1.76% | 2.31% |
+| 1000 | Main to exit | 4207.93 / 4853.36 | 64.05 / 73.71 | 86.86 / 107.38 | 1.52% | 2.06% |
+| 1000 | Main to publication | 4193.75 / 4829.52 | 60.09 / 69.95 | 83.15 / 103.25 | 1.43% | 1.98% |
+
+The original series follows.
+
 Each cell shows median / p95 in milliseconds across five trials.
 For the main-to-exit row, subtract the measured pre-main interval from
 each corresponding total **before** computing the median. This retains
@@ -290,6 +314,29 @@ python tools/benchmark_modules.py klassic --phases --sizes 100 1000 --trials 5
 python tools/benchmark_modules.py klassic --session --sizes 100 1000 --trials 5
 python tools/benchmark_modules.py klassic --compare-images original-klassic --fresh-images --sizes 100 1000 --trials 32
 ~~~
+
+### Linux follow-up
+
+The [five-trial recheck](phases-linux-pr.jsonl) includes process launch
+through exit on WSL 2. All times are median / p95 in milliseconds.
+
+| Modules | Clean | Unchanged | Private | Warm ratio | Private ratio |
+|---|---:|---:|---:|---:|---:|
+| 100 | 169.06 / 304.03 | 7.03 / 16.67 | 14.82 / 14.86 | 4.16% | 8.76% |
+| 1000 | 2922.58 / 3352.42 | 36.96 / 42.79 | 65.52 / 114.80 | 1.26% | 2.24% |
+
+Fresh copies of byte-identical native images still showed a difference
+above 5% at 1,000 modules in the [32-pair run](paired-linux-pr.jsonl).
+We repeated the comparison with [256 pairs](paired-linux-256.jsonl)
+per size. Execution includes launch. The sign changed at both sizes,
+so these measurements do not establish a speedup.
+
+| Modules | Pairs | Reference | Current | Median change |
+|---|---:|---:|---:|---:|
+| 100 | 32 | 2.967 / 4.000 | 3.052 / 8.659 | +2.87% |
+| 1000 | 32 | 3.783 / 12.021 | 4.100 / 11.464 | +8.39% |
+| 100 | 256 | 2.297 / 3.416 | 2.213 / 3.498 | -3.65% |
+| 1000 | 256 | 10.652 / 15.438 | 10.384 / 15.526 | -2.52% |
 
 ## Independent compilation and linking
 

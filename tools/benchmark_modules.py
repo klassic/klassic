@@ -37,6 +37,27 @@ def sample(command, cwd, env):
     return (time.perf_counter_ns() - start) / 1e6, result.stdout
 
 
+if os.name == "nt":
+    import ctypes
+
+    def query_counter(query):
+        ticks = ctypes.c_int64()
+        if not query(ctypes.byref(ticks)):
+            raise ctypes.WinError()
+        return ticks.value
+
+    frequency = query_counter(ctypes.windll.kernel32.QueryPerformanceFrequency)
+
+    def entry_clock():
+        return query_counter(ctypes.windll.kernel32.QueryPerformanceCounter)
+
+    entry_label = "driver entry (QPC ticks)"
+else:
+    frequency = 1_000_000_000
+    entry_clock = time.time_ns
+    entry_label = "driver entry (unix ns)"
+
+
 def timed_build(command, cwd, env, mode, times, session, phases):
     start = time.perf_counter_ns()
     if session is not None:
@@ -50,10 +71,10 @@ def timed_build(command, cwd, env, mode, times, session, phases):
             raise RuntimeError(f"session build failed in {mode}")
         elapsed = (time.perf_counter_ns() - start) / 1e6
     elif phases:
-        # Start both clocks in the parent. Match the child's wall-clock entry
-        # timestamp, but measure both elapsed intervals with monotonic clocks.
+        # Read the same clock as the child immediately before launch.
+        # Use monotonic timers for the full elapsed and driver intervals.
         command = command + ["--timings"]
-        before = time.time_ns()
+        before = entry_clock()
         result = subprocess.run(command, cwd=cwd, env=env, check=True, stderr=subprocess.PIPE)
         elapsed = (time.perf_counter_ns() - start) / 1e6
         log = result.stderr.decode("utf8", "replace")
@@ -64,11 +85,11 @@ def timed_build(command, cwd, env, mode, times, session, phases):
                 raise RuntimeError(log)
             return match.group(1)
 
-        pre_main = (int(read("driver entry (unix ns)")) - before) / 1e6
+        pre_main = (int(read(entry_label)) - before) * 1000 / frequency
         driver = float(read("driver through publication"))
         after = elapsed - pre_main - driver
         if min(pre_main, after) < -0.1:
-            raise ValueError("wall clock discontinuity during build")
+            raise ValueError(f"inconsistent clocks in {mode}: {pre_main=}, {driver=}, {elapsed=}")
         for phase, value in [("before_main", pre_main), ("driver", driver),
                              ("build", float(read("build including output"))),
                              ("driver_to_exit", elapsed - pre_main),

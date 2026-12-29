@@ -11,12 +11,23 @@
 ;; documented signal to consult configured rules instead.
 (func $zone_offset (param i64) (result i64) i64.const -1)
 (func $sleep (param $ms i64) (local $p i32)
+ (local $start i64) (local $duration i64) (local $remaining i64) (local $elapsed i64)
  local.get $ms i64.const 0 i64.le_s if return end
  i32.const 88 call $alloc local.tee $p i32.const 1 i32.store offset=16
- local.get $p local.get $ms i64.const 1000000 i64.mul i64.store offset=24
- local.get $p i64.const 1000000 i64.store offset=32
- local.get $p local.get $p i32.const 48 i32.add i32.const 1 local.get $p i32.const 80 i32.add call $poll_oneoff
- local.get $p i32.load16_u offset=56 i32.or if unreachable end)
+ local.get $p i64.const 1 i64.store offset=32
+ local.get $ms i64.const 1000000 i64.mul local.tee $duration local.set $remaining
+ call $nanos local.set $start
+ ;; A host may round a relative timeout down. Recheck the monotonic
+ ;; clock and poll for the balance, with a 1 ms floor to avoid spinning.
+ loop $wait
+  local.get $p local.get $remaining i64.store offset=24
+  local.get $p local.get $p i32.const 48 i32.add i32.const 1 local.get $p i32.const 80 i32.add call $poll_oneoff
+  local.get $p i32.load16_u offset=56 i32.or if unreachable end
+  call $nanos local.get $start i64.sub local.tee $elapsed local.get $duration i64.ge_u if return end
+  local.get $duration local.get $elapsed i64.sub local.tee $remaining i64.const 1000000 i64.lt_u
+  if i64.const 1000000 local.set $remaining end
+  br $wait
+ end)
 (func $write (param i32 i32) i32.const 1 local.get 0 local.get 1 call $write_fd)
 (func $write_error (param i32 i32) i32.const 2 local.get 0 local.get 1 call $write_fd)
 (func $write_fd (param $fd i32) (param $p i32) (param $n i32) (local $done i32)

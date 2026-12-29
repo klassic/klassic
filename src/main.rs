@@ -99,9 +99,24 @@ fn strip_shebang(text: String) -> String {
 /// Stack for the thread that compiles; only the pages used are committed.
 const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
-// Keep both clock readings. Only the wall timestamp needs to cross the
-// process boundary. All intervals inside the compiler use a monotonic clock.
+// Use the same performance counter as the Windows benchmark parent. The
+// system clock can have a different resolution in the two processes.
+#[cfg(windows)]
+fn entry_counter() -> i64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+    }
+    let mut ticks = 0;
+    // SAFETY: the output points to a writable LARGE_INTEGER for this call.
+    unsafe { QueryPerformanceCounter(&mut ticks) };
+    ticks
+}
+
 struct Invocation {
+    #[cfg(windows)]
+    counter: i64,
+    #[cfg(not(windows))]
     entered: std::time::SystemTime,
     start: std::time::Instant,
 }
@@ -109,6 +124,9 @@ struct Invocation {
 impl Invocation {
     fn begin() -> Self {
         Self {
+            #[cfg(windows)]
+            counter: entry_counter(),
+            #[cfg(not(windows))]
             entered: std::time::SystemTime::now(),
             start: std::time::Instant::now(),
         }
@@ -412,6 +430,9 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                     "driver through publication: {:.3} ms",
                     elapsed_ms(invocation.start)
                 );
+                #[cfg(windows)]
+                eprintln!("driver entry (QPC ticks): {}", invocation.counter);
+                #[cfg(not(windows))]
                 if let Ok(stamp) = invocation.entered.duration_since(std::time::UNIX_EPOCH) {
                     eprintln!("driver entry (unix ns): {}", stamp.as_nanos());
                 }
