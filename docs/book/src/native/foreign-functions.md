@@ -35,8 +35,11 @@ any target and runs where its libraries are.
 | `Unit` | | `void` |
 
 A `String` argument is a copy that lasts for the call, so a library that keeps
-the pointer must be given memory of its own. The arguments of one call share
-128 KiB for their copies.
+the pointer must be given memory of its own. Small arguments share a 128 KiB
+buffer. When the UTF-8 bytes and their terminating zeros do not fit, the
+runtime requests temporary memory for the call. This also works in a nested
+callback. A returned string is copied before that memory is released.
+If the request fails, the runtime reports an error before calling C.
 
 ### Structures
 

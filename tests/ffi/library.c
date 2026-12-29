@@ -1,6 +1,7 @@
 // What `tests/ffi/library*.kl` call. See `tests/ffi.rs`.
 #include <stdint.h>
 #include <stdarg.h>
+#include <string.h>
 #ifdef _WIN32
 #define API __declspec(dllexport)
 #else
@@ -45,6 +46,12 @@ API float apply_float(float (*f)(float)) { return f(1.5f) + 1; }
 API void each(int n, void (*f)(int32_t)) { for (int i = 0; i < n; i++) f(i); }
 API int32_t with_text(const char *text, int32_t (*f)(int32_t), const char *more) { int32_t r = f(1); return r * 100 + (text[0] - '0') * 10 + (more[0] - '0'); }
 static int32_t (*kept)(int32_t);
+API int64_t utf8_length(const char *s) { return s ? (int64_t)strlen(s) : -1; }
+API const char *inside(const char *text, int32_t offset) { return text + offset; }
+API int32_t nested_strings(const char *first, int32_t (*call)(int32_t), const char *second) {
+    int32_t n = call(1);
+    return n + (int32_t)strlen(first) + (int32_t)strlen(second);
+}
 API void keep(int32_t (*f)(int32_t)) { kept = f; }
 API int32_t call_kept(int32_t x) { return kept(x); }
 // Functions that are found at run time.

@@ -1,0 +1,14 @@
+extern "@LIBRARY@" def utf8Length(value: String?): Long = "utf8_length"
+extern "@LIBRARY@" def inside(value: String, offset: Int): String
+extern "@LIBRARY@" def nestedStrings(a: String, f: (Int) => Int, b: String): Int = "nested_strings"
+
+val half = "a".repeat(65536)
+val large = "あ".repeat(85694)
+println(utf8Length(null))
+println(utf8Length("x".repeat(131071)))
+println(utf8Length("x".repeat(131072)))
+println(utf8Length(large))
+println(inside(large + "end", 257082))
+println(nestedStrings(half, (x) => nestedStrings(large, (y) => x + y, "é"), half))
+println(nestedStrings("abc", (x) => int(utf8Length(large)), "de"))
+println(utf8Length("after"))
