@@ -643,6 +643,17 @@ pub(super) fn emit_spawn_call<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel
     a.jcc_label(C::Equal, done);
     a.call_label(w.hooks.spawn_reclaimer);
     a.store_ptr(R::V3, d(super::reclaim::WORKER_ALIVE), R::V0);
+    if l.uncommit.is_some() {
+        // The primary can already be running. Publish the handoff only
+        // on failure, so the timer never has two owners during startup.
+        let started = a.create_text_label();
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, started);
+        lea_rt(a, R::V1, super::uncommit::USE_PRIMARY);
+        a.mov_imm64(R::V0, 1);
+        a.atomic_store_release(R::V1, R::V0);
+        a.bind_text_label(started);
+    }
     if let Some(spawn) = w.hooks.spawn_scanner {
         a.call_label(spawn);
         a.store_ptr(R::V3, d(super::scanner::ALIVE), R::V0);
@@ -876,10 +887,16 @@ pub(super) fn emit_worker<E: PortableAsm>(
     super::old_lab::close(a, g, super::old_lab::WORKER, l.discard_payload.is_some());
     a.load_ptr(R::V6, R::V3, d(RT_WORK_SEQ));
     a.call_label(w.unlock);
-    if g.worker_limit == 1 {
-        // With no separate reclamation thread, this worker also owns
-        // the idle uncommit timer and releases pages in bounded steps.
+    if l.uncommit.is_some() {
+        let park = a.create_text_label();
+        if g.worker_limit > 1 {
+            lea_rt(a, R::V1, super::uncommit::USE_PRIMARY);
+            a.atomic_load_acquire(R::V0, R::V1);
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::Equal, park);
+        }
         super::uncommit::worker_turn(a, l, top);
+        a.bind_text_label(park);
     }
     lea_rt(a, R::V7, RT_WORK_SEQ);
     rest(a, l, Sleeper::Primary, w.hooks.park, w.hooks.doze);
