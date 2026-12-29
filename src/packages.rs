@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -610,10 +611,15 @@ impl Project {
         let packages = store.join("packages");
         let report = |error: std::io::Error| format!("{}: {error}", store.display());
         fs::create_dir_all(&packages).map_err(report)?;
-        // What is in the store can be fetched again, so git leaves it out.
-        fs::write(store.join(".gitignore"), "*\n").map_err(report)?;
-        let work = store.join(format!("fetching-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&work);
+        // A fetch, including migration of an old checkout, must leave
+        // existing ignore rules and other fetches' working files alone.
+        match fs::File::create_new(store.join(".gitignore")) {
+            Ok(mut file) => file.write_all(b"*\n").map_err(report)?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(report(error)),
+        }
+        let work = store.join(crate::unique_name("fetching"));
+        fs::create_dir(&work).map_err(report)?;
         println!("fetching {name} {pin} from {url}");
         let rev = match (commit, pin) {
             (Some(commit), _) => commit.to_owned(),
@@ -683,7 +689,6 @@ fn tagged_versions(root: &Path, url: &str) -> Result<Vec<(Version, String)>, Str
 
 /// Put the files of `rev` into the new directory `work` and return its commit.
 fn checkout(work: &Path, root: &Path, url: &str, rev: &str) -> Result<String, String> {
-    fs::create_dir_all(work).map_err(|error| format!("{}: {error}", work.display()))?;
     let url = address(root, url);
     let git = |arguments: &[&str]| git(work, arguments);
     git(&["init", "--quiet"])?;

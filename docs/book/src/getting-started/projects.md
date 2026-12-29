@@ -124,7 +124,8 @@ This check relies on the local checksum remaining intact.
 
 Older caches have no checksums. Run `klassic fetch --locked` once with access
 to the repositories. Klassic compares each old checkout with a fresh copy of
-the commit in `klassic.lock` before recording its checksum.
+the commit in `klassic.lock` before recording its checksum. Fetching preserves
+any existing rules in `.klassic/.gitignore`.
 
 If the files differ, Klassic stops and leaves them untouched. Move the package
 directory named in the error aside and run `klassic fetch --locked` to get a

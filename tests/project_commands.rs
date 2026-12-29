@@ -1063,6 +1063,9 @@ fn old_package_caches_are_compared_to_the_pinned_checkout() {
     // The checkout predates checksums. Even if the tag has moved, only
     // the exact commit in the lock file can supply the initial checksum.
     fs::remove_file(&receipt).unwrap();
+    let ignore = root.join("app/.klassic/.gitignore");
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n");
+    fs::write(&ignore, "*\n!README.md\n").unwrap();
     fs::write(
         root.join("text/text.kl"),
         "module text\ndef message(): String = \"new\"\n",
@@ -1075,6 +1078,7 @@ fn old_package_caches_are_compared_to_the_pinned_checkout() {
     let (code, _, errors) = run(&locked);
     assert_eq!(code, Some(0), "{errors}");
     assert!(receipt.is_file());
+    assert_eq!(fs::read_to_string(&ignore).unwrap(), "*\n!README.md\n");
     assert_eq!(run(&["main.kl"]).1, "old\n");
 
     // A malformed checksum cannot supply evidence of an intact checkout.
