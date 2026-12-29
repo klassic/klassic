@@ -5,6 +5,8 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 klassic-span = { path = "../klassic-span" }
 klassic-syntax = { path = "../klassic-syntax" }
 klassic-runtime = { path = "../klassic-runtime" }

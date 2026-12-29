@@ -1,0 +1,29 @@
+import score
+import std.browser
+
+val key = "klassic.water.glasses"
+val saved = load(key, "0")
+mutable done = if(String#isInt(saved)) String#parseInt(saved) else 0
+if(done < 0 || done > 8) { done = 0 }
+def draw(): Unit = {
+  save(key, done.toString())
+  val percent = points(done, 8)
+  label("status", "Daily goal: " + percent.toString() + "%")
+  fillRect(0, 0, 320, 22, "#d7e4ed")
+  fillRect(0, 0, percent * 320 / 100, 22, "#008978")
+}
+
+def addOne(): Unit = {
+  if(done < 8) { done += 1 }
+  draw()
+}
+def reset(): Unit = {
+  done = 0
+  draw()
+}
+
+label("heading", "Water tracker")
+canvas(320, 22)
+draw()
+button("Add a glass", addOne)
+button("Reset", reset)

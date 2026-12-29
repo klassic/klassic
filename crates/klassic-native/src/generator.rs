@@ -65,6 +65,8 @@ mod generator_inline;
 mod generator_loops;
 #[path = "generator_net.rs"]
 mod generator_net;
+#[path = "generator_object.rs"]
+pub(crate) mod generator_object;
 #[path = "generator_parts.rs"]
 mod generator_parts;
 #[path = "generator_profile.rs"]
@@ -1403,6 +1405,7 @@ struct TypedCall {
 
 #[derive(Default)]
 struct Emitter<M: Machine> {
+    link_units: Vec<generator_object::Unit>,
     asm: M,
     functions: Indexed<(String, FunctionInfo)>,
     /// Indices of functions reached from compiled code; only these
@@ -15251,7 +15254,12 @@ impl<M: Machine> Emitter<M> {
     /// Emit one collected function: prologue saves the frame record
     /// and binds parameters to frame-pointer slots, the body is a
     /// single expression whose value stays in x0.
-    fn emit_function(&mut self, index: usize) -> Result<(), Diagnostic> {
+    fn emit_function(
+        &mut self,
+        index: usize,
+        session: crate::BuildSession<'_>,
+        config: crate::NativeCompilerConfig,
+    ) -> Result<(), Diagnostic> {
         let (label, params, lambda_params, dict_params, capture_params, globals, ret, body) = {
             let info = &self.functions[index].1;
             (
@@ -15335,7 +15343,7 @@ impl<M: Machine> Emitter<M> {
         let end = body.span().end;
         let outer_site = self.error_site_at(Span::new(end.saturating_sub(1), end));
         let outer_site = std::mem::replace(&mut self.error_site, outer_site);
-        let body_ty = self.expression(&body)?;
+        let body_ty = self.compile_body(index, &body, session, config)?;
         self.error_site = outer_site;
         if !matches!(*body, Expr::Block { .. }) {
             self.emit_look_after(body.span());
@@ -16207,6 +16215,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
     mut profile: Option<&mut Vec<ProfiledPlace>>,
+    session: crate::BuildSession<'_>,
 ) -> Result<Vec<u8>, Diagnostic> {
     let (expr, owners) = crate::owned_tables::find_owners(rename_parameters(
         rename_instance_methods(resolve_builtin_module_aliases(expr)),
@@ -16228,6 +16237,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             &known,
             &mut found,
             profile.as_deref_mut(),
+            session,
         );
         if known.whole.borrow().len() > whole {
             // The code is wrong, and what was found out is of no use.
@@ -16241,6 +16251,12 @@ pub(crate) fn emit_program<M: Machine + Default>(
         } else if let Some(image) = image {
             // The roots were numbered as they were the first time.
             if known.roots_in_cells.is_none() || found.roots == known.roots {
+                if let Some(store) = session.store
+                    && !found.link_units.is_empty()
+                    && let Ok(bytes) = postcard::to_allocvec(&found.link_units)
+                {
+                    store.write(crate::NATIVE_LAYOUT, &[], &bytes);
+                }
                 return Ok(image);
             }
             known.roots_in_cells = None;
@@ -16367,6 +16383,7 @@ struct Known {
 /// What one attempt finds out.
 #[derive(Default)]
 struct Found {
+    link_units: Vec<generator_object::Unit>,
     wants_box: HashSet<String>,
     roots_in_cells: Option<Vec<bool>>,
     roots: u32,
@@ -16491,6 +16508,7 @@ fn rename_parameters(mut program: Expr) -> Expr {
 /// Compile the program with the `mutable` bindings that must be boxed, and find
 /// those that a function value turned out to capture. Answers None if the
 /// attempt was only to find out about the roots.
+#[allow(clippy::too_many_arguments)]
 fn emit_program_knowing<M: Machine + Default>(
     expr: &Expr,
     config: crate::NativeCompilerConfig,
@@ -16499,6 +16517,7 @@ fn emit_program_knowing<M: Machine + Default>(
     known: &Known,
     found: &mut Found,
     profile: Option<&mut Vec<ProfiledPlace>>,
+    session: crate::BuildSession<'_>,
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
     let uses_attempt = facts.uses_attempt;
     let has_threads = config.gc_generational && facts.uses_threads;
@@ -16686,7 +16705,7 @@ fn emit_program_knowing<M: Machine + Default>(
                 // Written last, once every member is known.
                 continue;
             }
-            emitter.emit_function(index)?;
+            emitter.emit_function(index, session, config)?;
         }
     }
     emitter.debug_routine("library");
@@ -16779,6 +16798,11 @@ fn emit_program_knowing<M: Machine + Default>(
         return Ok(None);
     }
 
+    if session.objects_only {
+        found.link_units = std::mem::take(&mut emitter.link_units);
+        return Ok(Some(Vec::new()));
+    }
+
     // Emit the shared runtime and this backend's allocation/barrier wrappers.
     emitter.debug_routine("gc");
     if let Some(gc) = &legacy_gc {
@@ -16796,6 +16820,7 @@ fn emit_program_knowing<M: Machine + Default>(
     if let (Some(places), Some(profile)) = (profile, &mut emitter.profile) {
         *places = std::mem::take(&mut profile.places);
     }
+    found.link_units = std::mem::take(&mut emitter.link_units);
     let debug = emitter.take_debug_info();
     Ok(Some(emitter.asm.into_executable(debug)))
 }

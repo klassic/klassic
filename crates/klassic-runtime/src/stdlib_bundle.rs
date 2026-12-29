@@ -604,6 +604,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         source: STD_TLS_SOURCE,
     },
     EmbeddedModule {
+        path: "std.browser",
+        diagnostic_name: "<stdlib std.browser>",
+        source: include_str!("../../../stdlib/std/browser.kl"),
+    },
+    EmbeddedModule {
         path: "std.http",
         diagnostic_name: "<stdlib std.http>",
         source: STD_HTTP_SOURCE,

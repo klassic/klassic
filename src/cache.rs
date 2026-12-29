@@ -48,7 +48,139 @@ pub struct Cache {
     most_bytes: u64,
 }
 
+/// One atomic publication for a project's independent artifacts. Multiple
+/// compilers can publish in either order. All lookups compare the full key
+/// of the requested unit, so a competing writer can only cost a cache miss.
+type Records = std::collections::HashMap<Vec<u8>, (Vec<u8>, bool)>;
+
+pub struct Units<'a> {
+    cache: &'a Cache,
+    archive: Vec<u8>,
+    records: std::sync::Mutex<Records>,
+    standard: std::sync::OnceLock<std::sync::Mutex<Records>>,
+}
+
+impl<'a> Units<'a> {
+    pub fn open(cache: &'a Cache, name: &str) -> Self {
+        let path = std::path::absolute(name).unwrap_or_else(|_| name.into());
+        let archive = cache.module_key("archive-1", path.as_os_str().as_encoded_bytes());
+        Self {
+            cache,
+            records: std::sync::Mutex::new(Self::load(cache, &archive)),
+            archive,
+            standard: std::sync::OnceLock::new(),
+        }
+    }
+
+    // Load the shared standard library only when a build actually imports
+    // it. The full target, source, ABI and dependency keys still apply.
+    fn records(&self, kind: &str) -> &std::sync::Mutex<Records> {
+        if !kind.starts_with("std-") {
+            return &self.records;
+        }
+        self.standard.get_or_init(|| {
+            let key = self.cache.module_key("stdlib-1", &[]);
+            std::sync::Mutex::new(Self::load(self.cache, &key))
+        })
+    }
+
+    fn load(cache: &Cache, archive: &[u8]) -> Records {
+        let mut records = Records::new();
+        if let Some(entry) = cache.find(archive) {
+            let mut bytes = entry.executable.as_slice();
+            while !bytes.is_empty() {
+                let Some((key, rest)) = part(bytes) else {
+                    records.clear();
+                    break;
+                };
+                let Some((value, rest)) = part(rest) else {
+                    records.clear();
+                    break;
+                };
+                records.insert(key.to_vec(), (value.to_vec(), false));
+                bytes = rest;
+            }
+        }
+        records
+    }
+
+    pub fn publish(self, input: &[u8], warnings: &str) {
+        let Ok(mut entries) = self.records.into_inner() else {
+            return;
+        };
+        if let Some((layout, true)) = entries.remove(&unit_key(klassic_native::NATIVE_LAYOUT, &[]))
+            && warnings.is_empty()
+        {
+            let key = self
+                .cache
+                .module_key(klassic_native::NATIVE_LAYOUT, &self.archive);
+            let mut data = (input.len() as u64).to_le_bytes().to_vec();
+            data.extend_from_slice(input);
+            data.extend_from_slice(&layout);
+            if data.len() <= (self.cache.most_bytes / 5) as usize {
+                let _ = self.cache.write(&key, &encode(&key, &data, ""));
+            }
+        }
+        Self::save(self.cache, &self.archive, entries, false);
+        if let Some(records) = self.standard.into_inner()
+            && let Ok(entries) = records.into_inner()
+            && entries.values().any(|(_, changed)| *changed)
+        {
+            let key = self.cache.module_key("stdlib-1", &[]);
+            Self::save(self.cache, &key, entries, true);
+        }
+    }
+
+    fn save(cache: &Cache, archive: &[u8], entries: Records, shared: bool) {
+        let mut bytes = Vec::new();
+        for (key, (value, used)) in entries {
+            if !used && !shared {
+                continue;
+            }
+            for part in [key, value] {
+                if bytes.len() + part.len() + 8 > (cache.most_bytes / 5) as usize {
+                    return;
+                }
+                bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
+                bytes.extend_from_slice(&part);
+            }
+        }
+        if !bytes.is_empty() {
+            let _ = cache.write(archive, &encode(archive, &bytes, ""));
+        }
+    }
+}
+fn part(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = bytes.split_at_checked(8)?;
+    rest.split_at_checked(usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?)
+}
+fn unit_key(kind: &str, key: &[u8]) -> Vec<u8> {
+    [kind.as_bytes(), b"\0", key].concat()
+}
+impl klassic_native::ModuleStore for Units<'_> {
+    fn read(&self, kind: &str, key: &[u8]) -> Option<Vec<u8>> {
+        let key = unit_key(kind, key);
+        let mut map = self.records(kind).lock().ok()?;
+        let (value, used) = map.get_mut(&key)?;
+        if !kind.starts_with("std-") {
+            *used = true;
+        }
+        Some(value.clone())
+    }
+    fn write(&self, kind: &str, key: &[u8], bytes: &[u8]) {
+        if let Ok(mut map) = self.records(kind).lock() {
+            map.insert(unit_key(kind, key), (bytes.to_vec(), true));
+        }
+    }
+}
+
 impl Cache {
+    fn module_key(&self, kind: &str, key: &[u8]) -> Vec<u8> {
+        let mut prefix = format!("klassic-unit\0{}\0{kind}\0", self.compiler).into_bytes();
+        prefix.extend_from_slice(key);
+        prefix
+    }
+
     /// The one of this user; `None` if it is switched off or has no place.
     pub fn open() -> Option<Self> {
         let directory = match std::env::var_os(CACHE_VARIABLE) {
@@ -61,6 +193,15 @@ impl Cache {
             compiler: compiler_identity()?,
             most_bytes: MOST_BYTES,
         })
+    }
+
+    /// Evict only verified compiler entries, even in a shared directory.
+    pub fn clean(mut self) -> io::Result<()> {
+        self.most_bytes = 0;
+        match self.make_room() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 
     /// Everything that the result of building a program depends on.
@@ -88,6 +229,89 @@ impl Cache {
         key
     }
 
+    pub fn relink(
+        &self,
+        name: &str,
+        input: &[u8],
+        modules: &[UserModuleSource],
+        config: NativeCompilerConfig,
+        jobs: Option<usize>,
+        explain: bool,
+    ) -> Option<Built> {
+        if config.wasm.is_some() || modules.is_empty() {
+            return None;
+        }
+        let path = std::path::absolute(name).ok()?;
+        let archive = self.module_key("archive-1", path.as_os_str().as_encoded_bytes());
+        let index = self.find(&self.module_key(klassic_native::NATIVE_LAYOUT, &archive))?;
+        let (key, layout) = part(&index.executable)?;
+        let (mut old, mut new) = (key, input);
+        // Compiler, options, entry name and source must match byte for byte.
+        for _ in 0..4 {
+            let (a, rest) = part(old)?;
+            let (b, next) = part(new)?;
+            if a != b {
+                return None;
+            }
+            old = rest;
+            new = next;
+        }
+        let mut changed = None;
+        for module in modules {
+            let (a, rest) = part(old)?;
+            let (b, next) = part(new)?;
+            if a != b || a != module.path.as_bytes() {
+                return None;
+            }
+            let (a, rest) = part(rest)?;
+            let (b, next) = part(next)?;
+            if a != b {
+                if changed.is_some() {
+                    return None;
+                }
+                changed = Some((module, std::str::from_utf8(a).ok()?));
+            }
+            old = rest;
+            new = next;
+        }
+        // Keep source-dependent macros, proofs and external files on the
+        // normal path, including newly added or removed embedded inputs.
+        let (module, previous) = changed?;
+        if !old.is_empty()
+            || !new.is_empty()
+            || [b"proof".as_slice(), b"macro"].iter().any(|word| {
+                [key, input]
+                    .iter()
+                    .any(|s| s.windows(word.len()).any(|w| w == *word))
+            })
+        {
+            return None;
+        }
+        let load = || self.find(key).filter(|b| b.warnings.is_empty());
+        let compile = || {
+            klassic_native::prepare_relink(layout, config, &module.path, previous, &module.source)
+        };
+        // No patch can be published until both the old full image and the
+        // new unit have been validated. Their work is independent.
+        let (patch, mut built) = if jobs == Some(1) {
+            (compile()?, load()?)
+        } else {
+            std::thread::scope(|scope| {
+                let reader = std::thread::Builder::new().spawn_scoped(scope, load).ok()?;
+                let patch = compile()?;
+                Some((patch, reader.join().ok()??))
+            })?
+        };
+        patch.apply(&mut built.executable)?;
+        if explain {
+            eprintln!(
+                "recompile {}: implementation changed, reuse linked layout",
+                module.path
+            );
+        }
+        Some(built)
+    }
+
     fn file(&self, key: &[u8]) -> PathBuf {
         self.directory
             .join(format!("{:016x}.{EXTENSION}", hash(key)))
@@ -106,9 +330,7 @@ impl Cache {
             .open(&path)
             .or_else(|_| fs::File::open(&path))
             .ok()?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
-        let built = decode(&bytes, key)?;
+        let built = decode(&mut file, metadata.len(), key)?;
         // The time says what was used last. It does not matter if this fails.
         let _ = file.set_modified(SystemTime::now());
         Some(built)
@@ -193,8 +415,12 @@ impl Cache {
                 && metadata.is_file()
                 && metadata.len() == length
                 && metadata.modified().ok() == Some(used)
-                && fs::remove_file(path).is_ok()
             {
+                if self.most_bytes == 0 {
+                    fs::remove_file(path)?;
+                } else if fs::remove_file(path).is_err() {
+                    continue;
+                }
                 total -= length;
             }
         }
@@ -327,43 +553,75 @@ fn hash(bytes: &[u8]) -> u64 {
 /// then those three.
 fn encode(key: &[u8], executable: &[u8], warnings: &str) -> Vec<u8> {
     let parts = [key, warnings.as_bytes(), executable];
-    let content = parts.concat();
-    let mut entry = Vec::with_capacity(MAGIC.len() + 32 + content.len());
+    let mut entry =
+        Vec::with_capacity(MAGIC.len() + 32 + key.len() + executable.len() + warnings.len());
     entry.extend(MAGIC);
     for part in parts {
         entry.extend((part.len() as u64).to_le_bytes());
     }
-    entry.extend(hash(&content).to_le_bytes());
-    entry.extend(content);
+    let mut digest = xxhash_rust::xxh3::Xxh3::new();
+    digest.update(&entry);
+    for part in parts {
+        digest.update(part);
+    }
+    entry.extend(digest.digest().to_le_bytes());
+    for part in parts {
+        entry.extend(part);
+    }
     entry
 }
 
-/// `None` for an entry of another key, and for one that is damaged.
-fn decode(entry: &[u8], wanted: &[u8]) -> Option<Built> {
-    let rest = entry.strip_prefix(MAGIC)?;
-    let (numbers, content) = rest.split_at_checked(32)?;
-    let (numbers, _) = numbers.as_chunks::<8>();
-    let [key, warnings, executable, sum] = numbers else {
+// Read directly into the final allocation. The checksum includes the lengths
+// so that a damaged boundary cannot move bytes between warnings and code.
+fn decode(mut reader: impl Read, size: u64, wanted: &[u8]) -> Option<Built> {
+    let mut header = [0; MAGIC.len() + 32];
+    reader.read_exact(&mut header).ok()?;
+    let (lengths, _) = header.strip_prefix(MAGIC)?.as_chunks::<8>();
+    let [key, warnings, image, sum] = lengths else {
         return None;
     };
-    let length = |number: &[u8; 8]| usize::try_from(u64::from_le_bytes(*number)).ok();
-    let (found, rest) = content.split_at_checked(length(key)?)?;
-    let (warnings, built) = rest.split_at_checked(length(warnings)?)?;
-    if found != wanted
-        || built.len() != length(executable)?
-        || hash(content) != u64::from_le_bytes(*sum)
+    let len = |p: &[u8; 8]| usize::try_from(u64::from_le_bytes(*p)).ok();
+    let (k, w, n) = (len(key)?, len(warnings)?, len(image)?);
+    if k != wanted.len()
+        || k.checked_add(w)?
+            .checked_add(n)?
+            .checked_add(header.len())? as u64
+            != size
     {
         return None;
     }
+    let mut digest = xxhash_rust::xxh3::Xxh3::new();
+    digest.update(&header[..header.len() - 8]);
+    let mut read = |length: usize| {
+        let mut bytes = Vec::with_capacity(length);
+        (&mut reader)
+            .take(length as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        digest.update(&bytes);
+        (bytes.len() == length).then_some(bytes)
+    };
+    if read(k)? != wanted {
+        return None;
+    }
+    let warnings = String::from_utf8(read(w)?).ok()?;
+    let executable = read(n)?;
+    if digest.digest() != u64::from_le_bytes(*sum) || reader.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
     Some(Built {
-        executable: built.to_vec(),
-        warnings: String::from_utf8(warnings.to_vec()).ok()?,
+        executable,
+        warnings,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(data: &[u8], wanted: &[u8]) -> Option<Built> {
+        super::decode(data, data.len() as u64, wanted)
+    }
 
     fn cache(name: &str, most_bytes: u64) -> Cache {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();

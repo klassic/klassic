@@ -40,14 +40,19 @@ impl CheckedProgram {
         Self::check_with(checker, expr)
     }
 
-    fn check_with(
+    fn check_with(checker: TypeChecker, expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        Self::check_in(checker, expr, None, false)
+    }
+    fn check_in(
         mut checker: TypeChecker,
         mut expr: Expr,
+        store: Option<&dyn klassic_syntax::ModuleStore>,
+        explain: bool,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         let _scope = UserTypesGuard::enter();
         checker.push_scope();
         checker.install_builtins();
-        match checker.infer_program(&expr) {
+        match checker.infer_cached(&expr, store, explain) {
             Ok(_) => {
                 checker.private_methods.rename(&mut expr);
                 Ok(Self {
@@ -126,8 +131,24 @@ impl CheckedProgram {
     /// The same for a program as it was written, which can also name types that
     /// do not exist.
     pub fn check_written(expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        Self::check_written_in(expr, None, false)
+    }
+    pub fn check_written_in(
+        expr: Expr,
+        store: Option<&dyn klassic_syntax::ModuleStore>,
+        explain: bool,
+    ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         match numeric::reject_unknown_types(&expr, std::iter::empty()) {
-            Ok(()) => Self::check(expr),
+            Ok(()) => Self::check_in(
+                TypeChecker {
+                    function_uses: Some(Vec::new()),
+                    variable_types: Some(Vec::new()),
+                    ..Default::default()
+                },
+                expr,
+                store,
+                explain,
+            ),
             Err(error) => Err(Box::new((expr, error))),
         }
     }

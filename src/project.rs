@@ -253,7 +253,7 @@ fn build(wanted: Wanted, path: &Path, text: &str, config: NativeCompilerConfig) 
     match find_user_modules(path, text) {
         Ok(modules) => {
             let name = path.display().to_string();
-            compile_or_find(wanted, &name, text, &modules, config)
+            compile_or_find(Default::default(), wanted, &name, text, &modules, config)
         }
         Err(error) => Compiled::failed(error),
     }

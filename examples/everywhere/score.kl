@@ -1,0 +1,3 @@
+module score
+
+export def points(done: Int, total: Int): Int = done * 100 / total

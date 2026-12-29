@@ -9,8 +9,19 @@ use klassic_native::{
 
 use crate::packages::{FetchMode, NewOrigin};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildOptions {
+    pub jobs: Option<usize>,
+    pub build: bool,
+    pub wasm: Option<klassic_native::WasmTarget>,
+    pub no_cache: bool,
+    pub timings: bool,
+    pub explain: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
+    pub build_options: BuildOptions,
     pub deny_trust: bool,
     pub deny_warnings: bool,
     pub warn_trust: bool,
@@ -52,6 +63,14 @@ pub struct ExecutionConfig {
 impl ExecutionConfig {
     pub const fn new(deny_trust: bool, warn_trust: bool, native_target: NativeTarget) -> Self {
         Self {
+            build_options: BuildOptions {
+                jobs: None,
+                build: false,
+                wasm: None,
+                timings: false,
+                explain: false,
+                no_cache: false,
+            },
             deny_trust,
             deny_warnings: false,
             warn_trust,
@@ -199,6 +218,8 @@ pub enum RunAction {
     /// `lsp`: answer an editor over standard input and output.
     ServeEditor,
     StartRepl,
+    ServeWeb(Option<PathBuf>),
+    Clean,
     ListTargets,
     ShowVersion,
 }
@@ -222,6 +243,8 @@ impl RunAction {
                 | RunAction::RemovePackage(_)
                 | RunAction::Upgrade(_)
                 | RunAction::InstallExtension(_)
+                | RunAction::ServeWeb(_)
+                | RunAction::Clean
                 | RunAction::ListTargets
                 | RunAction::ShowDebuggerScript
                 | RunAction::ReportProfile { .. }
@@ -287,6 +310,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_live_limit = 0;
     let mut gc_young_rate_limit = 0;
     let mut gc_allocation_rate_limit = 0;
+    let mut options = BuildOptions::default();
     let mut others = Vec::new();
     let mut script_args = Vec::new();
     let mut seen_separator = false;
@@ -417,11 +441,40 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
+            flag @ ("--no-cache" | "--timings" | "--explain-rebuild") => {
+                match flag {
+                    "--no-cache" => options.no_cache = true,
+                    "--timings" => options.timings = true,
+                    _ => options.explain = true,
+                }
+                index += 1;
+            }
+            "--jobs" => {
+                options.jobs = Some(
+                    args.get(index + 1)
+                        .and_then(|s| s.parse().ok())
+                        .filter(|n| (1..=64).contains(n))
+                        .ok_or(CommandLineError::Usage)?,
+                );
+                index += 2;
+            }
             "--backend" => return Err(CommandLineError::RemovedBackendOption),
             "--target" => {
                 let Some(target_name) = args.get(index + 1) else {
                     return Err(CommandLineError::MissingTargetArgument);
                 };
+                use klassic_native::WasmTarget;
+                options.wasm = match target_name.as_str() {
+                    "wasm32-unknown-unknown" => Some(WasmTarget::Core),
+                    "wasm32-wasip1" => Some(WasmTarget::Wasi),
+                    "web" => Some(WasmTarget::Web),
+                    _ => None,
+                };
+                if options.wasm.is_some() {
+                    explicit_target = true;
+                    index += 2;
+                    continue;
+                }
                 native_target = match NativeTarget::recognize(target_name) {
                     TargetRecognition::Supported(target) => target,
                     TargetRecognition::Planned(planned) => {
@@ -485,6 +538,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     config.gc_allocation_rate_limit = gc_allocation_rate_limit;
     config.gc_heap_options = gc_heap_options;
     let action = match others.as_slice() {
+        [command] if command == "serve" => RunAction::ServeWeb(None),
+        [command, path] if command == "serve" => RunAction::ServeWeb(Some(path.into())),
+        [command] if command == "clean" => RunAction::Clean,
         [command] if command == "targets" => RunAction::ListTargets,
         [flag] if flag == "--version" || flag == "-V" => RunAction::ShowVersion,
         // Editors like to say that they use standard input and output.
@@ -726,13 +782,26 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
         }
         [command] if command == "run" => RunAction::RunProject,
         [command, rest @ ..] if command == "build" => {
-            parse_build(rest).ok_or(CommandLineError::Usage)?
+            parse_build(rest, options.wasm).ok_or(CommandLineError::Usage)?
         }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
         _ => return Err(CommandLineError::Usage),
     };
+    if options != BuildOptions::default()
+        && !matches!(
+            action,
+            RunAction::BuildFile { .. } | RunAction::BuildProject { .. }
+        )
+    {
+        return Err(CommandLineError::Usage);
+    }
+    options.build = matches!(
+        action,
+        RunAction::BuildFile { .. } | RunAction::BuildProject { .. }
+    );
+    config.build_options = options;
     config.gc_generational = gc_mode.unwrap_or(
         action.compiles_natively() && (explicit_target || NativeTarget::host().is_some()),
     );
@@ -746,7 +815,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
 }
 
 /// `build` with a file, for which an output is needed, or without one.
-fn parse_build(arguments: &[String]) -> Option<RunAction> {
+fn parse_build(
+    arguments: &[String],
+    wasm: Option<klassic_native::WasmTarget>,
+) -> Option<RunAction> {
     let mut input = None;
     let mut output = None;
     let mut icon = None;
@@ -775,8 +847,8 @@ fn parse_build(arguments: &[String]) -> Option<RunAction> {
     };
     Some(match input {
         Some(input) => RunAction::BuildFile {
+            output: output.or_else(|| wasm.map(|_| input.with_extension("wasm")))?,
             input,
-            output: output?,
             kind,
         },
         None => RunAction::BuildProject { output, kind },
@@ -821,7 +893,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         build [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
+         serve [file.kl] | clean | build [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \
@@ -835,7 +907,7 @@ pub fn usage() -> String {
        --deny-warnings    : reject programs that have warnings\n\
        --deny-trust       : reject programs that depend on trusted proofs\n\
        --warn-trust       : warn when trusted proofs are used\n\
-       --target <target>  : native build target (supported: {})\n\
+       --target <target>  : build target ({}, wasm32-unknown-unknown, wasm32-wasip1, web)\n\
        --gc=<mode>        : legacy or generational (default for direct native builds)\n\
        --gc-pre-touch     : touch the direct generational heap at startup\n\
        --gc-large-pages=off|try|required : use Linux 2 MiB huge pages for the direct generational heap\n\

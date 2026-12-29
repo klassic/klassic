@@ -33,7 +33,7 @@ pub(crate) const STDERR_FD: u64 = 2;
 /// value is the register number in instruction encodings; 31 encodes
 /// `xzr` or `sp` depending on position and is handled inside the
 /// emission helpers rather than exposed here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Reg {
     X0 = 0,
     X1 = 1,
@@ -100,7 +100,7 @@ pub(crate) const ARG_REGS: [Reg; 8] = [
 ];
 
 /// AArch64 condition codes (B.cond / CSINC encodings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Cond {
     Eq = 0,
     Ne = 1,
@@ -170,6 +170,7 @@ impl Label {
     }
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum BranchKind {
     /// `adr xd, label` for a nearby runtime entry (checked +/- 1 MiB).
     Address(Reg),
@@ -683,6 +684,12 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     fn flow(&mut self) -> &mut FlowLog;
     /// The end of the code so far, for `undo_to`.
     fn code_end(&mut self) -> usize;
+
+    /// Capture and relocate a self-contained function body, including its
+    /// outgoing edges to the per-source-location diagnostic blocks.
+    fn object_position(&mut self) -> ObjectPosition;
+    fn object_code(&mut self, start: ObjectPosition) -> Option<ObjectCode>;
+    fn append_object(&mut self, code: &ObjectCode, at: ObjectPosition);
     /// Drop the code after `end`, unless a label points into it or to its
     /// end. Answers whether it did.
     fn undo_to(&mut self, end: usize) -> bool;
@@ -1237,5 +1244,86 @@ pub(crate) trait Machine: Sized + CipherInstructions {
         self.emit_write_rodata(STDERR_FD, message);
         self.emit_exit(1);
         self.bind(ok);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectPosition {
+    pub code: usize,
+    pub symbols: usize,
+    pub branches: usize,
+    pub data: usize,
+    pub events: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ObjectCode {
+    pub bytes: Vec<u8>,
+    pub labels: Vec<Option<usize>>,
+    pub relocations: Vec<(usize, usize, Option<BranchKind>)>,
+    pub jumps: Vec<(usize, usize, Option<bool>)>,
+}
+
+impl ObjectCode {
+    pub fn capture(
+        start: ObjectPosition,
+        code: &[u8],
+        labels: &[Option<usize>],
+        flow: &FlowLog,
+    ) -> Option<Self> {
+        use crate::root_lifetimes::Event;
+        let mut jumps = vec![];
+        for &(offset, event) in flow.events.get(start.events..)? {
+            let (label, condition) = match event {
+                Event::Jump { to, always } => (to, Some(always)),
+                Event::Bind(label) => (label, None),
+                _ => return None,
+            };
+            jumps.push((
+                (offset as usize).checked_sub(start.code)?,
+                label.place().checked_sub(start.symbols)?,
+                condition,
+            ));
+        }
+        let mut local = vec![];
+        for offset in labels.get(start.symbols..)? {
+            local.push(match offset {
+                Some(pos) => Some(pos.checked_sub(start.code)?),
+                None => None,
+            });
+        }
+        Some(Self {
+            bytes: code.get(start.code..)?.to_vec(),
+            labels: local,
+            relocations: vec![],
+            jumps,
+        })
+    }
+
+    pub fn relocate(
+        &self,
+        at: ObjectPosition,
+        labels: &mut Vec<Option<usize>>,
+        last: &mut usize,
+        flow: &mut FlowLog,
+    ) {
+        use crate::root_lifetimes::Event;
+        for offset in &self.labels {
+            labels.push(offset.map(|n| {
+                *last = (*last).max(at.code + n);
+                at.code + n
+            }));
+        }
+        if !flow.on {
+            flow.labels += self.labels.iter().flatten().count();
+        }
+        for &(pos, index, condition) in &self.jumps {
+            let to = Label((at.symbols + index) as u32);
+            let event = match condition {
+                Some(always) => Event::Jump { to, always },
+                None => Event::Bind(to),
+            };
+            flow.note(at.code + pos, event);
+        }
     }
 }

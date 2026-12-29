@@ -66,16 +66,7 @@ pub(super) fn width(element: ValueType) -> Option<Width> {
     Some(Width { shift, signed })
 }
 
-/// Whether `expr` can be computed again: it only reads.
-fn is_repeatable(expr: &Expr) -> bool {
-    match expr {
-        Expr::Identifier { .. } | Expr::Int { .. } | Expr::String { .. } => true,
-        Expr::FieldAccess { target, .. } => is_repeatable(target),
-        Expr::Unary { expr, .. } => is_repeatable(expr),
-        Expr::Binary { lhs, rhs, .. } => is_repeatable(lhs) && is_repeatable(rhs),
-        _ => false,
-    }
-}
+use klassic_syntax::is_repeatable;
 
 impl<M: Machine> Emitter<M> {
     /// The type of an array's elements, `Never` if nothing says what they are.

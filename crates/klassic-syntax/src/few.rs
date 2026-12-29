@@ -8,7 +8,7 @@
 use std::ops::{Deref, DerefMut};
 
 /// Behaves like a `Vec`. An empty one needs no memory of its own.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[allow(clippy::box_collection)]
 pub struct Few<T>(Option<Box<Vec<T>>>);
 

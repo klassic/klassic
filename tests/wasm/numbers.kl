@@ -1,0 +1,18 @@
+def mul(x: Double, y: Double): Double = x * y
+println(mul(3.14159, 4.0))
+println(0.1 + 0.2)
+println(-0.0)
+println(1.0e-5)
+println(1.0e17)
+println(0.1F + 0.2F)
+println(9223372036854775807L)
+println(18446744073709551615UL)
+println(18446744073709551615UL / 10UL)
+println(4294967295U)
+println(255B)
+println(4L * 3000000000L)
+println(-13L >> 2)
+
+foreach(number in ["1e-300", "5e-324", "-1.17549435e-38", "1.7976931348623157e308", "0.2", "2.5000000000000001", ".5", "  +3.14  ", "1e999", "NaN", "inf", "-Infinity"]) {
+  println(String#parseDouble(number))
+}

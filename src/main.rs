@@ -39,6 +39,7 @@ mod search;
 mod setup;
 mod test_report;
 mod versions;
+mod web;
 mod workspace;
 
 use std::fs;
@@ -54,7 +55,7 @@ use cli::{
 };
 use klassic_native::{
     GcLargePages, GenerationalBackendConfig, NativeCompilerConfig, NativeTarget, REPL_SOURCE,
-    UserModuleSource, compile_program, compile_source_with_prelude_and_modules_for_target,
+    UserModuleSource, compile_program_in, compile_source_with_prelude_and_modules_for_target,
     compile_source_with_prelude_and_modules_typed,
 };
 use std::path::{Path, PathBuf};
@@ -203,6 +204,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
     );
     let native_config = |target: NativeTarget| NativeCompilerConfig {
         target,
+        wasm: command.config.build_options.wasm,
         problems_only: false,
         deny_trust: command.config.deny_trust,
         deny_warnings: command.config.deny_warnings,
@@ -248,7 +250,9 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                         eprintln!("{}: {error}", directory.display());
                         return Err(1);
                     }
-                    if direct_target == Some(NativeTarget::WindowsX86_64) {
+                    if command.config.build_options.wasm.is_some() {
+                        output.set_extension("wasm");
+                    } else if direct_target == Some(NativeTarget::WindowsX86_64) {
                         output.as_mut_os_string().push(".exe");
                     }
                     output
@@ -272,6 +276,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             output,
             kind,
         } => {
+            let started = std::time::Instant::now();
             let text = read_program(&input)?;
             // The default target is the detected host (macOS arm64 ->
             // the direct Mach-O backend, Linux x86_64 -> direct ELF);
@@ -283,7 +288,8 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 );
                 return Err(1);
             };
-            let found = modules::find_modules(&input, &text).map_err(|error| {
+            let options = command.config.build_options;
+            let found = modules::find_for_build(&input, &text, options.jobs).map_err(|error| {
                 eprintln!("{error}");
                 1
             })?;
@@ -294,8 +300,17 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                     found.module
                 })
                 .collect();
+            if options.timings {
+                eprintln!(
+                    "module discovery ({}): {:.3} ms",
+                    user_modules.len(),
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
             let name = input.display().to_string();
+            let compiling = std::time::Instant::now();
             let bytes = compile_or_find(
+                command.config.build_options,
                 Wanted::Executable,
                 &name,
                 &text,
@@ -303,6 +318,13 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 native_config(target),
             )
             .report()?;
+            if options.timings {
+                eprintln!(
+                    "compile, link and cache: {:.3} ms",
+                    compiling.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            let writing = std::time::Instant::now();
             if input != Path::new("-") {
                 build_inputs.push(input);
             }
@@ -310,7 +332,27 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             build_inputs.extend(
                 klassic_native::embedded_paths(&name, &text, &user_modules).map_err(report)?,
             );
-            build_output::write(output, kind, target, bytes, build_inputs)
+            if let Some(wasm) = command.config.build_options.wasm {
+                if !matches!(kind, ProgramKind::Console) {
+                    return Err(report(
+                        "native window options cannot be used for Wasm".into(),
+                    ));
+                }
+                build_output::wasm(output, wasm, bytes, build_inputs, options.jobs)?;
+            } else {
+                build_output::write(output, kind, target, bytes, build_inputs, options.jobs)?;
+            }
+            if options.timings {
+                eprintln!(
+                    "check and publish output: {:.3} ms",
+                    writing.elapsed().as_secs_f64() * 1000.0
+                );
+                eprintln!(
+                    "build including output: {:.3} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Ok(())
         }
         RunAction::EvaluateExpression(expression) => {
             let target = run_target(&command.config)?;
@@ -326,6 +368,7 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let text = read_program(&path)?;
             let user_modules = user_modules_for(&path, &text)?;
             let bytes = compile_or_find(
+                cli::BuildOptions::default(),
                 Wanted::Executable,
                 &path.display().to_string(),
                 &text,
@@ -427,8 +470,38 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             start_repl(native_config(target), &command.script_args);
             Ok(())
         }
+        RunAction::ServeWeb(path) => {
+            let path = match path {
+                Some(path) => path,
+                None if Path::new("klassic.toml").is_file() => main_program()?.source,
+                None => "main.kl".into(),
+            };
+            let text = read_program(&path)?;
+            let modules = user_modules_for(&path, &text)?;
+            let mut config = native_config(NativeTarget::default());
+            config.wasm = Some(klassic_native::WasmTarget::Web);
+            let bytes = compile_or_find(
+                Default::default(),
+                Wanted::Executable,
+                &path.display().to_string(),
+                &text,
+                &modules,
+                config,
+            )
+            .report()?;
+            web::serve(bytes).map_err(|e| report(format!("serve: {e}")))
+        }
+        RunAction::Clean => {
+            if let Some(cache) = Cache::open() {
+                cache
+                    .clean()
+                    .map_err(|e| report(format!("cannot clean cache: {e}")))?;
+            }
+            Ok(())
+        }
         RunAction::ListTargets => {
             println!("{}", NativeTarget::target_matrix());
+            println!("wasm32-unknown-unknown\nwasm32-wasip1\nweb");
             Ok(())
         }
         RunAction::ShowVersion => {
@@ -572,6 +645,7 @@ impl Compiled {
 
 /// Compile a program, unless an earlier run has built the very same one.
 fn compile_or_find(
+    options: cli::BuildOptions,
     wanted: Wanted,
     name: &str,
     text: &str,
@@ -583,21 +657,67 @@ fn compile_or_find(
     let cache = CACHE
         .get_or_init(Cache::open)
         .as_ref()
-        .filter(|_| !config.warn_trust);
+        .filter(|_| !config.warn_trust && !options.no_cache);
     let key = cache.map(|cache| cache.key(wanted, name, text, user_modules, &config));
     if let (Some(cache), Some(key)) = (cache, &key)
         && let Some(built) = cache.find(key)
+    {
+        if options.explain {
+            eprintln!("reuse {name}: whole-program cache hit");
+        }
+        return Compiled {
+            executable: Ok(built.executable),
+            warnings: built.warnings,
+        };
+    }
+    if options.explain {
+        let reason = if options.no_cache {
+            "--no-cache"
+        } else if config.warn_trust {
+            "trust diagnostics"
+        } else if cache.is_none() {
+            "cache unavailable"
+        } else {
+            "whole-program cache miss"
+        };
+        eprintln!("rebuild {name}: {reason}");
+    }
+    let config = NativeCompilerConfig {
+        problems_only: wanted == Wanted::Problems,
+        ..config
+    };
+    if options.build
+        && wanted == Wanted::Executable
+        && let (Some(cache), Some(key)) = (cache, &key)
+        && let Some(built) = cache.relink(
+            name,
+            key,
+            user_modules,
+            config,
+            options.jobs,
+            options.explain,
+        )
     {
         return Compiled {
             executable: Ok(built.executable),
             warnings: built.warnings,
         };
     }
-    let config = NativeCompilerConfig {
-        problems_only: wanted == Wanted::Problems,
-        ..config
+    let units = cache
+        .filter(|_| options.build)
+        .map(|cache| cache::Units::open(cache, name));
+    let session = klassic_native::BuildSession {
+        wasm: config.wasm,
+        store: units
+            .as_ref()
+            .map(|c| c as &dyn klassic_native::ModuleStore),
+        jobs: options.jobs,
+        explain: options.explain,
+        timings: options.timings,
+        objects_only: false,
     };
-    let (result, warnings) = compile_program(name, STDLIB_PRELUDE, text, user_modules, config);
+    let (result, warnings) =
+        compile_program_in(name, STDLIB_PRELUDE, text, user_modules, config, session);
     let warnings: String = warnings
         .iter()
         .map(|warning| format!("{warning}\n"))
@@ -608,6 +728,9 @@ fn compile_or_find(
         (Err(error), _) => Err(error.to_string()),
     };
     if let (Some(cache), Some(key), Ok(bytes)) = (cache, &key, &executable) {
+        if let Some(units) = units {
+            units.publish(key, &warnings);
+        }
         cache.keep(key, bytes, &warnings);
     }
     Compiled {
@@ -889,4 +1012,46 @@ fn start_repl(config: NativeCompilerConfig, args: &[String]) {
             Err(error) => println!("Error: {error}"),
         }
     }
+}
+
+/// Limit concurrent disk operations, keeping the caller's ordering even
+/// when an individual worker cannot be started.
+fn ordered_map<T: Sync, U: Send>(
+    items: &[T],
+    jobs: Option<usize>,
+    apply: impl Fn(&T) -> U + Sync,
+) -> Vec<U> {
+    let workers = jobs
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8)
+        })
+        .clamp(1, 64)
+        .min(items.len().div_ceil(8));
+    if workers <= 1 {
+        return items.iter().map(apply).collect();
+    }
+    let run = |batch: &[T]| batch.iter().map(&apply).collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        let mut batches = items.chunks(items.len().div_ceil(workers));
+        let first = batches.next().unwrap();
+        let others: Vec<_> = batches
+            .map(|batch| {
+                let run = &run;
+                (
+                    batch,
+                    std::thread::Builder::new().spawn_scoped(scope, move || run(batch)),
+                )
+            })
+            .collect();
+        let mut result = run(first);
+        for (batch, worker) in others {
+            result.extend(match worker {
+                Ok(t) => t.join().unwrap(),
+                Err(_) => run(batch),
+            });
+        }
+        result
+    })
 }

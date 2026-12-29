@@ -1,0 +1,83 @@
+module std.concurrent
+
+// One event loop owns the instance. A nested hold cannot make progress
+// here, so report it while the outer finally still has a chance to run.
+export {
+  record Lock { place: Long; state: Array<Int> }
+
+  def lock(): Lock = Lock { place = 0L; state = Array#new(1, 0) }
+}
+
+export extension (this: Lock) {
+  def wait(millis: Int = -1): Unit = {
+    if(millis < 0) __fail("a single WebAssembly agent cannot wait for another thread")
+    this.state[0] = 0
+    { sleep(millis) } finally { this.state[0] = 1 }
+  }
+
+  def hold(f) = {
+    if(this.state[0] != 0) __fail("a WebAssembly lock cannot be entered recursively")
+    this.state[0] = 1
+    { f() } finally { this.state[0] = 0 }
+  }
+}
+
+// Synchronous handoff within a single event loop. A callback can fill
+// a channel and a later callback can drain it. Waiting for the same
+// event loop would deadlock, so blocking operations fail explicitly.
+export {
+  record Channel<'a> { place: Long; items: Array<'a>; state: Array<Int> }
+
+  def channel(capacity: Int = 0): Channel<'a> = {
+    if(capacity < 0) __fail("a channel cannot have the capacity #{capacity}")
+    Channel { place = 0L; items = Array#empty(); state = Array#fromList([0, 0, capacity]) }
+  }
+}
+
+export extension <a>(this: Channel<a>) {
+  def size(): Int = this.items.size() - this.state[0]
+  def isClosed(): Boolean = this.state[1] == 1
+
+  def send(value: a): Unit = {
+    if(this.isClosed()) __fail("the channel is closed")
+    if(this.state[2] > 0 && this.size() >= this.state[2]) __fail("a WebAssembly channel cannot block on send")
+    this.items.push(value)
+  }
+
+  def receive(): Option<a> = {
+    if(this.size() == 0) {
+      if(!this.isClosed()) __fail("a WebAssembly channel cannot block on receive")
+      None
+    } else {
+      val from = this.state[0]
+      val item = this.items[from]
+      this.state[0] = from + 1
+      if(this.state[0] >= this.size()) {
+        val left = this.size()
+        mutable i = 0
+        while(i < left) {
+          this.items[i] = this.items[i + this.state[0]]
+          i += 1
+        }
+        while(this.items.size() > left) { this.items.pop() }
+        this.state[0] = 0
+      }
+      Some(item)
+    }
+  }
+
+  def receiveWithin(millis: Int): Option<a> =
+    if(this.size() == 0 && millis <= 0) None else this.receive()
+
+  def foreach(f: (a) => Unit): Unit = {
+    mutable more = true
+    while(more) {
+      this.receive() match {
+        case Some(value) => f(value)
+        case None => { more = false }
+      }
+    }
+  }
+
+  def close(): Unit = { this.state[1] = 1 }
+}

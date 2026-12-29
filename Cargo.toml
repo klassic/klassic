@@ -7,6 +7,7 @@ default-run = "klassic"
 
 [workspace]
 members = [
+  "crates/klassic-wasm",
   "crates/klassic-span",
   "crates/klassic-syntax",
   "crates/klassic-rewrite",
@@ -16,6 +17,7 @@ members = [
   "crates/klassic-macro-peg",
 ]
 default-members = [
+  "crates/klassic-wasm",
   ".",
   "crates/klassic-span",
   "crates/klassic-syntax",
@@ -28,6 +30,7 @@ default-members = [
 resolver = "2"
 
 [dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 klassic-native = { path = "crates/klassic-native" }
 klassic-runtime = { path = "crates/klassic-runtime" }
 klassic-span = { path = "crates/klassic-span" }

@@ -2012,6 +2012,51 @@ impl Machine for Assembler {
     fn flow(&mut self) -> &mut FlowLog {
         &mut self.flow
     }
+    fn object_position(&mut self) -> crate::machine::ObjectPosition {
+        let a = self;
+        crate::machine::ObjectPosition {
+            code: a.code.len(),
+            symbols: a.labels.len(),
+            branches: a.branches.len(),
+            data: a.fixups.len(),
+            events: a.flow.events.len(),
+        }
+    }
+    fn object_code(
+        &mut self,
+        start: crate::machine::ObjectPosition,
+    ) -> Option<crate::machine::ObjectCode> {
+        let a = self;
+        if start.data != a.fixups.len() {
+            return None;
+        }
+        let mut code = crate::machine::ObjectCode::capture(start, &a.code, &a.labels, &a.flow)?;
+        for b in a.branches.get(start.branches..)? {
+            code.relocations.push((
+                b.code_offset.checked_sub(start.code)?,
+                b.label.place().checked_sub(start.symbols)?,
+                Some(b.kind),
+            ));
+        }
+        Some(code)
+    }
+    fn append_object(
+        &mut self,
+        code: &crate::machine::ObjectCode,
+        at: crate::machine::ObjectPosition,
+    ) {
+        let a = self;
+        code.relocate(at, &mut a.labels, &mut a.last_bound, &mut a.flow);
+        a.code.extend_from_slice(&code.bytes);
+        for &(pos, index, kind) in &code.relocations {
+            let label = Label((at.symbols + index) as u32);
+            a.branches.push(BranchFixup {
+                code_offset: at.code + pos,
+                label,
+                kind: kind.expect("ARM branch"),
+            });
+        }
+    }
     fn code_end(&mut self) -> usize {
         self.code.len()
     }

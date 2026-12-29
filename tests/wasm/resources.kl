@@ -1,0 +1,52 @@
+import std.result
+
+record Handle { name: String }
+extension (this: Handle) {
+  def close(): Unit = println("close " + this.name)
+}
+
+def acquire(name: String): Handle = {
+  println("open " + name)
+  if(name == "missing") fail("not acquired")
+  Handle { name }
+}
+
+val item = "outside"
+val answer = using (val item: Handle = acquire(item)) {
+  using (acquire("inner")) { item.name + "!" }
+}
+println(answer)
+println(item)
+mutable chosen = Handle { name = "original" }
+using (chosen) {
+  chosen = Handle { name = "replacement" }
+}
+println(chosen.name)
+
+def early(): String = {
+  using (acquire("outer")) {
+    using (val h = acquire("inner")) { return h.name + "!" }
+  }
+  "unreached"
+}
+println(early())
+foreach(i in [1 2 3 4]) {
+  using (acquire("loop " + i)) {
+    if(i == 2) continue
+    if(i == 3) break
+    println("body")
+  }
+  println("after")
+}
+
+def work(name: String): Int = using (acquire("outer")) {
+  using (val h = acquire(name)) {
+    println("body " + h.name)
+    fail("body failed")
+  }
+}
+println(attempt(() => work("missing")))
+println(attempt(() => work("inner")))
+
+println(attempt(() => { fail("body") } finally { println("cleanup") }))
+println(attempt(() => { 1 / 0 } finally { println("division") }))

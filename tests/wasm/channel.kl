@@ -1,0 +1,20 @@
+import std.concurrent
+import std.result
+
+val guard = lock()
+println(attempt(() => guard.hold(() => { fail("released"); 1 })))
+println(guard.hold(() => 42))
+
+val queue: Channel<Int> = channel(4)
+println(queue.receiveWithin(0))
+queue.send(3)
+queue.send(5)
+println(queue.receive())
+queue.send(7)
+queue.send(9)
+queue.close()
+println(queue.isClosed())
+println(queue.size())
+queue.foreach((n) => println(n))
+println(queue.receive())
+println(attempt(() => queue.send(10)))

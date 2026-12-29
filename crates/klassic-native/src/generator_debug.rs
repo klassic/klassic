@@ -700,3 +700,96 @@ impl<M: Machine> Types<'_, M> {
         }
     }
 }
+
+/// Debug records travel with the text fragment. Variable ordinals are
+/// relative to the first parameter, addresses to the start of the text.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ObjectNotes {
+    lines: Vec<(usize, Option<Span>)>,
+    locals: Vec<(String, Span, u32, usize, usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NotePosition {
+    variables: usize,
+    lines: usize,
+    homes: usize,
+    first: usize,
+}
+
+impl DebugNotes {
+    pub(super) fn position(&self, at: usize) -> NotePosition {
+        NotePosition {
+            variables: self.variables.len(),
+            lines: self.lines.partition_point(|(pos, _)| *pos < at),
+            homes: self.homes.len(),
+            first: self.open.first().copied().unwrap_or(self.variables.len()),
+        }
+    }
+    pub(super) fn extract(&self, from: NotePosition, at: usize) -> Option<ObjectNotes> {
+        if self.homes.len() != from.homes || self.open.iter().any(|i| *i >= from.variables) {
+            return None;
+        }
+        let mut locals = vec![];
+        for v in &self.variables[from.variables..] {
+            if v.ty != ValueType::Int || v.in_cell || v.boxed || v.parameter || v.end == usize::MAX
+            {
+                return None;
+            }
+            locals.push((
+                v.name.clone(),
+                v.span,
+                v.slot,
+                v.depth,
+                v.start.checked_sub(at)?,
+                v.end.checked_sub(at)?,
+            ));
+        }
+        let lines = self.lines[from.lines..]
+            .iter()
+            .map(|(pos, span)| (*pos - at, *span))
+            .collect();
+        Some(ObjectNotes { locals, lines })
+    }
+    pub(super) fn insert(&mut self, pos: NotePosition, at: usize, notes: ObjectNotes) {
+        self.lines.truncate(pos.lines);
+        self.lines.extend(
+            notes
+                .lines
+                .into_iter()
+                .map(|(offset, span)| (at + offset, span)),
+        );
+        for (name, span, slot, depth, start, end) in notes.locals {
+            self.variables.push(NotedVariable {
+                function: self.functions.len() - 1,
+                name,
+                span,
+                parameter: false,
+                slot,
+                ty: ValueType::Int,
+                depth,
+                in_cell: false,
+                boxed: false,
+                start: at + start,
+                end: at + end,
+            });
+        }
+    }
+}
+impl Surroundings {
+    pub(super) fn relative(&self, pos: NotePosition) -> Option<Vec<usize>> {
+        if !self.homes.is_empty() {
+            return None;
+        }
+        self.variables
+            .iter()
+            .map(|v| v.checked_sub(pos.first))
+            .collect()
+    }
+    pub(super) fn at(indices: Vec<usize>, pos: NotePosition) -> Self {
+        Self {
+            variables: indices.into_iter().map(|i| i + pos.first).collect(),
+            homes: vec![],
+        }
+    }
+}

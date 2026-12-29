@@ -37,7 +37,7 @@ pub(super) const IN_FUNCTION: usize = 200;
 const INLINED: &str = "__inlined ";
 
 /// Expressions a function may consist of.
-const LARGEST: usize = 120;
+pub(super) const LARGEST: usize = 120;
 /// Expressions that may be written out in one loop.
 const IN_ALL: usize = 1500;
 
@@ -64,7 +64,7 @@ struct Callee {
     body: Rc<Expr>,
 }
 
-fn size(expr: &Expr) -> usize {
+pub(super) fn size(expr: &Expr) -> usize {
     1 + children(expr).map(size).sum::<usize>()
 }
 

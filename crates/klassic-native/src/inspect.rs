@@ -28,6 +28,7 @@ pub fn find_problems(
     config: NativeCompilerConfig,
 ) -> Vec<Problem> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: prelude_text,
         user: user_text,
@@ -74,6 +75,7 @@ pub fn notes_for(
     members_at: Option<usize>,
 ) -> ProgramNotes {
     let program = ProgramTexts {
+        session: Default::default(),
         name: "",
         prelude: prelude_text,
         user: user_text,
@@ -90,6 +92,7 @@ pub fn notes_in_editor(
     members_at: Option<usize>,
 ) -> ProgramNotes {
     let program = ProgramTexts {
+        session: Default::default(),
         name: "",
         prelude: prelude_text,
         user: user_text,
@@ -111,7 +114,7 @@ fn notes_with(
         &source,
         &mut view,
         user_modules,
-        (taken, &mut None),
+        (taken, &mut None, Default::default()),
         target,
         Clashes::Ignored,
         &mut Vec::new(),
