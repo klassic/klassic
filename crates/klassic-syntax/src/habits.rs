@@ -67,7 +67,7 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
          answers `Err(message)` or `Ok(value)`",
     ),
     (
-        &["use", "using", "from", "include", "require"],
+        &["use", "from", "include", "require"],
         "a module is imported by `import std.list`, some names of it by \
          `import std.list.{range, sum}`",
     ),
@@ -90,9 +90,9 @@ const LINKS: &[(&[&str], &str)] = &[
         "write `else if(condition) { ... }`",
     ),
     (
-        &["catch", "except", "finally", "rescue"],
+        &["catch", "except", "rescue"],
         "a run-time error is received by `attempt(() => ...)` of `std.result`; what has to run \
-         in any case stands in `cleanup { ... }` behind the expression",
+         in any case stands in `finally { ... }` behind the expression",
     ),
     (&["and"], "write `a && b`"),
     (&["or"], "write `a || b`"),

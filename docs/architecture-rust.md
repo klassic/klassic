@@ -11,6 +11,10 @@ documents, starting at [gc/README.md](gc/README.md).
 2. `klassic-syntax`: lexer, recursive-descent parser, untyped syntax tree.
    Tuples are gone after it: values, types and patterns name the `__TupleN`
    enums of the prelude.
+   The parser treats `finally` as `cleanup`. In `resources.rs` it lowers
+   `using` to a local `val` followed by a body whose cleanup calls
+   `close()` on that value. The type checker requires this call to return
+   `Unit`.
    An expression is 64 bytes, one cache line: what is large or rare stands
    behind a `Box` or in a `Few` (`few.rs`).
 3. `klassic-rewrite`: placeholder desugaring and normalization.

@@ -12,8 +12,8 @@ an executable that prints something the language does not define is a bug.
 - Functions of any number of arguments, recursion, mutual recursion, nested
   functions, partial application by lambdas, and functions as values: in
   variables, lists, maps, records and `if` results.
-- `val`, `mutable`, `if`, `while`, `foreach`, `cleanup`,
-  interpolation.
+- `val`, `mutable`, `if`, `while`, `foreach`, `using`, `finally`, `cleanup`
+  and interpolation.
 - Structural and nominal records, enums (generic and recursive), `match` with
   nested patterns, literals and guards.
 - `List`, `Map` and `Set` with elements of any type, including each other,

@@ -122,10 +122,12 @@ def next(o: Option<Int>): Int = {
 println([next(Some(1)), next(None)])   // [2, -1]
 ```
 
-None of them can leave a lambda, and only a `def` can be returned from: the
-value of a lambda is its last expression. A [`cleanup`](cleanup.md) clause that
-is left this way runs first. A returned call is a call in tail position, so
-`return f(n - 1)` does not use up the stack, unless it stands in a loop.
+None of them can leave a lambda, and only a `def` can be returned from. The
+value of a lambda is its last expression. Leaving a block this way first
+closes its [`using` resources](cleanup.md) and runs any `finally` or `cleanup`
+clauses, from the inside out. A call like `return f(n - 1)` can reuse the
+current stack frame. A call inside a loop or with cleanup still to run
+keeps its frame.
 
 ## Blocks as expressions
 
