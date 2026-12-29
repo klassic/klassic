@@ -281,7 +281,7 @@ private mutable guiKeysSeen = false
 private mutable guiThemeStale = false
 // Tables whose chosen lines have changed since they were last looked at.
 private val guiUnsettled: Array<Int> = Array#empty()
-private val guiFonts: Array<(Int, Int, Long)> = Array#empty()
+private val guiFonts: Array<(Int, Int, Boolean, Long)> = Array#empty()
 private val guiBrushes: Array<(Int, Long)> = Array#empty()
 private val guiPictures: Array<(String, Long)> = Array#empty()
 // The handle of each node of each tree.
@@ -493,21 +493,23 @@ private def backendTheme(): Unit = {
 private def guiDots(length: Int): Int = (length * guiDpi + 48) / 96
 private def guiUndots(dots: Int): Int = (dots * 96 + guiDpi - 1) / guiDpi
 
-private def guiFontOf(dots: Int, bold: Boolean): Long = {
+private def guiFontOf(dots: Int, bold: Boolean, mono: Boolean = false): Long = {
   val weight = if(bold) 600 else 400
   mutable found = 0L
   mutable at = 0
   while(at < guiFonts.size() && found == 0L) {
-    val (size, strength, font) = guiFonts[at]
-    if(size == dots && strength == weight) {
+    val (size, strength, fixed, font) = guiFonts[at]
+    if(size == dots && strength == weight && mono == fixed) {
       found = font
     }
     at += 1
   }
   if(found == 0L) {
     // DEFAULT_CHARSET, CLEARTYPE_QUALITY
-    found = createFont(0 - dots, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, guiFace)
-    guiFonts.push((dots, weight, found))
+    val face = if(mono) guiWide("Consolas") else guiFace
+    found = createFont(0 - dots, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, if(mono) 49 else 0, face)
+    if(mono) guiFree(face)
+    guiFonts.push((dots, weight, mono, found))
   }
   found
 }
@@ -567,8 +569,8 @@ private def backendLineWidth(id: Int, words: String): Int = {
 // How far a small square beside a line of nine points is below its top
 private def guiSwatchDrop(): Double = 4.0
 
-private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
-  val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold), 0)
+private def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
+  val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold, mono), 0)
   guiUndots(wide)
 }
 
@@ -1744,14 +1746,17 @@ private def guiPaintSplit(id: Int, dc: Long, graphics: Long, width: Int, height:
   }
 }
 
+private def guiCanvasWords(dc: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean): Unit = {
+  val left = guiNearest(x * double(guiDpi) / 96.0)
+  val top = guiNearest(y * double(guiDpi) / 96.0)
+  // DT_NOCLIP | DT_NOPREFIX | DT_EXPANDTABS
+  guiWriteAs(dc, words, guiFontOf(guiPoints(size), bold, mono), guiShade(color, 0), left, top, left + 1, top + 1, 256 + 2048 + 64)
+}
+
 private def guiPaintShape(dc: Long, graphics: Long, shape: guiShape): Unit = shape match {
   case GuiPath(steps, thickness, color) => guiInkPath(graphics, steps, thickness, guiShade(color, 0))
-  case GuiWords(x, y, words, size, bold, color) => {
-    val left = guiNearest(x * double(guiDpi) / 96.0)
-    val top = guiNearest(y * double(guiDpi) / 96.0)
-    // DT_NOCLIP | DT_NOPREFIX | DT_EXPANDTABS
-    guiWriteAs(dc, words, guiFontOf(guiPoints(size), bold), guiShade(color, 0), left, top, left + 1, top + 1, 256 + 2048 + 64)
-  }
+  case GuiWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, false)
+  case GuiMonoWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, true)
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
     if(picture != 0L) {

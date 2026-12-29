@@ -3291,9 +3291,10 @@ private def guiInkPath(cairo: Long, steps: Array<Double>, thickness: Double): Un
 
 private def guiFontName(size: Int, bold: Boolean): String = if(bold) "Sans Semi-Bold #{size}" else "Sans #{size}"
 
-private def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean): Long = {
+private def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean, mono: Boolean = false): Long = {
   val line = gtkWidgetCreatePangoLayout(widget, words)
-  val font = pangoFontDescriptionFromString(guiFontName(size, bold))
+  val name = if(!mono) guiFontName(size, bold) else if(bold) "Monospace Bold #{size}" else "Monospace #{size}"
+  val font = pangoFontDescriptionFromString(name)
   pangoLayoutSetFontDescription(line, font)
   pangoFontDescriptionFree(font)
   line
@@ -3304,14 +3305,22 @@ private mutable guiRuler = 0L
 // How far a small square beside a line of nine points is below its top
 private def guiSwatchDrop(): Double = 3.0
 
-private def backendTextWidth(words: String, size: Int, bold: Boolean): Int = {
+private def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
   if(guiRuler == 0L) {
     guiRuler = gObjectRefSink(gtkDrawingAreaNew())
   }
-  val line = guiWordsLine(guiRuler, words, size, bold)
+  val line = guiWordsLine(guiRuler, words, size, bold, mono)
   pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
   gObjectUnref(line)
   guiInt32(guiScratch)
+}
+
+private def guiCanvasWords(widget: Long, cairo: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean): Unit = {
+  guiSource(cairo, guiShade(color, 0))
+  val line = guiWordsLine(widget, words, size, bold, mono)
+  cairoMoveTo(cairo, x, y)
+  pangoCairoShowLayout(cairo, line)
+  gObjectUnref(line)
 }
 
 private def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = shape match {
@@ -3319,13 +3328,8 @@ private def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = sh
     guiSource(cairo, guiShade(color, 0))
     guiInkPath(cairo, steps, thickness)
   }
-  case GuiWords(x, y, words, size, bold, color) => {
-    guiSource(cairo, guiShade(color, 0))
-    val line = guiWordsLine(widget, words, size, bold)
-    cairoMoveTo(cairo, x, y)
-    pangoCairoShowLayout(cairo, line)
-    gObjectUnref(line)
-  }
+  case GuiWords(x, y, words, size, bold, color) => guiCanvasWords(widget, cairo, x, y, words, size, bold, color, false)
+  case GuiMonoWords(x, y, words, size, bold, color) => guiCanvasWords(widget, cairo, x, y, words, size, bold, color, true)
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
     // Nothing of a picture is seen at no size, which cairo does not take.

@@ -826,6 +826,7 @@ private def guiShapeAt(shape: guiShape, x: Double, y: Double): guiShape = shape 
     shape
   }
   case GuiWords(left, top, words, size, bold, color) => GuiWords(left + x, top + y, words, size, bold, color)
+  case GuiMonoWords(left, top, words, size, bold, color) => GuiMonoWords(left + x, top + y, words, size, bold, color)
   case GuiPicture(left, top, width, height, path) => GuiPicture(left + x, top + y, width, height, path)
 }
 
