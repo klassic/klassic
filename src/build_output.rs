@@ -14,11 +14,21 @@ use klassic_native::icon::Icon;
 use crate::cli::ProgramKind;
 use crate::{report, unique_name};
 
+/// Capture Windows module identities on the same handles used for reading.
+/// This avoids a second open of every module when verifying an intact image.
+/// Replacing an output still requires checking all current paths.
+#[derive(Default)]
+pub struct Inputs {
+    pub paths: Vec<PathBuf>,
+    #[cfg(windows)]
+    pub modules: std::collections::HashMap<PathBuf, [u64; 3]>,
+}
+
 pub fn wasm(
     output: PathBuf,
     target: klassic_native::WasmTarget,
     bytes: Vec<u8>,
-    inputs: Vec<PathBuf>,
+    inputs: Inputs,
     jobs: Option<usize>,
 ) -> Result<(), u8> {
     if target != klassic_native::WasmTarget::Web {
@@ -64,7 +74,7 @@ pub fn write(
     kind: ProgramKind,
     target: NativeTarget,
     bytes: Vec<u8>,
-    mut inputs: Vec<PathBuf>,
+    mut inputs: Inputs,
     jobs: Option<usize>,
 ) -> Result<(), u8> {
     let ProgramKind::Windowed { icon } = kind else {
@@ -76,7 +86,7 @@ pub fn write(
             let icon = read
                 .and_then(|bytes| Icon::read(&bytes))
                 .map_err(|error| report(format!("the icon {}: {error}", path.display())))?;
-            inputs.push(path);
+            inputs.paths.push(path);
             Some(icon)
         }
         None => None,
@@ -117,9 +127,17 @@ fn output_error(path: &Path, error: io::Error) -> u8 {
     1
 }
 
-fn check_destination(output: &Path, inputs: &[PathBuf], jobs: Option<usize>) -> Result<(), u8> {
+fn prepare_destination(
+    output: &Path,
+    inputs: &Inputs,
+    jobs: Option<usize>,
+    bytes: &[u8],
+    executable: bool,
+) -> Result<Staged, u8> {
     let metadata = match fs::symlink_metadata(output) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return write_temporary(output.to_owned(), bytes, executable);
+        }
         Err(error) => return Err(output_error(output, error)),
         Ok(metadata) => metadata,
     };
@@ -130,20 +148,67 @@ fn check_destination(output: &Path, inputs: &[PathBuf], jobs: Option<usize>) -> 
         )));
     }
     let destination = identity(output).map_err(|error| output_error(output, error))?;
-    let identities = crate::ordered_map(inputs, jobs, |input| identity(input));
-    for (input, id) in inputs.iter().zip(identities) {
-        if id.map_err(|error| output_error(input, error))? == destination {
-            return Err(report(format!(
-                "{}: refusing to overwrite build input {}",
-                output.display(),
-                input.display()
-            )));
+    let intact = already_installed(output, bytes, executable);
+    let paths = &inputs.paths;
+    #[cfg(windows)]
+    let pending;
+    #[cfg(windows)]
+    let paths = if intact {
+        pending = paths
+            .iter()
+            .filter(|path| {
+                inputs
+                    .modules
+                    .get(*path)
+                    .is_none_or(|id| *id == destination)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        &pending
+    } else {
+        paths
+    };
+    let validate = |jobs| {
+        let identities = crate::ordered_map(paths, jobs, |input| identity(input));
+        for (input, id) in paths.iter().zip(identities) {
+            if id.map_err(|error| output_error(input, error))? == destination {
+                return Err(report(format!(
+                    "{}: refusing to overwrite build input {}",
+                    output.display(),
+                    input.display()
+                )));
+            }
         }
+        if metadata.permissions().readonly() {
+            return Err(output_error(output, io::ErrorKind::PermissionDenied.into()));
+        }
+        Ok(())
+    };
+    if intact {
+        validate(jobs)?;
+        return Ok(Staged {
+            temporary: None,
+            destination: output.to_owned(),
+        });
     }
-    if metadata.permissions().readonly() {
-        return Err(output_error(output, io::ErrorKind::PermissionDenied.into()));
+    // The staged file is private and create_new. It cannot be renamed into
+    // place unless *all* input identities have been checked successfully.
+    let write = || write_temporary(output.to_owned(), bytes, executable);
+    if cfg!(windows) && paths.len() >= 16 && jobs != Some(1) {
+        return std::thread::scope(|scope| {
+            if let Ok(writer) = std::thread::Builder::new().spawn_scoped(scope, write) {
+                let checked = validate(jobs.map(|n| n - 1));
+                let staged = writer.join().unwrap();
+                checked?;
+                staged
+            } else {
+                validate(jobs)?;
+                write()
+            }
+        });
     }
-    Ok(())
+    validate(jobs)?;
+    write()
 }
 
 // Canonical paths alone miss two hard links to the same file.
@@ -157,6 +222,11 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
 #[cfg(windows)]
 fn identity(path: &Path) -> io::Result<[u64; 3]> {
     use std::os::windows::fs::OpenOptionsExt;
+    file_identity(&fs::File::options().access_mode(0).open(path)?)
+}
+
+#[cfg(windows)]
+pub fn file_identity(file: &fs::File) -> io::Result<[u64; 3]> {
     use std::os::windows::io::{AsRawHandle, RawHandle};
 
     // Stable Rust does not expose file IDs on Windows. FileIdInfo returns
@@ -171,7 +241,6 @@ fn identity(path: &Path) -> io::Result<[u64; 3]> {
             length: u32,
         ) -> i32;
     }
-    let file = fs::File::options().access_mode(0).open(path)?;
     let mut id = [0_u64; 3];
     // SAFETY: the handle stays open for the call. The output buffer is
     // aligned for FILE_ID_INFO (one u64 and 16 bytes), and we pass its size.
@@ -246,7 +315,7 @@ fn already_installed(path: &Path, bytes: &[u8], executable: bool) -> bool {
     }
     #[cfg(not(unix))]
     let _ = executable;
-    let mut buffer = [0; 32768];
+    let mut buffer = [0; 128 * 1024];
     for part in bytes.chunks(buffer.len()) {
         let chunk = &mut buffer[..part.len()];
         if file.read_exact(chunk).is_err() || chunk != part {
@@ -260,16 +329,13 @@ fn stage(
     destination: PathBuf,
     bytes: &[u8],
     executable: bool,
-    inputs: &[PathBuf],
+    inputs: &Inputs,
     jobs: Option<usize>,
 ) -> Result<Staged, u8> {
-    check_destination(&destination, inputs, jobs)?;
-    if already_installed(&destination, bytes, executable) {
-        return Ok(Staged {
-            temporary: None,
-            destination,
-        });
-    }
+    prepare_destination(&destination, inputs, jobs, bytes, executable)
+}
+
+fn write_temporary(destination: PathBuf, bytes: &[u8], executable: bool) -> Result<Staged, u8> {
     let temporary = destination.with_file_name(unique_name(".klassic-build"));
     // Start cleanup only once we own the temporary file.
     let mut file =

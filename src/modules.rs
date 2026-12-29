@@ -13,6 +13,8 @@ use crate::strip_shebang;
 /// A module and the file it was read from.
 pub struct FoundModule {
     pub file: PathBuf,
+    #[cfg(windows)]
+    pub id: Option<[u64; 3]>,
     pub module: UserModuleSource,
 }
 
@@ -20,6 +22,14 @@ pub struct FoundModule {
 /// each behind those it imports itself.
 pub fn find_modules(path: &Path, text: &str) -> Result<Vec<FoundModule>, String> {
     find_modules_with(path, text, &|_| None)
+}
+
+struct Prefetched {
+    file: PathBuf,
+    source: String,
+    imports: klassic_syntax::ModulePaths,
+    #[cfg(windows)]
+    id: Option<[u64; 3]>,
 }
 
 /// Fetch a wide first level in parallel. Commit the results in the ordinary
@@ -38,10 +48,26 @@ pub fn find_for_build(
         if token.starts_with("std.") || token == "std" {
             return None;
         }
-        let file = module_file(base, token)?;
-        let text = strip_shebang(fs::read_to_string(&file).ok()?);
-        let imports = nested_imports(&text);
-        Some((token.to_owned(), (file, text, imports)))
+        let file = if !cfg!(windows) || token.contains('.') {
+            module_file(base, token)?
+        } else {
+            base.join(format!("{token}.kl"))
+        };
+        let input = fs::File::open(&file).ok()?;
+        #[cfg(windows)]
+        let id = crate::build_output::file_identity(&input).ok();
+        let source = strip_shebang(std::io::read_to_string(input).ok()?);
+        let imports = nested_imports(&source);
+        Some((
+            token.to_owned(),
+            Prefetched {
+                file,
+                source,
+                imports,
+                #[cfg(windows)]
+                id,
+            },
+        ))
     })
     .into_iter()
     .flatten()
@@ -98,7 +124,7 @@ struct Search<'a> {
     loading: Vec<String>,
     found: Vec<FoundModule>,
     positions: std::collections::HashMap<String, usize>,
-    prefetched: std::collections::HashMap<String, (PathBuf, String, klassic_syntax::ModulePaths)>,
+    prefetched: std::collections::HashMap<String, Prefetched>,
 }
 
 impl Search<'_> {
@@ -152,9 +178,11 @@ impl Search<'_> {
         let cached = self
             .prefetched
             .remove(module_path)
-            .filter(|(path, _, _)| path == &file);
-        let (source, imports) = if let Some((_, source, imports)) = cached {
-            (source, imports)
+            .filter(|item| item.file == file);
+        #[cfg(windows)]
+        let id = cached.as_ref().and_then(|item| item.id);
+        let (source, imports) = if let Some(item) = cached {
+            (item.source, item.imports)
         } else {
             let source = match (self.changed)(&file) {
                 Some(source) => source,
@@ -174,6 +202,8 @@ impl Search<'_> {
             .insert(module_path.to_owned(), self.found.len());
         self.found.push(FoundModule {
             file,
+            #[cfg(windows)]
+            id,
             module: UserModuleSource {
                 path: module_path.to_owned(),
                 source,
@@ -191,9 +221,9 @@ impl Search<'_> {
         package: Option<&Package>,
     ) -> Result<Option<(PathBuf, Option<Package>)>, String> {
         if package.is_none()
-            && let Some((file, ..)) = self.prefetched.get(module_path)
+            && let Some(item) = self.prefetched.get(module_path)
         {
-            return Ok(Some((file.clone(), None)));
+            return Ok(Some((item.file.clone(), None)));
         }
         let own = package.map_or(self.base, |package| &package.modules);
         if let Some(file) = module_file(own, module_path) {

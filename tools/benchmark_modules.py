@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import re
 from pathlib import Path
 import platform
 import shutil
@@ -36,7 +37,49 @@ def sample(command, cwd, env):
     return (time.perf_counter_ns() - start) / 1e6, result.stdout
 
 
-def measure(compiler, count, trials):
+def timed_build(command, cwd, env, mode, times, session, phases):
+    start = time.perf_counter_ns()
+    if session is not None:
+        if not session:
+            session.append(subprocess.Popen(command + ["--session"], cwd=cwd, env=env,
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        process = session[0]
+        process.stdin.write(b"build\n")
+        process.stdin.flush()
+        if process.stdout.readline().strip() != b"ok":
+            raise RuntimeError(f"session build failed in {mode}")
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+    elif phases:
+        # Start both clocks in the parent. Match the child's wall-clock entry
+        # timestamp, but measure both elapsed intervals with monotonic clocks.
+        command = command + ["--timings"]
+        before = time.time_ns()
+        result = subprocess.run(command, cwd=cwd, env=env, check=True, stderr=subprocess.PIPE)
+        elapsed = (time.perf_counter_ns() - start) / 1e6
+        log = result.stderr.decode("utf8", "replace")
+
+        def read(label):
+            match = re.search("^" + re.escape(label) + r": ([0-9.]+)", log, re.MULTILINE)
+            if not match:
+                raise RuntimeError(log)
+            return match.group(1)
+
+        pre_main = (int(read("driver entry (unix ns)")) - before) / 1e6
+        driver = float(read("driver through publication"))
+        after = elapsed - pre_main - driver
+        if min(pre_main, after) < -0.1:
+            raise ValueError("wall clock discontinuity during build")
+        for phase, value in [("before_main", pre_main), ("driver", driver),
+                             ("build", float(read("build including output"))),
+                             ("driver_to_exit", elapsed - pre_main),
+                             ("after_publish", after), ("through_publish", pre_main + driver)]:
+            times.setdefault(mode + "_" + phase, []).append(value)
+    else:
+        elapsed, _ = sample(command, cwd, env)
+    times.setdefault(mode, []).append(elapsed)
+
+
+def measure(compiler, count, trials, use_session=False, phases=False):
     times = {}
     for trial in range(trials):
         with tempfile.TemporaryDirectory() as directory:
@@ -46,22 +89,32 @@ def measure(compiler, count, trials):
             source = root / "part0.kl"
             env = dict(os.environ, KLASSIC_CACHE=str(root / "cache"))
             command = [compiler, "build", "main.kl", "-o", output]
-            for mode in ("clean", "warm", "private", "body", "api"):
-                if mode not in ("clean", "warm"):
-                    source.write_text(module(0, mode), encoding="utf8")
-                ms, _ = sample(command, root, env)
-                times.setdefault(mode, []).append(ms)
-                runner = shutil.copy2(output, root / ("run-" + mode + output.suffix))
-                duration, answer = sample([runner], root, env)
-                expected = count * 94 + count * (count - 1) // 2 + {"private": 1, "body": 2}.get(mode, 0)
-                if int(answer) != expected:
-                    raise RuntimeError((mode, expected, answer))
-                if mode == "clean":
-                    times.setdefault("execute", []).append(duration)
-                if mode in ("private", "body"):
-                    source.write_text(module(0, ""), encoding="utf8")
-                    sample(command, root, env)
+            session = [] if use_session else None
+            try:
+                trial_steps(command, root, env, source, times, output, count, session, phases)
+            finally:
+                if session:
+                    session[0].communicate(timeout=30)
+                    if session[0].returncode:
+                        raise RuntimeError("build session failed")
     return summarize(times)
+
+
+def trial_steps(command, root, env, source, times, output, count, session, phases):
+    for mode in ("clean", "warm", "private", "body", "api"):
+        if mode not in ("clean", "warm"):
+            source.write_text(module(0, mode), encoding="utf8")
+        timed_build(command, root, env, mode, times, session, phases)
+        runner = shutil.copy2(output, root / ("run-" + mode + output.suffix))
+        duration, answer = sample([runner], root, env)
+        expected = count * 94 + count * (count - 1) // 2 + {"private": 1, "body": 2}.get(mode, 0)
+        if int(answer) != expected:
+            raise RuntimeError((mode, expected, answer))
+        if mode == "clean":
+            times.setdefault("execute", []).append(duration)
+        if mode in ("private", "body"):
+            source.write_text(module(0, ""), encoding="utf8")
+            timed_build(command, root, env, "restore", {}, session, phases)
 
 
 def application(compiler, path, trials):
@@ -82,7 +135,7 @@ def application(compiler, path, trials):
     return summarize(times)
 
 
-def compare_images(reference, compiler, count, trials):
+def compare_images(reference, compiler, count, trials, fresh=False):
     """Control the input path and alternate execution order across trials."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -100,11 +153,14 @@ def compare_images(reference, compiler, count, trials):
             if trial % 2:
                 labels.reverse()
             for label in labels:
-                elapsed, answer = sample([programs[label]], root, os.environ)
+                program = programs[label]
+                if fresh:
+                    program = shutil.copy2(program, root / f"run-{trial}-{label}{program.suffix}")
+                elapsed, answer = sample([program], root, os.environ)
                 if int(answer) != count * 94 + count * (count - 1) // 2:
                     raise AssertionError((label, count, answer))
                 samples[label].append(elapsed)
-        return dict(modules=count, identical=identical, results=summarize(samples))
+        return dict(modules=count, identical=identical, fresh_copies=fresh, results=summarize(samples))
 
 
 def verify_api(compiler, count, target):
@@ -163,18 +219,27 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("--sizes", nargs="+", type=int, default=[10, 100, 1000])
     parser.add_argument("--trials", type=int, default=5)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--session", action="store_true",
+                      help="start a build session per project, including launch in the first build")
+    mode.add_argument("--phases", action="store_true",
+                      help="time new processes, measuring main entry and output publication separately")
     parser.add_argument("--app", type=Path, help="benchmark this application instead of synthetic projects")
     parser.add_argument("--compare-images", type=Path, metavar="BASELINE",
                         help="compare entire clean images and alternate running them")
+    parser.add_argument("--fresh-images", action="store_true",
+                        help="run a new copy on every paired trial, as in the build benchmark")
     parser.add_argument("--startup", action="store_true",
                         help="measure the --version command separately, without adjusting any build samples")
     parser.add_argument("--verify-api", action="store_true",
                         help="check unaffected unit reuse and exact output instead of timing")
     args = parser.parse_args()
+    if args.fresh_images and not args.compare_images:
+        parser.error("--fresh-images requires --compare-images")
     if args.compare_images:
         for count in args.sizes:
             print(json.dumps(compare_images(args.compare_images.resolve(), args.compiler.resolve(),
-                                            count, args.trials)), flush=True)
+                                            count, args.trials, args.fresh_images)), flush=True)
         return
     if args.startup:
         samples = [sample([args.compiler.resolve(), "--version"], Path.cwd(), os.environ)[0]
@@ -192,7 +257,9 @@ def main():
         return
     for count in args.sizes:
         print(json.dumps(dict(platform=platform.platform(), modules=count,
-                              results=measure(args.compiler.resolve(), count, args.trials))), flush=True)
+                              mode="session" if args.session else "phases" if args.phases else "process",
+                              results=measure(args.compiler.resolve(), count, args.trials,
+                                              args.session, args.phases))), flush=True)
 
 
 if __name__ == "__main__":

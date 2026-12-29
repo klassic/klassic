@@ -1,16 +1,20 @@
 //! Reuse closed, explicitly typed definitions. The cache is indexed by
 //! lowered syntax and the types of referenced top-level definitions.
 //! Any dependence on an open type or implicit dispatch falls back to inference.
-use super::{RecordedUse, Type, TypeChecker, check_order::CheckOrder};
+use super::{
+    Constraint, GenericVar, RecordedUse, StoredType, Type, TypeChecker, check_order::CheckOrder,
+    replace_generic_vars,
+};
+use klassic_span::collections::HashMap;
 use klassic_span::with_span_base;
 use klassic_syntax::{Expr, ModuleStore};
 use std::collections::BTreeMap;
 
 fn format(name: &str) -> &'static str {
     if name.starts_with("__mod_std_") {
-        "std-checked-1"
+        "std-checked-2"
     } else {
-        "checked-1"
+        "checked-2"
     }
 }
 pub(super) type Saved = (&'static str, Vec<u8>, Vec<u8>);
@@ -26,17 +30,74 @@ pub(super) struct Candidate {
     base: usize,
     key: Vec<u8>,
     start: [usize; 3],
+    written: Option<StoredType>,
 }
 
-fn scalar(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Int | Type::Bool | Type::String | Type::Unit | Type::Double
-    )
+// Persist quantified variables by position in the signature. Inference IDs
+// are local to one run and may shift after edits in an unrelated module.
+type Substitution = HashMap<GenericVar, Type>;
+fn number(vars: &[GenericVar], restoring: bool) -> Option<Substitution> {
+    vars.iter()
+        .enumerate()
+        .map(|(i, var)| {
+            let GenericVar::Type(id) = var else {
+                return None;
+            };
+            Some(if restoring {
+                (GenericVar::Type(i as u32), Type::Var(*id))
+            } else {
+                (var.clone(), Type::Var(i as u32))
+            })
+        })
+        .collect()
 }
 
-fn signature(ty: &Type) -> bool {
-    matches!(ty,Type::Function(args,result) if args.iter().all(scalar)&&scalar(result))
+fn portable(ty: &Type, vars: &Substitution) -> bool {
+    match ty {
+        Type::Int8
+        | Type::Int16
+        | Type::Int
+        | Type::Int64
+        | Type::UInt8
+        | Type::UInt16
+        | Type::UInt32
+        | Type::UInt64
+        | Type::Float32
+        | Type::Double
+        | Type::Bool
+        | Type::String
+        | Type::Unit => true,
+        Type::Var(id) => vars.contains_key(&GenericVar::Type(*id)),
+        Type::List(t) | Type::Set(t) | Type::Nullable(t) => portable(t, vars),
+        Type::Map(k, v) => portable(k, vars) && portable(v, vars),
+        Type::Function(args, result) => {
+            args.iter().all(|a| portable(a, vars)) && portable(result, vars)
+        }
+        _ => false,
+    }
+}
+
+fn signature(
+    ty: &Type,
+    vars: &[GenericVar],
+    constraints: &[Constraint],
+) -> Option<Vec<(String, Vec<Type>)>> {
+    if !matches!(ty, Type::Function(..)) {
+        return None;
+    }
+    let map = number(vars, false)?;
+    let bind = |ty: &Type| portable(ty, &map).then(|| replace_generic_vars(ty, &map));
+    let mut result = vec![(String::new(), vec![bind(ty)?])];
+    for c in constraints {
+        if c.origin.is_some() || c.class_name.is_empty() {
+            return None;
+        }
+        result.push((
+            c.class_name.clone(),
+            c.arguments.iter().map(bind).collect::<Option<_>>()?,
+        ));
+    }
+    Some(result)
 }
 
 fn supported(e: &Expr) -> bool {
@@ -71,7 +132,7 @@ fn walk(e: &Expr, visit: &mut dyn FnMut(&Expr)) {
 
 impl TypeChecker {
     pub(super) fn candidate(
-        &self,
+        &mut self,
         expr: &Expr,
         order: &CheckOrder,
         position: usize,
@@ -85,17 +146,32 @@ impl TypeChecker {
         else {
             return None;
         };
-        if !self.predeclared_defs.contains_key(name)
-            || !self.own_operators.is_empty()
+        if !self.own_operators.is_empty()
             || details.return_annotation.is_none()
             || details.param_annotations.iter().any(Option::is_none)
-            || !details.type_params.is_empty()
-            || !details.constraints.is_empty()
             || !supported(body)
         {
             return None;
         }
         let mut deps = BTreeMap::new();
+        let written = if self.predeclared_defs.contains_key(name) {
+            None
+        } else {
+            // Only import independent polymorphic signatures. A definition
+            // involved in forward inference must participate in that check.
+            if self.lookup(name).is_some()
+                || order.used_early.contains(name)
+                || (details.type_params.is_empty() && details.constraints.is_empty())
+            {
+                return None;
+            }
+            let written = self.written_signature(expr)?;
+            deps.insert(
+                name.as_str(),
+                signature(&written.ty, &written.generalized_vars, &written.constraints)?,
+            );
+            Some(written)
+        };
         for &used in order.used[position]
             .iter()
             .chain(std::iter::once(&name.as_str()))
@@ -103,16 +179,21 @@ impl TypeChecker {
             if order.ambiguous.contains(used) || self.own_variables.contains(used) {
                 return None;
             }
+            if used == name && written.is_some() {
+                continue;
+            }
             let binding = self.lookup(used)?;
             if binding.builtin
                 || binding.mutable
-                || !binding.generalized_vars.is_empty()
+                || !binding.open.is_empty()
                 || !binding.constraints.is_empty()
-                || !signature(&binding.ty)
             {
                 return None;
             }
-            deps.insert(used, &binding.ty);
+            deps.insert(
+                used,
+                signature(&binding.ty, &binding.generalized_vars, &binding.constraints)?,
+            );
         }
         let base = span.start;
         let key = with_span_base(base, || postcard::to_allocvec(&(expr, deps)).ok())?;
@@ -121,7 +202,12 @@ impl TypeChecker {
             self.variable_types.as_ref()?.len(),
             self.method_uses.len(),
         ];
-        Some(Candidate { base, key, start })
+        Some(Candidate {
+            base,
+            key,
+            start,
+            written,
+        })
     }
 
     pub(super) fn restore_checked(
@@ -137,7 +223,8 @@ impl TypeChecker {
         let Some(bytes) = store.read(format(name), &candidate.key) else {
             return false;
         };
-        let Ok(facts) = with_span_base(candidate.base, || postcard::from_bytes::<Facts>(&bytes))
+        let Ok(mut facts) =
+            with_span_base(candidate.base, || postcard::from_bytes::<Facts>(&bytes))
         else {
             return false;
         };
@@ -145,6 +232,21 @@ impl TypeChecker {
         walk(expr, &mut |_| count += 1);
         if count != facts.nodes.len() {
             return false;
+        }
+        if let Some(written) = &candidate.written {
+            let Some(map) = number(&written.generalized_vars, true) else {
+                return false;
+            };
+            for ty in facts.nodes.iter_mut().flatten().chain(
+                facts
+                    .functions
+                    .iter_mut()
+                    .chain(&mut facts.variables)
+                    .map(|u| &mut u.ty),
+            ) {
+                *ty = replace_generic_vars(ty, &map);
+            }
+            self.declare_stored(name.clone(), false, written);
         }
         let mut nodes = facts.nodes.into_iter();
         walk(expr, &mut |node| {
@@ -178,6 +280,19 @@ impl TypeChecker {
         if methods != self.method_uses.len() {
             return None;
         }
+        let binding = self.lookup(name)?;
+        if let Some(written) = &candidate.written {
+            // Inferred operator constraints or a less general body make
+            // the declaration unsuitable for signature-only restoration.
+            if signature(&binding.ty, &binding.generalized_vars, &binding.constraints)?
+                != signature(&written.ty, &written.generalized_vars, &written.constraints)?
+            {
+                return None;
+            }
+        } else if !binding.generalized_vars.is_empty() || !binding.constraints.is_empty() {
+            return None;
+        }
+        let map = number(&binding.generalized_vars, false)?;
         let mut valid = true;
         let mut nodes = Vec::new();
         walk(expr, &mut |node| {
@@ -185,10 +300,16 @@ impl TypeChecker {
                 valid = false;
             }
             let ty = self.node_type(node);
-            if ty.as_ref().is_some_and(|t| !scalar(t) && !signature(t)) {
+            if ty.as_ref().is_some_and(|t| !portable(t, &map)) {
                 valid = false;
             }
-            nodes.push(ty);
+            nodes.push(ty.map(|t| {
+                if map.is_empty() {
+                    t
+                } else {
+                    replace_generic_vars(&t, &map)
+                }
+            }));
         });
         if !valid {
             return None;
@@ -198,14 +319,13 @@ impl TypeChecker {
                 .iter()
                 .map(|item| {
                     let ty = self.resolve(&item.ty);
-                    if item.generic
-                        || item.constrained
-                        || item.open_methods
-                        || (!scalar(&ty) && !signature(&ty))
-                    {
+                    if item.constrained || item.open_methods || !portable(&ty, &map) {
                         return None;
                     }
-                    Some(RecordedUse { ty, ..item.clone() })
+                    Some(RecordedUse {
+                        ty: replace_generic_vars(&ty, &map),
+                        ..item.clone()
+                    })
                 })
                 .collect()
         };

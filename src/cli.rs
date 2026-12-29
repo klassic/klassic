@@ -16,6 +16,7 @@ pub struct BuildOptions {
     pub wasm: Option<klassic_native::WasmTarget>,
     pub no_cache: bool,
     pub timings: bool,
+    pub session: bool,
     pub explain: bool,
 }
 
@@ -68,6 +69,7 @@ impl ExecutionConfig {
                 build: false,
                 wasm: None,
                 timings: false,
+                session: false,
                 explain: false,
                 no_cache: false,
             },
@@ -441,9 +443,10 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
-            flag @ ("--no-cache" | "--timings" | "--explain-rebuild") => {
+            flag @ ("--no-cache" | "--timings" | "--explain-rebuild" | "--session") => {
                 match flag {
                     "--no-cache" => options.no_cache = true,
+                    "--session" => options.session = true,
                     "--timings" => options.timings = true,
                     _ => options.explain = true,
                 }
@@ -797,6 +800,11 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     {
         return Err(CommandLineError::Usage);
     }
+    if options.session
+        && matches!(&action, RunAction::BuildFile { input, .. } if input == std::path::Path::new("-"))
+    {
+        return Err(CommandLineError::Usage);
+    }
     options.build = matches!(
         action,
         RunAction::BuildFile { .. } | RunAction::BuildProject { .. }
@@ -893,7 +901,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         serve [file.kl] | clean | build [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
+         serve [file.kl] | clean | build [--session] [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \

@@ -1,12 +1,15 @@
 # Compiler verification report
 
-**Release qualification remains open.** Results are relative to c45f8c60.
+Results are relative to c45f8c60. See [the Windows follow-up](#windows-follow-up)
+for the latest measurements. Both project sizes meet the rebuild budgets
+when process launch is accounted for separately. A fresh Windows process
+still exceeds both budgets at 100 modules when launch is included.
 The [design](wasm-and-modules.md) and [porting guide](wasm-compatibility.md)
 describe the architecture and platform requirements.
 
 ## What ran
 
-The final Windows release regression passed 826 tests, with no failures.
+The initial Windows release regression passed 826 tests, with no failures.
 The run used Cargo with GDB, Clang and the Git Unix tools on PATH.
 An earlier run failed to create the temporary self-update ZIP. That test
 passed on a separate rerun and in the final suite. The cause is unknown.
@@ -15,7 +18,11 @@ Ubuntu under WSL 2. Both process tests, the
 integration test with a temporary Redis 8.0.5 server and the GTK widget
 test under Xvfb passed.
 
-On Linux, 571 CLI and 14 build-cache tests passed. The initial run
+The extended 17-test build-cache suite passed on Windows and Linux.
+It also covers polymorphic signatures, a hard-link conflict during a wide
+build and recovery after a failed request on the same pipe.
+
+On Linux, 571 CLI and the original 14 build-cache tests passed. The initial run
 stalled on the UDP fixture. A separate pair of Python sockets on WSL's
 default loopback also lost a 9,000-byte datagram. In an isolated network
 namespace with loopback and local multicast enabled, the same datagram
@@ -23,8 +30,8 @@ arrived and the unmodified suites passed. No host network settings were
 changed.
 
 Rust formatting, the Book and the GC access inventory passed local checks.
-GitHub Actions is configured on this branch. There is no hosted CI result
-for these local changes.
+See the [pull request checks](https://github.com/klassic/klassic/pull/1013/checks)
+for GitHub Actions results on the latest revision.
 
 ### Language and hosts
 
@@ -172,7 +179,7 @@ incremental artifacts matched a fresh `--no-cache` build byte for byte.
 This is evidence for the generated dependency graph. A change to an enum
 layout, an instance or an inlined body can have a different impact.
 
-### Performance gates
+### Initial performance gates
 
 The limits apply independently at 100 and 1,000 modules. Warm and private
 ratios use the current clean build. Changes in clean and run time use the
@@ -212,14 +219,77 @@ and reused each file. Median / p95 was 18.23 / 36.77 ms before and
 why these short runs are sensitive to the measurement protocol. The
 control did not replace the original five-trial result.
 
-A [final five-trial recheck](recheck-windows.jsonl) of the 100-module
+A [five-trial recheck](recheck-windows.jsonl) of the 100-module
 Windows project after the diagnostic change measured clean builds at
 246.54 / 280.07 ms, unchanged builds at 28.82 / 31.79 ms (11.69%),
 private edits at 40.20 / 41.60 ms (16.31%) and execution at
 40.70 / 48.67 ms. Both rebuild limits still failed. The execution
 regression did not repeat. With a console attached, 15 invocations
 of `--version` took 15.51 / 18.38 ms. Even that startup median
-exceeds the recheck's unchanged budget of 12.33 ms.
+exceeds the recheck's unchanged budget of 12.33 ms. The version
+probe also parses arguments, starts a thread, prints and exits. It
+cannot isolate the cost of process launch.
+
+### Windows follow-up
+
+These [fresh process samples](phases-windows-pr.jsonl) measure each
+invocation directly. The parent records the wall time immediately
+before the subprocess call and the compiler records it on entering
+Rust main. This interval includes parent launch overhead, the OS loader
+and runtime initialization. It is not a kernel-only measurement.
+The driver uses a monotonic clock from main through publication, including
+argument parsing, thread creation, source discovery, checking, linking,
+output validation and writing. A second timer starts before source reading.
+The parent measures total elapsed time with a monotonic clock through
+process exit. No version-command time is subtracted.
+
+Each cell shows median / p95 in milliseconds across five trials.
+For the main-to-exit row, subtract the measured pre-main interval from
+each corresponding total **before** computing the median. This retains
+shutdown and parent wait overhead. Ratios use unrounded medians within
+each row. Component medians need not add up to the total median.
+
+| Modules | Interval | Clean | Unchanged | Private | Warm ratio | Private ratio |
+|---|---|---:|---:|---:|---:|---:|
+| 100 | Before main | 16.52 / 383.69 | 13.66 / 16.39 | 13.07 / 14.68 | — | — |
+| 100 | Launch to exit | 237.59 / 684.27 | 24.44 / 28.66 | 33.13 / 38.35 | 10.29% | 13.94% |
+| 100 | Launch to publication | 229.42 / 679.12 | 21.74 / 25.92 | 28.87 / 34.69 | 9.48% | 12.58% |
+| 100 | Main to exit | 221.06 / 300.58 | 10.77 / 13.97 | 20.02 / 25.28 | 4.87% | 9.05% |
+| 100 | Main to publication | 212.90 / 295.43 | 8.08 / 11.25 | 15.98 / 21.61 | 3.79% | 7.51% |
+| 1000 | Before main | 16.93 / 20.73 | 15.16 / 19.09 | 14.25 / 15.11 | — | — |
+| 1000 | Launch to exit | 3645.15 / 4501.25 | 74.20 / 101.97 | 108.09 / 122.17 | 2.04% | 2.97% |
+| 1000 | Launch to publication | 3632.17 / 4483.03 | 70.46 / 97.55 | 102.96 / 118.07 | 1.94% | 2.83% |
+| 1000 | Main to exit | 3628.21 / 4486.72 | 57.61 / 82.88 | 92.98 / 107.36 | 1.59% | 2.56% |
+| 1000 | Main to publication | 3615.24 / 4468.49 | 53.87 / 78.46 | 87.85 / 103.26 | 1.49% | 2.43% |
+
+For [editor sessions](session-windows-pr.jsonl), clean includes process
+creation and the first request. Rebuilds include the entire round trip
+from sending a request to receiving the publication acknowledgement.
+Each request still starts a fresh compiler thread. No file-watching
+assumptions or timestamp-only shortcuts are involved.
+
+| Modules | Clean | Unchanged | Private | Warm ratio | Private ratio |
+|---|---:|---:|---:|---:|---:|
+| 100 | 197.90 / 261.17 | 8.26 / 9.02 | 13.12 / 18.69 | 4.17% | 6.63% |
+| 1000 | 3367.75 / 3548.99 | 50.60 / 72.03 | 74.84 / 104.16 | 1.50% | 2.22% |
+
+The five fresh-process trials measured execution at 44.66 / 47.72 ms
+and 54.13 / 65.24 ms. The first still exceeds the historical limit.
+To reduce sensitivity to launch order and a changing system load, the
+[paired comparison](paired-windows-pr.jsonl) ran a fresh copy of each
+compiler's output in alternating order 32 times per size. The complete
+images were identical. At 100 modules the old and new results were
+42.93 / 51.62 and 44.24 / 54.96 ms (+3.06%). At 1,000 they were
+50.66 / 59.94 and 52.31 / 64.22 ms (+3.25%). Both paired median
+changes are below 5%. The comparison includes executable launch time.
+
+Reproduce with a release compiler and a matching baseline compiler.
+
+~~~sh
+python tools/benchmark_modules.py klassic --phases --sizes 100 1000 --trials 5
+python tools/benchmark_modules.py klassic --session --sizes 100 1000 --trials 5
+python tools/benchmark_modules.py klassic --compare-images original-klassic --fresh-images --sizes 100 1000 --trials 32
+~~~
 
 ## Independent compilation and linking
 
@@ -229,9 +299,15 @@ exceeds the recheck's unchanged budget of 12.33 ms.
   archive. Its serialized interface includes exported signatures, types,
   constraints, extensions and instances. It also retains implementation
   trees for specialization.
-* The checked-unit key includes a function body and referenced scalar
-  signatures. A hit restores numeric facts and binding uses. Generic,
-  constrained and open-method functions still require a full check.
+* The checked-unit key includes a function body and referenced
+  signatures. Quantified variables use positions in that signature.
+  The checker binds them to fresh inference variables on reuse.
+  It restores numeric facts and binding uses, including explicit
+  parametric functions over lists and functions with written numeric
+  constraints. A different inferred constraint, an open method, a row
+  variable or a dependency on a concrete nominal layout can require a
+  fresh check. Tests shift the preceding declaration's type variables,
+  compare fresh output and then check an invalid generic body.
 * Native integer bodies retain machine text, local symbols, branches,
   control-flow events and relative debug records. The linker rebinds
   overflow exits to the current source. A single eligible change can

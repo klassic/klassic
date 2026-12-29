@@ -210,8 +210,10 @@ impl<'a> Linker<'a> {
         {
             return Ok((obj, true));
         }
-        let mut frame = Frame::default();
-        frame.function = true;
+        let mut frame = Frame {
+            function: true,
+            ..Default::default()
+        };
         frame.mark_tail(body);
         let mut roots = String::new();
         let mut signature = String::new();

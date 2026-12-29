@@ -99,7 +99,24 @@ fn strip_shebang(text: String) -> String {
 /// Stack for the thread that compiles; only the pages used are committed.
 const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
+// Keep both clock readings. Only the wall timestamp needs to cross the
+// process boundary. All intervals inside the compiler use a monotonic clock.
+struct Invocation {
+    entered: std::time::SystemTime,
+    start: std::time::Instant,
+}
+
+impl Invocation {
+    fn begin() -> Self {
+        Self {
+            entered: std::time::SystemTime::now(),
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let invocation = Invocation::begin();
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let command = match parse_command_line(&args) {
         Ok(command) => command,
@@ -109,12 +126,50 @@ fn main() -> ExitCode {
         }
     };
 
+    if command.config.build_options.session {
+        return build_session(command);
+    }
+    compile_command(command, invocation)
+}
+
+// A pipe owned by the editor, with no listening port. Each request starts a
+// new compiler thread (including fresh thread-local type environments) and
+// resolves the project and its dependencies again. Never accept a command
+// line or an entry path from the wire.
+fn build_session(command: ParsedCommand) -> ExitCode {
+    let mut output = io::stdout();
+    for line in io::stdin().lines() {
+        let Ok(line) = line else {
+            return ExitCode::FAILURE;
+        };
+        let response = match line.as_str() {
+            "build" => {
+                if compile_command(command.clone(), Invocation::begin()) == ExitCode::SUCCESS {
+                    "ok"
+                } else {
+                    "error"
+                }
+            }
+            "quit" => break,
+            _ => "invalid",
+        };
+        if writeln!(output, "{response}")
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn compile_command(command: ParsedCommand, invocation: Invocation) -> ExitCode {
     // The compiler recurses over the syntax tree, and the main thread's stack
     // is only 1 MiB on Windows, so compile on a thread of a known size.
     let compiler = std::thread::Builder::new()
         .name("klassic".to_string())
         .stack_size(COMPILER_STACK_BYTES)
-        .spawn(move || run(command));
+        .spawn(move || run(command, invocation));
     match compiler.map(|thread| thread.join()) {
         Ok(Ok(Ok(()))) => ExitCode::SUCCESS,
         Ok(Ok(Err(code))) => ExitCode::from(code),
@@ -127,7 +182,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: ParsedCommand) -> Result<(), u8> {
+fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
     // Every action but `targets` / `--version` compiles natively; the GC
     // options below apply to all of them.
     let build = command.action.compiles_natively();
@@ -231,11 +286,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
         print_final_value: false,
         keep_variables,
     };
-    let mut build_inputs = Vec::new();
+    let mut build_inputs = build_output::Inputs::default();
     let action = match command.action {
         RunAction::BuildProject { output, kind } => {
             let program = main_program()?;
-            build_inputs = program.project_files;
+            build_inputs.paths = program.project_files;
             let kind = match kind {
                 ProgramKind::Console => program.kind,
                 kind => kind,
@@ -296,7 +351,11 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             let user_modules: Vec<_> = found
                 .into_iter()
                 .map(|found| {
-                    build_inputs.push(found.file);
+                    #[cfg(windows)]
+                    if let Some(id) = found.id {
+                        build_inputs.modules.insert(found.file.clone(), id);
+                    }
+                    build_inputs.paths.push(found.file);
                     found.module
                 })
                 .collect();
@@ -326,10 +385,12 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
             }
             let writing = std::time::Instant::now();
             if input != Path::new("-") {
-                build_inputs.push(input);
+                build_inputs.paths.push(input);
             }
-            build_inputs.extend(packages::source_project_files(&build_inputs).map_err(report)?);
-            build_inputs.extend(
+            build_inputs
+                .paths
+                .extend(packages::source_project_files(&build_inputs.paths).map_err(report)?);
+            build_inputs.paths.extend(
                 klassic_native::embedded_paths(&name, &text, &user_modules).map_err(report)?,
             );
             if let Some(wasm) = command.config.build_options.wasm {
@@ -343,14 +404,17 @@ fn run(command: ParsedCommand) -> Result<(), u8> {
                 build_output::write(output, kind, target, bytes, build_inputs, options.jobs)?;
             }
             if options.timings {
+                let published = std::time::Instant::now();
+                let elapsed_ms = |t| published.duration_since(t).as_secs_f64() * 1000.0;
+                eprintln!("check and publish output: {:.3} ms", elapsed_ms(writing));
+                eprintln!("build including output: {:.3} ms", elapsed_ms(started));
                 eprintln!(
-                    "check and publish output: {:.3} ms",
-                    writing.elapsed().as_secs_f64() * 1000.0
+                    "driver through publication: {:.3} ms",
+                    elapsed_ms(invocation.start)
                 );
-                eprintln!(
-                    "build including output: {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
+                if let Ok(stamp) = invocation.entered.duration_since(std::time::UNIX_EPOCH) {
+                    eprintln!("driver entry (unix ns): {}", stamp.as_nanos());
+                }
             }
             Ok(())
         }

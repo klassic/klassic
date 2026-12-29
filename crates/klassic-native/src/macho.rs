@@ -853,6 +853,35 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     digest
 }
 
+pub(crate) fn text_start(image: &[u8]) -> Option<usize> {
+    let cmds = u32::from_le_bytes(image.get(20..24)?.try_into().ok()?);
+    Some(align_to(32 + u64::from(cmds), 16) as usize)
+}
+
+/// Refresh the page hashes after a layout-preserving incremental link.
+pub(crate) fn resign(image: &mut [u8]) -> Option<()> {
+    let cmds = u32::from_le_bytes(image.get(20..24)?.try_into().ok()?) as usize;
+    let last = 32 + cmds.checked_sub(CODE_SIGNATURE_COMMAND_SIZE as usize)?;
+    if image.get(last..last + 4)? != LC_CODE_SIGNATURE.to_le_bytes() {
+        return None;
+    }
+    let start = u32::from_le_bytes(image.get(last + 8..last + 12)?.try_into().ok()?) as usize;
+    let (file, signature) = image.split_at_mut_checked(start)?;
+    let directory = signature.get_mut(20..)?;
+    let offset = u32::from_be_bytes(directory.get(16..20)?.try_into().ok()?) as usize;
+    let hashes = directory.get_mut(offset..)?;
+    if hashes.len() != file.len().div_ceil(SIGN_PAGE_SIZE) * SHA256_SIZE {
+        return None;
+    }
+    for (page, hash) in file
+        .chunks(SIGN_PAGE_SIZE)
+        .zip(hashes.as_chunks_mut::<SHA256_SIZE>().0)
+    {
+        hash.copy_from_slice(&sha256(page));
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1346,33 +1375,4 @@ mod tests {
         let resolved = decode_adrp_add(&image, code_offset);
         assert_eq!(resolved, data_vmaddr + 8);
     }
-}
-
-pub(crate) fn text_start(image: &[u8]) -> Option<usize> {
-    let cmds = u32::from_le_bytes(image.get(20..24)?.try_into().ok()?);
-    Some(align_to(32 + u64::from(cmds), 16) as usize)
-}
-
-/// Refresh the page hashes after a layout-preserving incremental link.
-pub(crate) fn resign(image: &mut [u8]) -> Option<()> {
-    let cmds = u32::from_le_bytes(image.get(20..24)?.try_into().ok()?) as usize;
-    let last = 32 + cmds.checked_sub(CODE_SIGNATURE_COMMAND_SIZE as usize)?;
-    if image.get(last..last + 4)? != LC_CODE_SIGNATURE.to_le_bytes() {
-        return None;
-    }
-    let start = u32::from_le_bytes(image.get(last + 8..last + 12)?.try_into().ok()?) as usize;
-    let (file, signature) = image.split_at_mut_checked(start)?;
-    let directory = signature.get_mut(20..)?;
-    let offset = u32::from_be_bytes(directory.get(16..20)?.try_into().ok()?) as usize;
-    let hashes = directory.get_mut(offset..)?;
-    if hashes.len() != file.len().div_ceil(SIGN_PAGE_SIZE) * SHA256_SIZE {
-        return None;
-    }
-    for (page, hash) in file
-        .chunks(SIGN_PAGE_SIZE)
-        .zip(hashes.chunks_exact_mut(SHA256_SIZE))
-    {
-        hash.copy_from_slice(&sha256(page));
-    }
-    Some(())
 }

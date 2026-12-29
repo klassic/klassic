@@ -2636,14 +2636,21 @@ impl TypeChecker {
     /// Declare a function with type parameters or a `where` clause as what its
     /// signature says, if that leaves nothing open.
     fn predeclare_signature(&mut self, definition: &Expr) {
-        let Expr::DefDecl {
-            name,
-            details,
-            span,
-            ..
-        } = definition
-        else {
+        let Expr::DefDecl { name, .. } = definition else {
             return;
+        };
+        let Some(written) = self.written_signature(definition) else {
+            return;
+        };
+        self.declare_stored(name.clone(), false, &written);
+        if let Some(binding) = self.lookup(name) {
+            self.trusted_signatures.insert(binding.number, false);
+        }
+    }
+
+    fn written_signature(&mut self, definition: &Expr) -> Option<StoredType> {
+        let Expr::DefDecl { details, span, .. } = definition else {
+            return None;
         };
         let DefDetails {
             type_params,
@@ -2653,7 +2660,7 @@ impl TypeChecker {
             ..
         } = &**details
         else {
-            return;
+            return None;
         };
         let mut named = HashMap::default();
         for type_param in type_params {
@@ -2661,22 +2668,21 @@ impl TypeChecker {
         }
         let mut params = Vec::new();
         for annotation in param_annotations {
-            let Some(annotation) = annotation else {
-                return;
-            };
+            let annotation = annotation.as_ref()?;
             params.push(self.parse_annotation_with_named_vars(annotation, &mut named));
         }
         let result = self.parse_annotation_with_named_vars(return_annotation, &mut named);
         // An unknown class is reported at the definition.
         let Ok(constraints) = self.build_constraints(constraints, &mut named, *span) else {
-            return;
+            return None;
         };
         let ty = Type::Function(params, Box::new(result));
         let generalized = self.generalize_signature(&ty, &constraints);
-        self.declare(name.clone(), false, ty, generalized, constraints);
-        if let Some(binding) = self.lookup(name) {
-            self.trusted_signatures.insert(binding.number, false);
-        }
+        Some(StoredType {
+            ty,
+            generalized_vars: generalized,
+            constraints,
+        })
     }
 
     fn note_trust(&mut self, binding: &Binding) {

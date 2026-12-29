@@ -15,7 +15,7 @@ struct Body {
     reports: Vec<(usize, Span, Vec<usize>)>,
 }
 
-pub const NATIVE_LAYOUT: &str = "native-layout-1";
+pub const NATIVE_LAYOUT: &str = "native-layout-2";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Unit<T = Vec<u8>> {

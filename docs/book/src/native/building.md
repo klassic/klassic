@@ -166,13 +166,20 @@ creates threads or calls a system library needs a different host adapter.
 
 Use `klassic build --timings --explain-rebuild main.kl -o app` to report
 elapsed time through output writing and cache decisions on
-standard error. The timer starts before reading the entry file. On a source
-change the report compares the previous and current exported declarations.
+standard error. The build interval starts before reading the entry file.
+The driver interval starts on entry to the compiler, before argument
+parsing and thread creation. Both stop after publication. The driver
+entry timestamp (nanoseconds since the Unix epoch) lets a parent process
+measure the delay between requesting a process and reaching the driver.
+On a source change the report compares the previous and current exported declarations.
 A signature change requires checking type dependencies. A record or enum
 change can also affect data layout. In either case, the report lists
 individual decisions to reuse or generate code. A whole-image
-miss can still reuse parsed modules, type information for closed functions
-with explicit scalar signatures and relocatable Wasm functions. On native
+miss can still reuse parsed modules, checked functions and relocatable
+Wasm functions. The checker can reuse explicit generic signatures,
+including type parameters used in collection types and written
+constraints. It checks the body again when its type depends on an
+unresolved method, a changed signature or an inferred constraint. On native
 targets the compiler also caches closed integer functions. For a change
 inside one such function it can reuse the previous link layout if the
 frame, branches, debug locations and code size still match. Other edits
@@ -182,6 +189,22 @@ and Wasm function generation. Add `--no-cache` to bypass
 both reads and writes for this invocation. Run `klassic clean` to evict
 recognized build entries for all projects in the selected cache directory.
 It leaves the executables you built in place.
+
+### Repeated builds from an editor
+
+Start `klassic build --session main.kl -o app` with pipes for standard
+input and output. Send `build` followed by a newline for each build,
+including the first. Read one reply line before running the program.
+`ok` means the output is ready, `error` means the build failed and
+`invalid` means the request was unknown. Drain diagnostics on standard
+error concurrently. Send `quit` or close the input pipe to stop.
+The process exit status describes the session. Check each reply for the build result.
+
+Each request starts a new compiler thread. It reopens the project and
+the source files and validates the cache. A failed build leaves the
+session available for the next edit. Start a new session to change the
+compiler, its options, working directory or environment. Source code
+cannot come from standard input in this mode.
 
 Klassic keeps what it built. `klassic program.kl`, `build`, `check` and `test`
 compile a program again only if something changed: its text, a module it

@@ -110,6 +110,8 @@ impl<'a> Units<'a> {
         };
         if let Some((layout, true)) = entries.remove(&unit_key(klassic_native::NATIVE_LAYOUT, &[]))
             && warnings.is_empty()
+            // Check once when recording the layout, not for every relink.
+            && !input.windows(5).any(|word| matches!(word, b"proof" | b"macro"))
         {
             let key = self
                 .cache
@@ -279,11 +281,8 @@ impl Cache {
         let (module, previous) = changed?;
         if !old.is_empty()
             || !new.is_empty()
-            || [b"proof".as_slice(), b"macro"].iter().any(|word| {
-                [key, input]
-                    .iter()
-                    .any(|s| s.windows(word.len()).any(|w| w == *word))
-            })
+            || module.source.contains("proof")
+            || module.source.contains("macro")
         {
             return None;
         }

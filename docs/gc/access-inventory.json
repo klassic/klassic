@@ -28124,7 +28124,7 @@
       }
     },
     "crates/klassic-native/src/generator_object.rs": {
-      "sha256": "bec283ceae550ea9e7d2a362f58a12f3ccb7362ac9600ff23ee35eb3e6ef0a23",
+      "sha256": "327c6d3f95eae2db835da3587b6d0d1b31a351976eba543af3a61210e1aea724",
       "site_count": 7,
       "functions": {
         "compile_body": {
@@ -29589,7 +29589,7 @@
       }
     },
     "crates/klassic-native/src/macho.rs": {
-      "sha256": "db8c2e903a2d8acdddbccd3fab984be890e2eab7c06ccd198784b072038697d6",
+      "sha256": "60ea737b3a165e73e2578f39fb70af2533d16bf0fb220b65de7189a27ee28d32",
       "site_count": 21,
       "functions": {
         "name": {
@@ -29621,12 +29621,12 @@
         },
         "gc_macho_clock_fixture_has_real_import": {
           "blocking-boundary": [
-            903
+            932
           ]
         },
         "gc_macho_clock_executes_10000_monotonic_samples": {
           "blocking-boundary": [
-            919
+            948
           ]
         }
       }
