@@ -1072,7 +1072,12 @@ fn private_definitions_stay_in_their_module() {
             "alias.kl:3:9: `limit` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n\
              alias.kl:4:9: `calls` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
         ),
-        ("bare.kl", "bare.kl:2:9: undefined variable `forgotten`\n"),
+        // A reference to a private name cannot make an import useful.
+        (
+            "bare.kl",
+            "bare.kl:1:1: warning: nothing uses the import of `box`\n\
+             bare.kl:2:9: undefined variable `forgotten`\n",
+        ),
         (
             "path.kl",
             "path.kl:2:9: `clamp` is private to the module `box`. Put its declaration in `export { ... }` to make it public\n",
