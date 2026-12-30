@@ -47,7 +47,7 @@ jobs:
     outputs:
       tested: ${{ steps.tested.outputs.systems }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compare what is published with the version and the release notes
         if: env.PACKAGE_VERSION != 'dry-run'
         run: |
@@ -96,12 +96,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: ./.github/actions/cache-cargo
 
       - name: Install musl tools, and gdb for the tests
         run: sudo apt-get update && sudo apt-get install -y musl-tools clang gdb
@@ -127,7 +128,7 @@ jobs:
           "$bundle_dir/klassic" --gc-stress build "$bundle_dir/program.kl" -o "$bundle_dir/program"
           test "$("$bundle_dir/program")" = "42"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: klassic-*.tar.gz
@@ -141,12 +142,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: ./.github/actions/cache-cargo
 
       - name: Test
         if: ${{ !contains(needs.check.outputs.tested, 'macos') }}
@@ -166,7 +168,7 @@ jobs:
           tar xzf "klassic-${PACKAGE_VERSION}-aarch64-apple-darwin.tar.gz"
           test "$(./klassic -e 'println(42)' | head -1)" = "42"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: klassic-*.tar.gz
@@ -180,12 +182,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/cache-cargo
 
       - name: Test
         if: ${{ !contains(needs.check.outputs.tested, 'windows') }}
@@ -203,7 +206,7 @@ jobs:
           $printed = & "$env:RUNNER_TEMP\bundle\klassic.exe" -e 'println(42)' | Select-Object -First 1
           if ($printed -ne '42') { throw "klassic.exe printed '$printed'" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: klassic-*.zip
@@ -217,11 +220,13 @@ jobs:
         working-directory: editors/vscode
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
 
       - name: Package
         run: |
@@ -229,7 +234,7 @@ jobs:
           npm test
           npm run package -- --out klassic-vscode.vsix
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-vscode
           path: editors/vscode/klassic-vscode.vsix
@@ -246,9 +251,9 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           # Keep the distribution separate from versioned artwork in assets/.
@@ -283,9 +288,10 @@ jobs:
 
       - name: Attest where the files come from
         if: env.PACKAGE_VERSION != 'dry-run'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest@v4
         with:
           subject-path: target/release-assets/*
+          create-storage-record: false
 
       # A tag that is made with this token starts no workflow, so there is no
       # second run for it.
@@ -303,7 +309,7 @@ jobs:
 
       - name: Publish
         if: env.PACKAGE_VERSION != 'dry-run'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.PACKAGE_VERSION }}
           files: target/release-assets/*

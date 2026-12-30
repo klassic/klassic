@@ -28,15 +28,17 @@ jobs:
       MDBOOK: v0.4.40
       I18N_HELPERS: 0.3.5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+          cache: pip
+          cache-dependency-path: docs/book/requirements.txt
 
       - name: Keep mdbook-i18n-helpers
         id: helpers
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/helpers
           key: mdbook-i18n-helpers-${{ env.I18N_HELPERS }}-${{ runner.os }}
@@ -48,14 +50,25 @@ jobs:
           CFLAGS: -std=gnu17
         run: cargo install mdbook-i18n-helpers --locked --version "$I18N_HELPERS" --root "$HOME/helpers"
 
-      - name: Install mdBook and polib
+      - name: Cache mdBook
+        id: mdbook
+        uses: actions/cache@v6
+        with:
+          path: ~/mdbook/bin
+          key: mdbook-${{ runner.os }}-${{ runner.arch }}-${{ env.MDBOOK }}
+
+      - name: Download mdBook
+        if: steps.mdbook.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$HOME/bin"
+          mkdir -p "$HOME/mdbook/bin"
           curl -sSfL "https://github.com/rust-lang/mdBook/releases/download/$MDBOOK/mdbook-$MDBOOK-x86_64-unknown-linux-gnu.tar.gz" \
-            | tar -xz -C "$HOME/bin"
-          echo "$HOME/bin" >> "$GITHUB_PATH"
+            | tar -xz -C "$HOME/mdbook/bin"
+
+      - name: Configure the Book tools
+        run: |
+          echo "$HOME/mdbook/bin" >> "$GITHUB_PATH"
           echo "$HOME/helpers/bin" >> "$GITHUB_PATH"
-          pip install polib==1.2.0
+          python -m pip install -r docs/book/requirements.txt
 
       - name: Check the translations
         run: |
@@ -65,6 +78,7 @@ jobs:
       - name: Build the Book in all languages
         run: python3 tools/book.py build
 
+      - uses: ./.github/actions/cache-cargo
       - name: Add the texts for AI assistants
         run: |
           cargo build
@@ -72,7 +86,7 @@ jobs:
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: docs/book/book
 
@@ -92,4 +106,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

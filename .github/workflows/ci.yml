@@ -44,12 +44,16 @@ jobs:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      PLAYWRIGHT_VERSION: '1.66.1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/cache-cargo
+      - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: 'lts/*'
+          package-manager-cache: false
       - name: Build the shared compiler
         run: cargo build --locked --release --bin klassic
       - name: Check dependency invalidation and byte-identical linking
@@ -60,10 +64,18 @@ jobs:
           python3 tools/benchmark_modules.py target/release/klassic --session --sizes 100 --trials 5
       - name: Compare native, WASI and standalone Wasm execution
         run: python3 tools/test_wasm.py target/release/klassic
+      - name: Cache Playwright downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.npm/_cacache
+            ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Exercise the browser application on three engines
         run: |
-          npm install --prefix "$RUNNER_TEMP/browsers" playwright@1.66.1
-          node "$RUNNER_TEMP/browsers/node_modules/playwright/cli.js" install --with-deps chromium firefox webkit
+          npm install --prefer-offline --no-audit --no-fund --prefix "$RUNNER_TEMP/browsers" "playwright@$PLAYWRIGHT_VERSION"
+          # The test selects the runner's Chrome. Keep checking OS libraries on cache hits.
+          node "$RUNNER_TEMP/browsers/node_modules/playwright/cli.js" install --with-deps firefox webkit
           KLASSIC_CHROME=1 NODE_PATH="$RUNNER_TEMP/browsers/node_modules" node tools/test_browser.cjs target/release/klassic
 
   incremental-windows:
@@ -71,8 +83,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
       - name: Build the release compiler
         run: cargo build --locked --release --bin klassic
       - name: Measure command-line and session builds through publication
@@ -81,7 +94,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/benchmark_modules.py target/release/klassic.exe --session --sizes 100 1000 --trials 5 | Tee-Object -FilePath session.jsonl
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: incremental-windows
           path: |
@@ -93,8 +106,9 @@ jobs:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
       - name: Check GC trace analysis
         run: python3 -B docs/gc/repro/test_gc_samples.py
       - name: Check generational schedules
@@ -114,8 +128,9 @@ jobs:
       matrix:
         sanitizer: ['address,undefined', 'thread']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
       - name: Check the concurrent reference fixtures
         shell: bash
         env:
@@ -150,8 +165,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
       - name: Build compiler
         run: cargo build --release
       - name: Measure native collector
@@ -188,7 +204,7 @@ jobs:
           --cell shared --cell stall-burst --cell live-medium --compare-legacy
       - name: Upload GC performance traces
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gc-performance-${{ runner.os }}-${{ runner.arch }}
           path: |
@@ -214,8 +230,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 24
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
       - name: Build both compilers
         env:
           GC_BASELINE: ${{ inputs.gc_baseline }}
@@ -237,7 +254,7 @@ jobs:
             --baseline "$RUNNER_TEMP/klassic-gc-baseline/target/release/klassic"
       - name: Upload GC comparison traces
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gc-performance-comparison-${{ runner.os }}-${{ runner.arch }}
           path: |
@@ -251,10 +268,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
 
       - name: Check formatting
         run: cargo fmt --check
@@ -262,7 +280,7 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --all-features -- -D warnings
 
-      - name: Install gdb for tests/debugger.rs
+      - name: Refresh apt metadata for this job and install gdb for tests/debugger.rs
         run: sudo apt-get update && sudo apt-get install -y gdb
 
       - name: Test
@@ -274,7 +292,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
-          sudo apt-get update
           sudo apt-get install -y postgresql mysql-server redis-server
           cargo test --test postgres --test mysql --test redis -- --include-ignored
 
@@ -289,13 +306,12 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
           xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
@@ -316,7 +332,7 @@ jobs:
         id: source
         shell: bash
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tested-linux-x64-${{ steps.source.outputs.tree }}
           path: Cargo.toml
@@ -335,10 +351,12 @@ jobs:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
       - run: npm ci
       - run: npm test
       - run: npm run package
@@ -348,10 +366,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
 
       - name: Show runner architecture
         run: uname -m  # must be arm64; the aarch64 backend executes here
@@ -366,7 +385,7 @@ jobs:
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
@@ -392,7 +411,7 @@ jobs:
         id: source
         shell: bash
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tested-macos-${{ steps.source.outputs.tree }}
           path: Cargo.toml
@@ -405,12 +424,13 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
 
-      - name: Install gdb for tests/debugger.rs
+      - name: Refresh apt metadata for this job and install gdb for tests/debugger.rs
         run: sudo apt-get update && sudo apt-get install -y gdb
 
       - name: Test
@@ -422,7 +442,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
-          sudo apt-get update
           sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
           xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
 
@@ -438,7 +457,7 @@ jobs:
         id: source
         shell: bash
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tested-linux-arm64-${{ steps.source.outputs.tree }}
           path: Cargo.toml
@@ -453,10 +472,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
 
       - name: Check Unicode Shell shortcuts
         run: cargo test --locked --test windows
@@ -468,7 +488,7 @@ jobs:
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
@@ -486,7 +506,7 @@ jobs:
         id: source
         shell: bash
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tested-windows-${{ steps.source.outputs.tree }}
           path: Cargo.toml
@@ -517,10 +537,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
 
       - name: Build klassic
         run: cargo build
@@ -666,13 +687,13 @@ jobs:
           PY
 
       - name: Upload Windows cross-exec bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cross-exec-windows
           path: cross-exec-out/windows
 
       - name: Upload macOS cross-exec bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cross-exec-macos
           path: cross-exec-out/macos
@@ -683,7 +704,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Download cross-exec bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cross-exec-windows
           path: cross-exec-out
@@ -740,7 +761,7 @@ jobs:
         run: uname -m  # must be arm64; the Mach-O binaries here are arm64
 
       - name: Download cross-exec bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cross-exec-macos
           path: cross-exec-out

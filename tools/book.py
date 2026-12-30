@@ -23,7 +23,7 @@ In languages without spaces between words, emphasis is `**strong**`: mdBook does
 not recognize the other kind inside a word.
 
 Needs mdbook, mdbook-i18n-helpers (`cargo install`) and polib (`pip install`);
-.github/workflows/docs.yml has the versions.
+.github/workflows/docs.yml and docs/book/requirements.txt pin the versions.
 """
 
 import argparse
