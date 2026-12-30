@@ -706,3 +706,12 @@ fn patch_relocations(
         object.text[reloc.pos..reloc.pos + 4].copy_from_slice(&value.to_le_bytes());
     }
 }
+
+pub(crate) fn text_start(image: &[u8]) -> Option<usize> {
+    let start =
+        (DOS_HEADER_SIZE + PE_SIGNATURE_SIZE + COFF_HEADER_SIZE + OPTIONAL_HEADER_SIZE) as usize;
+    if image.get(start..start + 5)? != b".text" {
+        return None;
+    }
+    Some(u32::from_le_bytes(image.get(start + 20..start + 24)?.try_into().ok()?) as usize)
+}

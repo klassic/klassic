@@ -65,7 +65,7 @@ pub(crate) enum Event {
 pub(crate) struct FlowLog {
     pub(crate) on: bool,
     /// There are hundreds of thousands, so both are kept small.
-    events: Vec<(u32, Event)>,
+    pub(crate) events: Vec<(u32, Event)>,
     /// How often a label was bound or code taken back so far, noted also when
     /// the log is not `on`.
     pub(crate) labels: usize,

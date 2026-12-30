@@ -306,3 +306,478 @@ fn what_an_import_brings_is_left_out_unless_used() {
         );
     }
 }
+
+#[test]
+fn build_controls_report_reuse_and_clean_only_cache_entries() {
+    let project = Project::new("controls");
+    project.write("main.kl", "println(42)");
+    let build = [
+        "build",
+        "--timings",
+        "--explain-rebuild",
+        "main.kl",
+        "-o",
+        "out.exe",
+    ];
+    for reason in ["whole-program cache miss", "whole-program cache hit"] {
+        let (status, _, report) = project.run(&build);
+        assert_eq!(status, Some(0), "{report}");
+        assert!(
+            report.contains(reason) && report.contains("build including output"),
+            "{report}"
+        );
+    }
+    let unrelated = project.cache.join("notes");
+    fs::write(&unrelated, "keep").unwrap();
+    assert_eq!(project.run(&["clean"]), printed(""));
+    assert_eq!(project.entries(), vec![unrelated.clone()]);
+    let mut uncached = build.to_vec();
+    uncached.push("--no-cache");
+    let (status, _, report) = project.run(&uncached);
+    assert_eq!(status, Some(0), "{report}");
+    assert!(report.contains("--no-cache"));
+    assert_eq!(project.entries(), vec![unrelated]);
+}
+
+#[test]
+fn unchanged_module_reuses_relative_spans_in_both_backends() {
+    let project = Project::new("module-reuse");
+    project.write("main.kl", "import a\nimport b\nprintln(second(first(4)))\n");
+    project.write("a.kl", "module a\nexport def first(x: Int): Int = x * 2\n");
+    project.write("b.kl", "module b\nexport def second(x: Int): Int = x + 1\n");
+    let build = [
+        "build",
+        "--jobs",
+        "1",
+        "--explain-rebuild",
+        "main.kl",
+        "-o",
+        "app.exe",
+    ];
+    let (status, _, log) = project.run(&build);
+    assert_eq!(status, Some(0), "{log}");
+    assert!(log.contains("parse b"), "{log}");
+    project.write(
+        "a.kl",
+        "module a\nexport def first(x: Int): Int = x * 22 + 1000\n",
+    );
+    for target in [None, Some("wasm32-wasip1")] {
+        let mut args = build.to_vec();
+        args[2] = "4";
+        if let Some(name) = target {
+            args.extend(["--target", name]);
+        }
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(log.contains("reuse syntax b"), "{log}");
+        if target.is_none() {
+            assert!(
+                log.contains("interface a: source changed, exported signatures unchanged"),
+                "{log}"
+            );
+        }
+        let file = project.root.join("app.exe");
+        let cached = fs::read(&file).unwrap();
+        args.push("--no-cache");
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{log}");
+        assert_eq!(cached, fs::read(file).unwrap());
+    }
+}
+
+#[test]
+fn wasm_objects_are_relocated_when_earlier_functions_change() {
+    let project = Project::new("relocate-wasm");
+    project.write(
+        "main.kl",
+        "import a\nimport b\nprintln(first())\nprintln(second())\n",
+    );
+    project.write("a.kl", "module a\nexport def first(): String = \"short\"\n");
+    project.write(
+        "b.kl",
+        "module b\nexport def second(): String = \"still here\"\n",
+    );
+    let mut args = vec![
+        "build",
+        "--explain-rebuild",
+        "--target",
+        "wasm32-wasip1",
+        "main.kl",
+        "-o",
+        "out.wasm",
+    ];
+    let (status, _, log) = project.run(&args);
+    assert_eq!(status, Some(0), "{log}");
+    assert!(log.contains("emit Wasm object"), "{log}");
+    project.write(
+        "a.kl",
+        "module a\nexport def first(): String = \"different size\"\n",
+    );
+    let (status, _, log) = project.run(&args);
+    assert_eq!(status, Some(0), "{log}");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("reuse Wasm object") && line.contains("second")),
+        "{log}"
+    );
+    let path = project.root.join("out.wasm");
+    let incremental = fs::read(&path).unwrap();
+    args.push("--no-cache");
+    assert_eq!(project.run(&args).0, Some(0));
+    assert_eq!(incremental, fs::read(path).unwrap());
+    project.write(
+        "a.kl",
+        "module a\nexport def first(x: Int): String = x.toString()\n",
+    );
+    args.pop();
+    let cached = project.run(&args);
+    args.push("--no-cache");
+    let clean = project.run(&args);
+    assert_eq!(cached.0, Some(1));
+    assert_eq!(clean.0, Some(1));
+    let diagnostic = |log: &str| {
+        log.lines()
+            .skip_while(|line| !line.starts_with("main.kl:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let expected = diagnostic(&clean.2);
+    assert!(!expected.is_empty(), "{}", clean.2);
+    assert_eq!(diagnostic(&cached.2), expected);
+}
+
+#[test]
+fn native_objects_relocate_across_source_offsets_and_report_blocks() {
+    for target in [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let project = Project::new(target);
+        project.write(
+            "main.kl",
+            "import left\nimport right\nprintln(rightValue(leftValue(4)))\n",
+        );
+        let module = |name: &str, delta: &str| {
+            format!(
+                "module {name}\ndef step(n: Int): Int = {{\nmutable x = n\n{}x\n}}\nexport def {name}Value(x: Int): Int = step(x)\n",
+                format!("x += {delta}\n").repeat(60)
+            )
+        };
+        project.write("left.kl", &module("left", "1"));
+        project.write("right.kl", &module("right", "2"));
+        let mut args = vec![
+            "build",
+            "--explain-rebuild",
+            "--target",
+            target,
+            "main.kl",
+            "-o",
+            "out.exe",
+        ];
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{target}: {log}");
+        let path = project.root.join("out.exe");
+        for (edit, workers) in [("3", "1"), ("4", "4")] {
+            project.write("left.kl", &module("left", edit));
+            let mut incremental_args = args.clone();
+            incremental_args.extend(["--jobs", workers]);
+            let (status, _, log) = project.run(&incremental_args);
+            assert_eq!(status, Some(0), "{target}: {log}");
+            assert!(log.contains("reuse linked layout"), "{target}: {log}");
+            let incremental = fs::read(&path).unwrap();
+            args.push("--no-cache");
+            assert_eq!(project.run(&args).0, Some(0));
+            args.pop();
+            assert!(incremental == fs::read(&path).unwrap(), "{target}");
+        }
+        project.write("left.kl", &module("left", "z"));
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(1), "{target}: {log}");
+        assert!(!log.contains("reuse linked layout"));
+        project.write("left.kl", &module("left", "100 - 12"));
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{target}: {log}");
+        assert!(
+            log.contains("reuse native object __mod_right__step"),
+            "{target}: {log}"
+        );
+        assert!(
+            log.contains("reuse checked function __mod_left__leftValue"),
+            "{target}: {log}"
+        );
+        assert!(
+            log.contains("emit native object __mod_left__step"),
+            "{target}: {log}"
+        );
+        let path = project.root.join("out.exe");
+        let built = fs::read(&path).unwrap();
+        args.push("--no-cache");
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{target}: {log}");
+        let clean = fs::read(path).unwrap();
+        assert!(
+            built == clean,
+            "{target}: first difference at {:?}",
+            built.iter().zip(&clean).position(|(a, b)| a != b)
+        );
+    }
+}
+
+#[test]
+fn standard_units_are_shared_across_entry_points() {
+    let project = Project::new("stdlib-units");
+    for (name, n) in [("first.kl", 4), ("other.kl", 7)] {
+        project.write(name, &format!("import std.list\nprintln(range(0, {n}))\n"));
+        let mut args = vec![
+            "build",
+            "--target",
+            "wasm32-wasip1",
+            "--explain-rebuild",
+            name,
+            "-o",
+            "app.wasm",
+        ];
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{log}");
+        if n == 7 {
+            assert!(log.contains("reuse syntax <stdlib std.list>"), "{log}");
+            assert!(log.contains("reuse Wasm object __mod_std_list"), "{log}");
+        }
+        let path = project.root.join("app.wasm");
+        let bytes = fs::read(&path).unwrap();
+        args.push("--no-cache");
+        assert_eq!(project.run(&args).0, Some(0));
+        assert!(bytes == fs::read(path).unwrap());
+    }
+}
+
+#[test]
+fn parallel_wasm_units_link_and_report_in_source_independent_order() {
+    let project = Project::new("parallel-wasm");
+    project.write("main.kl", "import foo\nimport bar\nprintln(a(42) + b(5))\n");
+    for (module, name) in [("foo", "a"), ("bar", "b")] {
+        project.write(
+            &format!("{module}.kl"),
+            &format!("module {module}\nexport def {name}(n: Int): String = \"{module}#{{n}}\"\n"),
+        );
+    }
+    let run = |workers| {
+        let (status, _, log) = project.run(&[
+            "build",
+            "--jobs",
+            workers,
+            "--target",
+            "wasm32-wasip1",
+            "--no-cache",
+            "--explain-rebuild",
+            "main.kl",
+            "-o",
+            "app.wasm",
+        ]);
+        assert_eq!(status, Some(0), "{log}");
+        (fs::read(project.root.join("app.wasm")).unwrap(), log)
+    };
+    let (serial, single_log) = run("1");
+    let (parallel, parallel_log) = run("4");
+    assert_eq!(single_log, parallel_log);
+    assert!(serial == parallel);
+}
+
+#[test]
+fn changing_a_public_signature_reuses_unrelated_units() {
+    let project = Project::new("independent-api");
+    project.write(
+        "main.kl",
+        "import left\nimport right\nprintln(a(42) + b(5))\n",
+    );
+    project.write(
+        "right.kl",
+        // A small arithmetic function is inlined into the entry and has
+        // no standalone machine object to reuse.
+        &format!(
+            "module right\nexport def b(n: Int): Int = {{\nmutable x = n\n{}x\n}}\n",
+            "x += 1\n".repeat(60)
+        ),
+    );
+    for (target, object) in [
+        ("linux-x86_64", "native"),
+        ("wasm32-wasip1", "Wasm"),
+        ("wasm32-unknown-unknown", "Wasm"),
+    ] {
+        let run = |flags: &[&str]| {
+            let args = [
+                "build",
+                "--target",
+                target,
+                "--explain-rebuild",
+                "main.kl",
+                "-o",
+                "app",
+            ];
+            let (status, _, log) = project.run(&[&args[..], flags].concat());
+            assert_eq!(status, Some(0), "{log}");
+            (fs::read(project.root.join("app")).unwrap(), log)
+        };
+        project.write(
+            "left.kl",
+            "module left\nexport def a(n: Int): Int = n + 1\n",
+        );
+        run(&[]);
+        project.write(
+            "left.kl",
+            "module left\nexport def a(n: Int, offset: Int = 3): Int = n + offset\n",
+        );
+        let (linked, log) = run(&[]);
+        assert!(log.contains("reuse syntax right"), "{log}");
+        assert!(log.contains("interface left: public API changed"), "{log}");
+        assert!(
+            log.contains("reuse checked function __mod_right__b"),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("reuse {object} object __mod_right__b")),
+            "{log}"
+        );
+        assert!(
+            !log.contains(&format!("emit {object} object __mod_right__b")),
+            "{log}"
+        );
+        assert!(linked == run(&["--no-cache"]).0);
+    }
+}
+
+#[test]
+fn build_sessions_recheck_the_project_after_errors_and_recover() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let project = Project::new(&format!("session-{target}"));
+        let args = ["build", "--target", target, "main.kl", "-o", "app"];
+        project.write("main.kl", "import part\nprintln(value(2))\n");
+        project.write(
+            "part.kl",
+            "module part\nexport def value(n: Int): Int = n + 1\n",
+        );
+        let mut child = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .args(args)
+            .arg("--session")
+            .env("KLASSIC_CACHE", &project.cache)
+            .current_dir(&project.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut request = |command, expected| {
+            writeln!(input, "{command}").unwrap();
+            let mut response = String::new();
+            reader.read_line(&mut response).unwrap();
+            assert_eq!(response.trim(), expected);
+        };
+        let artifact = || fs::read(project.root.join("app")).unwrap();
+        request("build", "ok");
+        let before = artifact();
+        request("clean", "invalid");
+        request("build", "ok");
+        assert!(before == artifact());
+        project.write("part.kl", "module part\nexport def value(): Int = 1\n");
+        request("build", "error");
+        assert!(before == artifact());
+        project.write(
+            "part.kl",
+            "module part\nexport def value(n: Int): Int = n + 2\n",
+        );
+        request("build", "ok");
+        let after = artifact();
+        assert!(after != before);
+        drop(input);
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("main.kl:"));
+        assert_eq!(
+            project.run(&[&args[..], &["--no-cache"]].concat()).0,
+            Some(0)
+        );
+        assert!(after == artifact());
+    }
+}
+
+#[test]
+fn staged_output_cannot_replace_an_input_in_a_wide_build() {
+    let project = Project::new("wide-alias");
+    let mut main = String::new();
+    for i in 0..24 {
+        main.push_str(&format!("import part{i}\n"));
+        project.write(
+            &format!("part{i}.kl"),
+            &format!("module part{i}\nexport def f{i}(): Int = {i}\n"),
+        );
+    }
+    main.push_str("println(f0())\n");
+    project.write("main.kl", &main);
+    let input = project.root.join("part19.kl");
+    let before = fs::read(&input).unwrap();
+    let output = project.root.join("app");
+    fs::hard_link(&input, &output).unwrap();
+    for workers in ["1", "4"] {
+        let (status, _, err) = project.run(&["build", "--jobs", workers, "main.kl", "-o", "app"]);
+        assert_eq!(status, Some(1), "{err}");
+        assert!(err.contains("refusing to overwrite build input"), "{err}");
+        assert_eq!(fs::read(&input).unwrap(), before);
+        assert_eq!(fs::read(&output).unwrap(), before);
+        assert!(!fs::read_dir(&project.root).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".klassic-build")
+        }));
+    }
+}
+
+#[test]
+fn checked_type_parameters_survive_a_shift_in_inference_variables() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let project = Project::new(&format!("generics-{target}"));
+        project.write("main.kl", "import early\nimport later\nprintln(pick(true, start(3), 9))\nprintln(pick(false, \"a\", \"b\"))\nprintln(keep([3, 4]))\nprintln(decrease(10, 2))\n");
+        project.write(
+            "early.kl",
+            "module early\nexport def start(n: Int): Int = n + 1\n",
+        );
+        let later = "module later\nexport {\n  def pick<a>(flag: Boolean, yes: a, no: a): a = if(flag) yes else no\n  def keep<t>(xs: List<t>): List<t> = xs\n  def decrease<a>(x: a, y: a): a where Num<a> = x - y\n}\n";
+        project.write("later.kl", later);
+        let run = |option: &str| {
+            project.run(&[
+                "build", option, "--target", target, "main.kl", "-o", "program",
+            ])
+        };
+        let (status, _, log) = run("--explain-rebuild");
+        assert_eq!(status, Some(0), "{log}");
+        project.write("early.kl", "module early\ndef identity<a>(v: a): a = v\nexport def start(n: Int, offset: Int = 2): Int = identity(n) + offset\n");
+        let (status, _, log) = run("--explain-rebuild");
+        assert_eq!(status, Some(0), "{log}");
+        for name in ["pick", "keep", "decrease"] {
+            assert!(
+                log.contains(&format!("reuse checked function __mod_later__{name}")),
+                "{log}"
+            );
+        }
+        let file = project.root.join("program");
+        let linked = fs::read(&file).unwrap();
+        let (status, _, log) = run("--no-cache");
+        assert_eq!(status, Some(0), "{log}");
+        assert!(linked == fs::read(&file).unwrap(), "{target}");
+        project.write("later.kl", &later.replace("else no", "else 42"));
+        let (status, _, diagnostic) = run("--no-cache");
+        assert_eq!(status, Some(1), "{diagnostic}");
+        assert_eq!(
+            project
+                .run(&["build", "--target", target, "main.kl", "-o", "program"])
+                .2,
+            diagnostic
+        );
+    }
+}

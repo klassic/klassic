@@ -1,0 +1,12 @@
+[package]
+name = "klassic-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+klassic-span = { path = "../klassic-span" }
+klassic-syntax = { path = "../klassic-syntax" }
+wat = { version = "1.240", default-features = false }

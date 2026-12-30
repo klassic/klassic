@@ -37,7 +37,7 @@ enum GenericVar {
     Row(u32),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 enum Type {
     Int8,
     Int16,
@@ -437,7 +437,7 @@ struct TypeChecker {
 }
 
 /// One reference to a function-typed name, at its instantiated type.
-#[derive(Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct RecordedUse {
     enclosing_def: Option<String>,
     name: String,
@@ -693,6 +693,7 @@ pub fn builtin_names() -> HashSet<String> {
 
 mod again;
 mod builtin_docs;
+mod units;
 pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
 mod check_order;
 mod checked;
@@ -2181,15 +2182,38 @@ impl TypeChecker {
     }
 
     fn infer_program(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
-        let checked = self.infer_all(expr).map_err(|mut error| {
-            signatures::explain_counts(expr, &mut error);
-            error
-        })?;
+        self.infer_cached(expr, None, false)
+    }
+
+    fn infer_cached(
+        &mut self,
+        expr: &Expr,
+        store: Option<&dyn klassic_syntax::ModuleStore>,
+        explain: bool,
+    ) -> Result<Type, Diagnostic> {
+        let mut saved = Vec::new();
+        let checked = self
+            .infer_all(expr, store, explain, &mut saved)
+            .map_err(|mut error| {
+                signatures::explain_counts(expr, &mut error);
+                error
+            })?;
         self.reject_growing_types(expr)?;
+        if let Some(store) = store {
+            for (kind, key, bytes) in saved {
+                store.write(kind, &key, &bytes);
+            }
+        }
         Ok(checked)
     }
 
-    fn infer_all(&mut self, expr: &Expr) -> Result<Type, Diagnostic> {
+    fn infer_all(
+        &mut self,
+        expr: &Expr,
+        store: Option<&dyn klassic_syntax::ModuleStore>,
+        explain: bool,
+        saved: &mut Vec<units::Saved>,
+    ) -> Result<Type, Diagnostic> {
         self.private_methods = private_methods::PrivateMethods::of(expr);
         self.top_level_scopes = self.scopes.len();
         self.predeclare_classes(match expr {
@@ -2230,6 +2254,18 @@ impl TypeChecker {
                     if self.earlier.is_some() && self.is_known(position, expression, &order) {
                         continue;
                     }
+                    let candidate = store.and_then(|store| {
+                        self.candidate(expression, &order, position)
+                            .map(|c| (store, c))
+                    });
+                    if let Some((store, ref candidate)) = candidate
+                        && self.restore_checked(expression, candidate, store, explain)
+                    {
+                        if position + 1 == expressions.len() {
+                            last = Type::Unit;
+                        }
+                        continue;
+                    }
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
@@ -2244,6 +2280,12 @@ impl TypeChecker {
                     }
                     match result {
                         Ok(ty) => {
+                            if let Some((_, candidate)) = candidate
+                                && let Some(entry) =
+                                    self.save_checked(expression, candidate, explain)
+                            {
+                                saved.push(entry);
+                            }
                             if position + 1 == expressions.len() {
                                 last = ty;
                             }
@@ -2594,14 +2636,21 @@ impl TypeChecker {
     /// Declare a function with type parameters or a `where` clause as what its
     /// signature says, if that leaves nothing open.
     fn predeclare_signature(&mut self, definition: &Expr) {
-        let Expr::DefDecl {
-            name,
-            details,
-            span,
-            ..
-        } = definition
-        else {
+        let Expr::DefDecl { name, .. } = definition else {
             return;
+        };
+        let Some(written) = self.written_signature(definition) else {
+            return;
+        };
+        self.declare_stored(name.clone(), false, &written);
+        if let Some(binding) = self.lookup(name) {
+            self.trusted_signatures.insert(binding.number, false);
+        }
+    }
+
+    fn written_signature(&mut self, definition: &Expr) -> Option<StoredType> {
+        let Expr::DefDecl { details, span, .. } = definition else {
+            return None;
         };
         let DefDetails {
             type_params,
@@ -2611,7 +2660,7 @@ impl TypeChecker {
             ..
         } = &**details
         else {
-            return;
+            return None;
         };
         let mut named = HashMap::default();
         for type_param in type_params {
@@ -2619,22 +2668,21 @@ impl TypeChecker {
         }
         let mut params = Vec::new();
         for annotation in param_annotations {
-            let Some(annotation) = annotation else {
-                return;
-            };
+            let annotation = annotation.as_ref()?;
             params.push(self.parse_annotation_with_named_vars(annotation, &mut named));
         }
         let result = self.parse_annotation_with_named_vars(return_annotation, &mut named);
         // An unknown class is reported at the definition.
         let Ok(constraints) = self.build_constraints(constraints, &mut named, *span) else {
-            return;
+            return None;
         };
         let ty = Type::Function(params, Box::new(result));
         let generalized = self.generalize_signature(&ty, &constraints);
-        self.declare(name.clone(), false, ty, generalized, constraints);
-        if let Some(binding) = self.lookup(name) {
-            self.trusted_signatures.insert(binding.number, false);
-        }
+        Some(StoredType {
+            ty,
+            generalized_vars: generalized,
+            constraints,
+        })
     }
 
     fn note_trust(&mut self, binding: &Binding) {

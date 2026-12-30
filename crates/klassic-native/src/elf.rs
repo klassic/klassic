@@ -467,3 +467,8 @@ pub(super) fn write_arm64_executable(
     }
     bytes
 }
+
+pub(crate) fn text_start(image: &[u8]) -> Option<usize> {
+    let entry = u64::from_le_bytes(image.get(24..32)?.try_into().ok()?);
+    usize::try_from(entry.checked_sub(ARM64_BASE)?).ok()
+}

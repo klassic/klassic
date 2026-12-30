@@ -1,0 +1,6 @@
+{"target": "native", "modules": 100, "unrelated_recompiled": 0, "verified_reuse_records": 396, "identical": true}
+{"target": "wasm32-wasip1", "modules": 100, "unrelated_recompiled": 0, "verified_reuse_records": 495, "identical": true}
+{"target": "wasm32-unknown-unknown", "modules": 100, "unrelated_recompiled": 0, "verified_reuse_records": 495, "identical": true}
+{"target": "native", "modules": 1000, "unrelated_recompiled": 0, "verified_reuse_records": 3996, "identical": true}
+{"target": "wasm32-wasip1", "modules": 1000, "unrelated_recompiled": 0, "verified_reuse_records": 4995, "identical": true}
+{"target": "wasm32-unknown-unknown", "modules": 1000, "unrelated_recompiled": 0, "verified_reuse_records": 4995, "identical": true}

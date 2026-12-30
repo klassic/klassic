@@ -37,13 +37,16 @@ use klassic_runtime::{
 use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{
     DefDetails, Expr, MODULE_PREFIX, MatchArm, Pattern, StringPart, TypeAnnotation, module_ending,
-    parse_source, parse_source_at, with_written_names,
+    parse_source, with_written_names,
 };
 use klassic_types::proof::{ProofConfig, analyze_proofs};
 use klassic_types::{CheckedProgram, arrange_method_calls, typecheck_program_isolated_typed};
 
+pub use klassic_wasm::WasmTarget;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NativeCompilerConfig {
+    pub wasm: Option<WasmTarget>,
     pub target: NativeTarget,
     pub deny_trust: bool,
     pub warn_trust: bool,
@@ -622,6 +625,9 @@ pub fn compile_source_to_elf(
     compile_source_for_target(name, text, config)
 }
 
+mod artifacts;
+mod interface;
+pub use artifacts::{BuildSession, ModuleStore};
 mod arguments;
 mod builtin_helpers;
 mod cipher_instructions;
@@ -655,6 +661,7 @@ mod own_names;
 mod owned_tables;
 
 mod generator;
+pub use generator::generator_object::{NATIVE_LAYOUT, NativePatch, prepare_relink};
 #[allow(clippy::result_large_err)]
 mod generic_lambdas;
 mod machine;
@@ -719,6 +726,7 @@ pub fn compile_source_for_target(
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: "",
         user: text,
@@ -797,6 +805,7 @@ fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec
 /// What is compiled, as it was written.
 #[derive(Clone, Copy)]
 struct ProgramTexts<'a> {
+    session: BuildSession<'a>,
     name: &'a str,
     prelude: &'a str,
     user: &'a str,
@@ -858,6 +867,7 @@ pub fn compile_source_with_prelude_and_modules_for_target(
     config: NativeCompilerConfig,
 ) -> Result<Vec<u8>, NativeCompileError> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: prelude_text,
         user: user_text,
@@ -876,7 +886,27 @@ pub fn compile_program(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> (Result<Vec<u8>, NativeCompileError>, Vec<NativeCompileError>) {
+    compile_program_in(
+        name,
+        prelude_text,
+        user_text,
+        user_modules,
+        config,
+        Default::default(),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+pub fn compile_program_in(
+    name: &str,
+    prelude_text: &str,
+    user_text: &str,
+    user_modules: &[UserModuleSource],
+    config: NativeCompilerConfig,
+    session: BuildSession<'_>,
+) -> (Result<Vec<u8>, NativeCompileError>, Vec<NativeCompileError>) {
     let program = ProgramTexts {
+        session,
         name,
         prelude: prelude_text,
         user: user_text,
@@ -897,6 +927,7 @@ pub fn compile_with_coverage(
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, Vec<Probe>), NativeCompileError> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: prelude_text,
         user: user_text,
@@ -918,6 +949,7 @@ pub fn compile_with_profile(
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, Vec<ProfiledPlace>), NativeCompileError> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: prelude_text,
         user: user_text,
@@ -942,6 +974,7 @@ pub fn compile_source_with_prelude_and_modules_typed(
     config: NativeCompilerConfig,
 ) -> Result<(Vec<u8>, String), NativeCompileError> {
     let program = ProgramTexts {
+        session: Default::default(),
         name,
         prelude: prelude_text,
         user: user_text,
@@ -1079,6 +1112,7 @@ struct Parsed {
 #[derive(Clone)]
 struct ParsedModule {
     path: String,
+    interface: Option<std::sync::Arc<interface::Interface>>,
     /// Where its spans start.
     base: usize,
     parsed: Result<Expr, Diagnostic>,
@@ -1096,6 +1130,7 @@ fn parse_modules(
     user_modules: &[UserModuleSource],
     view: &mut UserSourceView,
     known: Option<Vec<ParsedModule>>,
+    session: BuildSession<'_>,
 ) -> Vec<ParsedModule> {
     let files: Vec<(SourceFile, usize)> = user_modules
         .iter()
@@ -1114,11 +1149,16 @@ fn parse_modules(
         while let Some((file, base)) =
             files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         {
-            parsed.push(ParsedModule {
-                path: file.name().to_owned(),
-                base: *base,
-                parsed: parse_source_at(file, *base),
-            });
+            let (tree, interface, hit) = session.parse(file, *base, file.name());
+            parsed.push((
+                hit,
+                ParsedModule {
+                    path: file.name().to_owned(),
+                    base: *base,
+                    parsed: tree,
+                    interface,
+                },
+            ));
         }
         parsed
     };
@@ -1127,7 +1167,12 @@ fn parse_modules(
         0
     } else {
         let processors = std::thread::available_parallelism().map_or(1, usize::from);
-        processors.min(8).min(files.len()) - 1
+        session
+            .jobs
+            .unwrap_or(processors.min(8))
+            .clamp(1, 64)
+            .min(files.len())
+            .saturating_sub(1)
     };
     let mut modules = std::thread::scope(|scope| {
         // Without the threads the work is done here all the same.
@@ -1148,8 +1193,17 @@ fn parse_modules(
         }
         modules
     });
-    modules.sort_by_key(|module| module.base);
+    modules.sort_by_key(|(_, module)| module.base);
     modules
+        .into_iter()
+        .map(|(hit, module)| {
+            session.report(&module.path, hit);
+            if let Some(api) = &module.interface {
+                session.record_interface(api, hit);
+            }
+            module
+        })
+        .collect()
 }
 
 /// Parse the program with everything it imports, and give names and
@@ -1167,7 +1221,7 @@ fn resolve_program(
         source,
         view,
         user_modules,
-        (attempt.taken, &mut *attempt.parsed),
+        (attempt.taken, &mut *attempt.parsed, attempt.session),
         target,
         clashes,
         warnings,
@@ -1191,7 +1245,7 @@ fn resolve_names(
     source: &SourceFile,
     view: &mut UserSourceView,
     user_modules: &[UserModuleSource],
-    (taken, parsed): (&[TakenModule], &mut Option<Parsed>),
+    (taken, parsed, session): (&[TakenModule], &mut Option<Parsed>, BuildSession<'_>),
     target: NativeTarget,
     clashes: Clashes,
     warnings: &mut Vec<Diagnostic>,
@@ -1207,7 +1261,7 @@ fn resolve_names(
     if view.source.name() != REPL_SOURCE {
         duplicates::reject_duplicates(&expr, prelude_offset)?;
     }
-    let mut modules = parse_modules(user_modules, view, known);
+    let mut modules = parse_modules(user_modules, view, known, session);
     // The next attempt has the same text, as a rule.
     if taken.is_empty() {
         *parsed = Some(Parsed {
@@ -1246,7 +1300,7 @@ fn resolve_names(
     }
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
-    let mut expr = inline_module_imports(expr, prelude_offset, modules, view, target)?;
+    let mut expr = inline_module_imports(expr, prelude_offset, modules, view, target, session)?;
     type_aliases::expand_aliases(&mut expr)?;
     if clashes == Clashes::Refused && view.source.name() != REPL_SOURCE {
         extension_clashes::reject_clashes(&expr, view)?;
@@ -1265,6 +1319,7 @@ fn is_library_place(view: &UserSourceView, span: Span) -> bool {
 
 /// One of the times a program is compiled until it is known what to say.
 struct Attempt<'a> {
+    session: BuildSession<'a>,
     taken: &'a [TakenModule],
     parsed: &'a mut Option<Parsed>,
     /// Whether functions without calls to arrange may be passed over at first:
@@ -1273,6 +1328,8 @@ struct Attempt<'a> {
     /// Whether some were, and have not been checked since.
     skimmed: bool,
 }
+
+const NEEDS_BROWSER: &str = "std.browser requires a browser target";
 
 /// Compile the program. If it uses names of the everyday modules without an
 /// import, it is compiled again with them: see `everyday.rs`.
@@ -1292,6 +1349,10 @@ fn compile_internal(
         let (source, view) = bundle(program, &taken);
         let mut found = Vec::new();
         let mut attempt = Attempt {
+            session: BuildSession {
+                wasm: config.wasm,
+                ..program.session
+            },
             taken: &taken,
             parsed: &mut parsed,
             skims,
@@ -1316,6 +1377,22 @@ fn compile_internal(
             continue;
         }
         if let Err(error) = &mut result {
+            // A directory checked without a target can contain web entries
+            // alongside native ones. Resolve the platform libraries afresh.
+            if config.problems_only
+                && config.wasm.is_none()
+                && error.diagnostic.message == NEEDS_BROWSER
+            {
+                return compile_internal(
+                    program,
+                    NativeCompilerConfig {
+                        wasm: Some(WasmTarget::Web),
+                        ..config
+                    },
+                    warnings,
+                    measure,
+                );
+            }
             if everyday::take_missing(error, program, &mut taken) {
                 first_found.get_or_insert(found);
                 continue;
@@ -1382,6 +1459,7 @@ fn compile_new_program(
     })?;
     let prelude_offset = user_view.prelude_byte_offset;
     let mut found = Vec::new();
+    let phase = std::time::Instant::now();
     let resolved = resolve_program(
         &source,
         &mut user_view,
@@ -1409,6 +1487,7 @@ fn compile_new_program(
         }
         None => {}
     }
+    let phase = attempt.session.measure("parse and resolve", phase);
     let mut final_type = None;
     let expr = if config.print_final_value {
         final_type = Some(
@@ -1420,10 +1499,53 @@ fn compile_new_program(
     } else {
         expr
     };
-    let mut checked = CheckedProgram::check_written(expr).map_err(|failed| {
-        NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
-    })?;
+    let checked =
+        CheckedProgram::check_written_in(expr, attempt.session.store, attempt.session.explain)
+            .map_err(|failed| {
+                NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
+            })?;
+    let phase = attempt.session.measure("type check", phase);
     attempt.skimmed = false;
+    let expr = lower_checked(
+        checked,
+        prelude_offset,
+        ProofConfig {
+            deny_trust: config.deny_trust,
+            warn_trust: config.warn_trust,
+        },
+    )
+    .map_err(|diagnostic| {
+        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
+    })?;
+    let program = ProgramSource {
+        source: source.clone(),
+        user_view: Some(user_view.clone()),
+    };
+    let phase = attempt.session.measure("shared lowering", phase);
+    let bytes = if let Some(target) = config.wasm {
+        klassic_wasm::emit(
+            expr,
+            target,
+            |span| program.error_prefix(span),
+            attempt.session.store,
+            attempt.session.explain,
+            attempt.session.jobs,
+        )
+    } else {
+        emit_native(expr, config, program, profile, attempt.session)
+    }
+    .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
+    attempt.session.measure("code generation and link", phase);
+    Ok((bytes, final_type))
+}
+
+/// Shared lowering after name resolution and type checking. Keep diagnostics
+/// in source coordinates until the driver attaches the module view.
+fn lower_checked(
+    mut checked: CheckedProgram,
+    prelude_offset: usize,
+    proofs: ProofConfig,
+) -> Result<Expr, Diagnostic> {
     reachable::keep_reachable(&mut checked, prelude_offset);
     // What it cannot say in other words is left to the generator to refuse.
     if let Some(shared) = late_bindings::share_late(checked.expr())
@@ -1435,26 +1557,20 @@ fn compile_new_program(
     // the backends cannot expand them at each call site. The sized numeric
     // types are then expressed through `Int` and `Double`, which is all the
     // backends know.
-    let expr = monomorphize::specialize_and_lower_numerics(checked).map_err(|diagnostic| {
-        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
-    })?;
+    let expr = monomorphize::specialize_and_lower_numerics(checked)?;
     let expr = builtin_helpers::lower_builtin_helpers(expr);
     let expr = desugar_extensions(expr);
-    analyze_proofs(
-        &expr,
-        ProofConfig {
-            deny_trust: config.deny_trust,
-            warn_trust: config.warn_trust,
-        },
-    )
-    .map_err(|diagnostic| {
-        NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
-    })?;
-    let expr = function_values::declare_proofs_used_as_values(expr);
-    let program = ProgramSource {
-        source: source.clone(),
-        user_view: Some(user_view.clone()),
-    };
+    analyze_proofs(&expr, proofs)?;
+    Ok(function_values::declare_proofs_used_as_values(expr))
+}
+
+fn emit_native(
+    expr: Expr,
+    config: NativeCompilerConfig,
+    program: ProgramSource,
+    profile: Option<&mut Vec<ProfiledPlace>>,
+    session: BuildSession<'_>,
+) -> Result<Vec<u8>, Diagnostic> {
     let emit = match config.target {
         NativeTarget::LinuxAarch64 | NativeTarget::MacosAarch64 => {
             generator::emit_program::<generator::Arm64>
@@ -1462,9 +1578,7 @@ fn compile_new_program(
         NativeTarget::WindowsX86_64 => generator::emit_program::<x64_machine::X64Windows>,
         NativeTarget::LinuxX86_64 => generator::emit_program::<x64_machine::X64Linux>,
     };
-    let bytes = emit(expr, config, program, profile)
-        .map_err(|diagnostic| NativeCompileError::with_view(source, user_view, diagnostic))?;
-    Ok((bytes, final_type))
+    emit(expr, config, program, profile, session)
 }
 
 /// Rewrite every `Expr::ExtensionDeclaration` into a `Expr::Block` of
@@ -2460,6 +2574,7 @@ fn inline_module_imports(
     modules: Vec<ParsedModule>,
     view: &mut UserSourceView,
     target: NativeTarget,
+    session: BuildSession<'_>,
 ) -> Result<Expr, Diagnostic> {
     let prepare = |parsed: Expr, base: usize, view: &mut UserSourceView| {
         require_module_header(&parsed)?;
@@ -2478,9 +2593,13 @@ fn inline_module_imports(
     // to a line scan. Each module's own imports are kept separately so the
     // namespacing rewrite resolves a reference against the importing
     // module's selectors, not a flattened union.
+    let mut interfaces = HashMap::default();
     let mut parsed_by_path: HashMap<String, Expr> = HashMap::default();
     let mut module_imports: HashMap<String, Vec<InlineImport>> = HashMap::default();
     for module in modules {
+        if let Some(api) = module.interface {
+            interfaces.insert(module.path.clone(), api);
+        }
         let parsed = prepare(module.parsed?, module.base, view)?;
         if !matches!(
             deprecation::top_level(&parsed).first(),
@@ -2540,11 +2659,37 @@ fn inline_module_imports(
         if parsed_by_path.contains_key(&path) {
             continue;
         }
+        let import_span = || {
+            main_imports
+                .iter()
+                .chain(module_imports.values().flatten())
+                .filter(|import| import.path == path)
+                .map(|import| import.span)
+                .min_by_key(|span| span.start)
+                .unwrap_or_else(|| expr.span())
+        };
         /// The library that `std.sqlite` names. Windows and macOS have the same
         /// one by names of their own.
         const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
         // Select the target's implementation, including when cross-compiling.
         let source = match (path.as_str(), target) {
+            ("std.concurrent", _) if session.wasm.is_some() => {
+                include_str!("../../../stdlib/std/concurrent/wasm.kl")
+            }
+            ("std.gui", _) if matches!(session.wasm, Some(WasmTarget::Core | WasmTarget::Web)) => {
+                include_str!("../../../stdlib/std/gui/browser.kl")
+            }
+            ("std.gui", _) if session.wasm == Some(WasmTarget::Wasi) => {
+                return Err(Diagnostic::compile(
+                    import_span(),
+                    "std.gui requires a browser or native window system",
+                ));
+            }
+            ("std.browser", _)
+                if !matches!(session.wasm, Some(WasmTarget::Core | WasmTarget::Web)) =>
+            {
+                return Err(Diagnostic::compile(import_span(), NEEDS_BROWSER));
+            }
             ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
                 STD_GUI_GTK_SOURCE
             }
@@ -2589,7 +2734,12 @@ fn inline_module_imports(
         let file = SourceFile::new(format!("<stdlib {path}>"), source);
         // Spans of a module follow those of everything before it.
         let base = view.add_module(file.clone());
-        let parsed = prepare(parse_source_at(&file, base)?, base, view)?;
+        let (tree, api, hit) = session.parse(&file, base, &path);
+        if let Some(api) = api {
+            interfaces.insert(path.clone(), api);
+        }
+        session.report(file.name(), hit);
+        let parsed = prepare(tree?, base, view)?;
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, &user_paths, &mut own);
         for import in &own {
@@ -2621,7 +2771,13 @@ fn inline_module_imports(
     // mangling keys off. Only inlined modules are checked.
     let module_members: HashMap<&str, Vec<String>> = parsed_by_path
         .iter()
-        .map(|(path, parsed)| (path.as_str(), module_member_names(path, parsed)))
+        .map(|(path, parsed)| {
+            let exported = interfaces
+                .get(path)
+                .map(|api| api.members.clone())
+                .unwrap_or_else(|| module_member_names(path, parsed));
+            (path.as_str(), exported)
+        })
         .collect();
     for import in main_imports.iter().chain(module_imports.values().flatten()) {
         let (Some(members), Some(exports)) =

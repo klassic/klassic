@@ -1,0 +1,14 @@
+import std.browser
+
+def schedule(prefix: String): Unit = {
+  val text = prefix + "ok"
+  after(10, () => label("timer", text))
+  fetchText("/main.js", (content) => label("response", prefix + length(content).toString()), (error) => label("response", error))
+  fetchText("/missing", (content) => label("error", content), (error) => label("error", "404 handled"))
+}
+schedule("async ")
+mutable i = 0
+while(i < 50000) {
+  val s = "allocated" + i.toString()
+  i += if(length(s) > 0) 1 else 2
+}

@@ -40,6 +40,55 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  wasm:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the shared compiler
+        run: cargo build --locked --release --bin klassic
+      - name: Check dependency invalidation and byte-identical linking
+        run: python3 tools/benchmark_modules.py target/release/klassic --verify-api --sizes 100 1000
+      - name: Record build and execution times on the runner
+        run: |
+          python3 tools/benchmark_modules.py target/release/klassic --phases --sizes 10 100 1000 --trials 5
+          python3 tools/benchmark_modules.py target/release/klassic --session --sizes 100 --trials 5
+      - name: Compare native, WASI and standalone Wasm execution
+        run: python3 tools/test_wasm.py target/release/klassic
+      - name: Exercise the browser application on three engines
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browsers" playwright@1.66.1
+          node "$RUNNER_TEMP/browsers/node_modules/playwright/cli.js" install --with-deps chromium firefox webkit
+          KLASSIC_CHROME=1 NODE_PATH="$RUNNER_TEMP/browsers/node_modules" node tools/test_browser.cjs target/release/klassic
+
+  incremental-windows:
+    if: ${{ !inputs.gc_performance }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the release compiler
+        run: cargo build --locked --release --bin klassic
+      - name: Measure command-line and session builds through publication
+        run: |
+          python tools/benchmark_modules.py target/release/klassic.exe --phases --sizes 100 1000 --trials 5 | Tee-Object -FilePath phases.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/benchmark_modules.py target/release/klassic.exe --session --sizes 100 1000 --trials 5 | Tee-Object -FilePath session.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: incremental-windows
+          path: |
+            phases.jsonl
+            session.jsonl
+          if-no-files-found: error
+
   gc-deterministic-model:
     if: ${{ !inputs.gc_performance }}
     runs-on: ubuntu-latest
@@ -251,6 +300,9 @@ jobs:
           name: gc-acceptance-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/klassic-gc-acceptance
           if-no-files-found: error
+
+      - name: Verify module benchmark outputs across edits
+        run: python3 tools/benchmark_modules.py target/release/klassic --sizes 10 --trials 1
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() && steps.linux-release.outcome == 'success' }}

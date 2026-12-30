@@ -1,0 +1,24 @@
+import score
+
+// Print completion percentages for a batch of readings.
+val args = CommandLine#args()
+if(size(args) < 3) {
+  println("Usage: progress LABEL TOTAL COUNT [COUNT ...]")
+} else {
+  val total = String#parseIntOr(args[1], 0)
+  if(total <= 0 || total > 21474836) {
+    println("TOTAL must be between 1 and 21474836")
+  } else {
+    println(args[0])
+    mutable i = 2
+    while(i < size(args)) {
+      val done = String#parseIntOr(args[i], -1)
+      if(done >= 0 && done <= total) {
+        println("#{done}/#{total} = #{points(done, total)}%")
+      } else {
+        println("Invalid count: " + args[i])
+      }
+      i += 1
+    }
+  }
+}

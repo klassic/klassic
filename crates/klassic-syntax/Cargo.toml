@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 klassic-span = { path = "../klassic-span" }
 
 [lib]

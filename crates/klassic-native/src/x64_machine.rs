@@ -1180,6 +1180,55 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn flow(&mut self) -> &mut FlowLog {
         &mut self.asm().flow
     }
+    fn object_position(&mut self) -> crate::machine::ObjectPosition {
+        let a = self.asm();
+        crate::machine::ObjectPosition {
+            code: a.text.len(),
+            symbols: a.text_labels.len(),
+            branches: a.relocs.len(),
+            data: a.data.len(),
+            events: a.flow.events.len(),
+        }
+    }
+    fn object_code(
+        &mut self,
+        start: crate::machine::ObjectPosition,
+    ) -> Option<crate::machine::ObjectCode> {
+        let a = self.asm();
+        if start.data != a.data.len() {
+            return None;
+        }
+        let mut code =
+            crate::machine::ObjectCode::capture(start, &a.text, &a.text_labels, &a.flow)?;
+        for b in a.relocs.get(start.branches..)? {
+            let crate::x64_asm::RelocTarget::Text(label) = b.target else {
+                return None;
+            };
+            code.relocations.push((
+                b.pos.checked_sub(start.code)?,
+                label.place().checked_sub(start.symbols)?,
+                None,
+            ));
+        }
+        Some(code)
+    }
+    fn append_object(
+        &mut self,
+        code: &crate::machine::ObjectCode,
+        at: crate::machine::ObjectPosition,
+    ) {
+        let a = self.asm();
+        code.relocate(at, &mut a.text_labels, &mut a.last_bound, &mut a.flow);
+        a.text.extend_from_slice(&code.bytes);
+        for &(pos, index, kind) in &code.relocations {
+            let label = Label((at.symbols + index) as u32);
+            debug_assert!(kind.is_none());
+            a.relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Text(label),
+            });
+        }
+    }
     fn code_end(&mut self) -> usize {
         self.asm().text.len()
     }

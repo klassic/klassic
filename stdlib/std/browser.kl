@@ -1,0 +1,13 @@
+module std.browser
+
+// Browser controls, canvas drawing, local storage, timers and HTTP requests.
+// Build with --target web to include the JavaScript bindings.
+
+export extern "klassic.web" def button(text: String, click: () => Unit): Unit
+export extern "klassic.web" def label(id: String, text: String): Unit
+export extern "klassic.web" def save(key: String, text: String): Unit
+export extern "klassic.web" def load(key: String, fallback: String): String
+export extern "klassic.web" def after(milliseconds: Int, callback: () => Unit): Unit
+export extern "klassic.web" def fetchText(url: String, success: String => Unit, failure: String => Unit): Unit
+export extern "klassic.web" def canvas(width: Int, height: Int): Unit
+export extern "klassic.web" def fillRect(x: Int, y: Int, width: Int, height: Int, color: String): Unit

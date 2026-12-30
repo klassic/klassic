@@ -1,0 +1,66 @@
+module std.gui
+
+// Widget handles are stable for the life of the page.
+export record Widget { id: Int }
+
+extern "klassic.web" def guiMake(parent: Int, kind: String, title: String): Int
+extern "klassic.web" def guiWrite(id: Int, name: String, value: String): Unit
+extern "klassic.web" def guiRead(id: Int, name: String): String
+extern "klassic.web" def guiClick(id: Int, callback: () => Unit): Unit
+extern "klassic.web" def guiInput(id: Int, callback: String => Unit): Unit
+extern "klassic.web" def guiAction(id: Int, action: String): Unit
+
+def guiNothing(): Unit = ()
+def guiIgnoreText(_text: String): Unit = ()
+def guiChild(parent: Widget, kind: String, title: String): Widget =
+  Widget { id = guiMake(parent.id, kind, title) }
+
+export {
+  def window(title: String, width: Int = 0, height: Int = 0): Widget = {
+    val win = Widget { id = guiMake(-1, "window", title) }
+    if(width > 0) guiWrite(win.id, "width", width.toString())
+    if(height > 0) guiWrite(win.id, "height", height.toString())
+    win
+  }
+  def row(parent: Widget): Widget = guiChild(parent, "row", "")
+  def column(parent: Widget): Widget = guiChild(parent, "column", "")
+  def label(parent: Widget, text: String): Widget = guiChild(parent, "label", text)
+  def button(parent: Widget, text: String, onClick: () => Unit = guiNothing): Widget = {
+    val b = guiChild(parent, "button", text)
+    guiClick(b.id, onClick)
+    b
+  }
+  def textField(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+    val w = guiChild(parent, "field", text)
+    guiInput(w.id, onChange)
+    w
+  }
+  def textArea(parent: Widget, text: String = "", onChange: (String) => Unit = guiIgnoreText): Widget = {
+    val w = guiChild(parent, "area", text)
+    guiInput(w.id, onChange)
+    w
+  }
+  def setText(widget: Widget, text: String): Unit = guiWrite(widget.id, "text", text)
+  def text(widget: Widget): String = guiRead(widget.id, "text")
+  def setPlaceholder(widget: Widget, text: String): Unit = guiWrite(widget.id, "placeholder", text)
+  def setEnabled(widget: Widget, enabled: Boolean = true): Unit = guiWrite(widget.id, "enabled", enabled.toString())
+  def isEnabled(widget: Widget): Boolean = guiRead(widget.id, "enabled") == "true"
+  def setVisible(widget: Widget, visible: Boolean = true): Unit = guiWrite(widget.id, "visible", visible.toString())
+  def isVisible(widget: Widget): Boolean = guiRead(widget.id, "visible") == "true"
+  def onClick(widget: Widget, handler: () => Unit): Unit = guiClick(widget.id, handler)
+  def click(widget: Widget): Unit = guiAction(widget.id, "click")
+  def show(window: Widget): Unit = guiAction(window.id, "show")
+  def close(window: Widget): Unit = guiAction(window.id, "close")
+  def run(): Unit = guiAction(-1, "run")
+}
+
+export extension (this: Widget) {
+  def text(): String = text(this)
+  def setText(words: String): Unit = setText(this, words)
+  def onClick(handler: () => Unit): Widget = { onClick(this, handler); this }
+  def enabled(on: Boolean): Widget = { setEnabled(this, on); this }
+  def visible(on: Boolean): Widget = { setVisible(this, on); this }
+  def placeholder(words: String): Widget = { setPlaceholder(this, words); this }
+  def padding(length: Int): Widget = { guiWrite(this.id, "padding", length.toString()); this }
+  def spacing(length: Int): Widget = { guiWrite(this.id, "spacing", length.toString()); this }
+}

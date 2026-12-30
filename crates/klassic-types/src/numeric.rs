@@ -150,6 +150,14 @@ pub(super) fn key(expr: &Expr) -> usize {
 }
 
 impl NodeInfo {
+    pub(super) fn portable(&self, expr: &Expr) -> bool {
+        let at = key(expr);
+        !self.builtins.contains(&at)
+            && !self.class_methods.contains(&at)
+            && !self.present.contains(&at)
+            && !self.adapted.contains_key(&at)
+    }
+
     pub(super) fn record(&mut self, expr: &Expr, ty: &Type) {
         self.types.insert(key(expr), ty.clone());
         if let Expr::Int {

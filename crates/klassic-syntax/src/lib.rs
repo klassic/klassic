@@ -1,5 +1,10 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
+pub trait ModuleStore: Sync {
+    fn read(&self, kind: &str, key: &[u8]) -> Option<Vec<u8>>;
+    fn write(&self, kind: &str, key: &[u8], bytes: &[u8]);
+}
+
 mod few;
 mod resources;
 pub use few::Few;
@@ -13,7 +18,7 @@ pub mod names;
 pub mod old_records;
 mod visibility;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntLiteralKind {
     /// `42B`: `UInt8`.
     Byte,
@@ -39,19 +44,19 @@ impl IntLiteralKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatLiteralKind {
     Float,
     Double,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TypeAnnotation {
     pub text: String,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RecordField {
     pub name: String,
     pub annotation: Option<TypeAnnotation>,
@@ -64,14 +69,14 @@ pub struct RecordField {
     pub default: Option<Span>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TypeClassMethod {
     pub name: String,
     pub annotation: TypeAnnotation,
 }
 
 /// The type an instance is for, including the name used for dispatch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct InstanceTarget {
     pub name: String,
     pub annotation: TypeAnnotation,
@@ -91,7 +96,7 @@ impl std::ops::DerefMut for InstanceTarget {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct EnumVariant {
     pub name: String,
     /// Variant parameters in `field: Type` form. The field name lets
@@ -108,7 +113,7 @@ pub struct EnumVariant {
 /// Lowercase-headed identifiers bind the scrutinee to a fresh
 /// variable in the arm body. `_` matches anything without binding.
 /// Integer / string / bool literals match by value equality.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Pattern {
     Constructor {
         name: String,
@@ -163,7 +168,7 @@ impl Pattern {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct MatchArm {
     pub pattern: Pattern,
     pub guard: Option<Expr>,
@@ -171,14 +176,14 @@ pub struct MatchArm {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TypeClassConstraint {
     pub class_name: String,
     pub arguments: Vec<TypeAnnotation>,
     pub span: Span,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     Plus,
     Minus,
@@ -194,7 +199,7 @@ pub enum UnaryOp {
 }
 
 /// The value set a [`UnaryOp::Narrow`] checks for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NarrowKind {
     /// `min..=max`, over a 64-bit signed operand.
     Range { min: i64, max: i64 },
@@ -204,7 +209,7 @@ pub enum NarrowKind {
 }
 
 /// The arithmetic operators, for [`BinaryOp::Long`] / [`BinaryOp::ULong`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArithOp {
     Add,
     Subtract,
@@ -215,14 +220,14 @@ pub enum ArithOp {
 
 /// What a [`BinaryOp::Shift`] shifts, and which way. The count is an `Int` of
 /// at least 0 and less than `bits`; another one stops the program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShiftKind {
     pub left: bool,
     pub bits: u8,
     pub signed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
     Add,
     Subtract,
@@ -267,7 +272,7 @@ impl BinaryOp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitKind {
     Break,
     Continue,
@@ -285,7 +290,7 @@ impl ExitKind {
 }
 
 /// What a `def` says besides its name and its body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DefDetails {
     pub type_params: Vec<String>,
     pub constraints: Vec<TypeClassConstraint>,
@@ -299,7 +304,7 @@ pub struct DefDetails {
     pub test: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Expr {
     Int {
         value: i64,
@@ -865,7 +870,7 @@ mod name_tests {
 
 /// One piece of an interpolated string: either literal text or an
 /// expression hole (`#{ ... }`) parsed with the full grammar.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum StringPart {
     Literal(String),
     Interpolation(Box<Expr>),
@@ -8141,5 +8146,16 @@ mod tests {
     fn an_undeclared_underscore_name_is_still_a_binding() {
         let file = SourceFile::new("test.kl", "1 match { case _Rest => 99 }");
         parse_source(&file).expect("program should parse");
+    }
+}
+
+/// Whether `expr` can be computed again: it only reads.
+pub fn is_repeatable(expr: &Expr) -> bool {
+    match expr {
+        Expr::Identifier { .. } | Expr::Int { .. } | Expr::String { .. } => true,
+        Expr::FieldAccess { target, .. } => is_repeatable(target),
+        Expr::Unary { expr, .. } => is_repeatable(expr),
+        Expr::Binary { lhs, rhs, .. } => is_repeatable(lhs) && is_repeatable(rhs),
+        _ => false,
     }
 }

@@ -1,0 +1,16 @@
+import std.gui
+
+val win = window("Notes", 480, 320)
+val stack = column(win)
+val draft = textField(stack, "")
+val notes = label(stack, "")
+def appendNote(): Unit = {
+  val value = text(draft)
+  if(value != "") {
+    setText(notes, text(notes) + value + " / ")
+    setText(draft, "")
+  }
+}
+button(stack, "Add note", appendNote)
+button(stack, "Clear", () => setText(notes, ""))
+run()

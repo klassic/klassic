@@ -13,6 +13,8 @@ use crate::strip_shebang;
 /// A module and the file it was read from.
 pub struct FoundModule {
     pub file: PathBuf,
+    #[cfg(windows)]
+    pub id: Option<[u64; 3]>,
     pub module: UserModuleSource,
 }
 
@@ -20,6 +22,77 @@ pub struct FoundModule {
 /// each behind those it imports itself.
 pub fn find_modules(path: &Path, text: &str) -> Result<Vec<FoundModule>, String> {
     find_modules_with(path, text, &|_| None)
+}
+
+struct Prefetched {
+    file: PathBuf,
+    source: String,
+    imports: klassic_syntax::ModulePaths,
+    #[cfg(windows)]
+    id: Option<[u64; 3]>,
+}
+
+/// Fetch a wide first level in parallel. Commit the results in the ordinary
+/// depth-first walk so package ownership, cycle and ambiguity diagnostics
+/// stay identical. A file that isn't a direct local import takes the normal
+/// resolver path, including the selective-import fallback.
+pub fn find_for_build(
+    path: &Path,
+    text: &str,
+    jobs: Option<usize>,
+) -> Result<Vec<FoundModule>, String> {
+    let paths = module_paths(text);
+    let base = import_base(path, paths.header.as_deref());
+    let prefetched = crate::ordered_map(&paths.imports, jobs, |(name, _)| {
+        let token = name.strip_suffix("._").unwrap_or(name);
+        if token.starts_with("std.") || token == "std" {
+            return None;
+        }
+        let file = if !cfg!(windows) || token.contains('.') {
+            module_file(base, token)?
+        } else {
+            base.join(format!("{token}.kl"))
+        };
+        let input = fs::File::open(&file).ok()?;
+        #[cfg(windows)]
+        let id = crate::build_output::file_identity(&input).ok();
+        let source = strip_shebang(std::io::read_to_string(input).ok()?);
+        let imports = nested_imports(&source);
+        Some((
+            token.to_owned(),
+            Prefetched {
+                file,
+                source,
+                imports,
+                #[cfg(windows)]
+                id,
+            },
+        ))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut search = Search {
+        base,
+        changed: &|_| None,
+        project: None,
+        loading: Vec::new(),
+        found: Vec::new(),
+        positions: Default::default(),
+        prefetched,
+    };
+    search.add_imports(paths, None)?;
+    Ok(search.found)
+}
+
+// An imported file already has a resolved path. Its own module header
+// is checked in the frontend. A leaf needs no lexer pass during discovery.
+fn nested_imports(text: &str) -> klassic_syntax::ModulePaths {
+    if text.contains("import") {
+        module_paths(text)
+    } else {
+        Default::default()
+    }
 }
 
 /// The same, where `changed` may have another text for a file than the disk.
@@ -36,6 +109,8 @@ pub fn find_modules_with(
         project: None,
         loading: Vec::new(),
         found: Vec::new(),
+        positions: Default::default(),
+        prefetched: Default::default(),
     };
     search.add_imports(paths, None)?;
     Ok(search.found)
@@ -48,6 +123,8 @@ struct Search<'a> {
     project: Option<Option<Project>>,
     loading: Vec<String>,
     found: Vec<FoundModule>,
+    positions: std::collections::HashMap<String, usize>,
+    prefetched: std::collections::HashMap<String, Prefetched>,
 }
 
 impl Search<'_> {
@@ -84,11 +161,8 @@ impl Search<'_> {
         file: PathBuf,
         package: Option<&Package>,
     ) -> Result<(), String> {
-        if let Some(known) = self
-            .found
-            .iter()
-            .find(|found| found.module.path == module_path)
-        {
+        if let Some(&position) = self.positions.get(module_path) {
+            let known = &self.found[position];
             // The same file can be reached on two ways.
             return if known.file == file || same_file(&known.file, &file) {
                 Ok(())
@@ -101,19 +175,35 @@ impl Search<'_> {
                 "import cycle detected through module `{module_path}`"
             ));
         }
-        let source = match (self.changed)(&file) {
-            Some(source) => source,
-            None => match fs::read_to_string(&file) {
-                Ok(source) => strip_shebang(source),
-                Err(error) => return Err(format!("{}: {error}", file.display())),
-            },
+        let cached = self
+            .prefetched
+            .remove(module_path)
+            .filter(|item| item.file == file);
+        #[cfg(windows)]
+        let id = cached.as_ref().and_then(|item| item.id);
+        let (source, imports) = if let Some(item) = cached {
+            (item.source, item.imports)
+        } else {
+            let source = match (self.changed)(&file) {
+                Some(source) => source,
+                None => match fs::read_to_string(&file) {
+                    Ok(source) => strip_shebang(source),
+                    Err(error) => return Err(format!("{}: {error}", file.display())),
+                },
+            };
+            let imports = nested_imports(&source);
+            (source, imports)
         };
         self.loading.push(module_path.to_owned());
-        self.add_imports(module_paths(&source), package)?;
+        self.add_imports(imports, package)?;
         self.loading.pop();
         let directory = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        self.positions
+            .insert(module_path.to_owned(), self.found.len());
         self.found.push(FoundModule {
             file,
+            #[cfg(windows)]
+            id,
             module: UserModuleSource {
                 path: module_path.to_owned(),
                 source,
@@ -130,6 +220,11 @@ impl Search<'_> {
         module_path: &str,
         package: Option<&Package>,
     ) -> Result<Option<(PathBuf, Option<Package>)>, String> {
+        if package.is_none()
+            && let Some(item) = self.prefetched.get(module_path)
+        {
+            return Ok(Some((item.file.clone(), None)));
+        }
         let own = package.map_or(self.base, |package| &package.modules);
         if let Some(file) = module_file(own, module_path) {
             return Ok(Some((file, package.cloned())));

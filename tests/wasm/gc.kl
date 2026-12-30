@@ -1,0 +1,8 @@
+record Item { n: Int; title: String }
+mutable current = Item { n = 0; title = "start" }
+mutable i = 0
+while(i < 100000) {
+  current = Item { n = current.n + 1; title = "step" + i }
+  i += 1
+}
+println(current)

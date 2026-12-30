@@ -1,4 +1,6 @@
 pub mod collections;
+mod relative;
+pub use relative::with_span_base;
 
 use std::fmt;
 use std::sync::Arc;
