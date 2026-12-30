@@ -57,16 +57,20 @@ pub struct Units<'a> {
     cache: &'a Cache,
     archive: Vec<u8>,
     records: std::sync::Mutex<Records>,
+    objects_key: Vec<u8>,
+    objects: std::sync::OnceLock<std::sync::Mutex<Records>>,
     standard: std::sync::OnceLock<std::sync::Mutex<Records>>,
 }
 
 impl<'a> Units<'a> {
-    pub fn open(cache: &'a Cache, name: &str) -> Self {
+    pub fn open(cache: &'a Cache, name: &str, config: NativeCompilerConfig) -> Self {
         let path = std::path::absolute(name).unwrap_or_else(|_| name.into());
         let archive = cache.module_key("archive-1", path.as_os_str().as_encoded_bytes());
         Self {
             cache,
             records: std::sync::Mutex::new(Self::load(cache, &archive)),
+            objects_key: cache.objects_key(&archive, config),
+            objects: std::sync::OnceLock::new(),
             archive,
             standard: std::sync::OnceLock::new(),
         }
@@ -75,6 +79,11 @@ impl<'a> Units<'a> {
     // Load the shared standard library only when a build actually imports
     // it. The full target, source, ABI and dependency keys still apply.
     fn records(&self, kind: &str) -> &std::sync::Mutex<Records> {
+        if kind.starts_with("native-text-") || kind.starts_with("wasm-object-") {
+            return self
+                .objects
+                .get_or_init(|| std::sync::Mutex::new(Self::load(self.cache, &self.objects_key)));
+        }
         if !kind.starts_with("std-") {
             return &self.records;
         }
@@ -115,7 +124,7 @@ impl<'a> Units<'a> {
         {
             let key = self
                 .cache
-                .module_key(klassic_native::NATIVE_LAYOUT, &self.archive);
+                .module_key(klassic_native::NATIVE_LAYOUT, &self.objects_key);
             let mut data = (input.len() as u64).to_le_bytes().to_vec();
             data.extend_from_slice(input);
             data.extend_from_slice(&layout);
@@ -124,6 +133,11 @@ impl<'a> Units<'a> {
             }
         }
         Self::save(self.cache, &self.archive, entries, false);
+        if let Some(objects) = self.objects.into_inner()
+            && let Ok(entries) = objects.into_inner()
+        {
+            Self::save(self.cache, &self.objects_key, entries, false);
+        }
         if let Some(records) = self.standard.into_inner()
             && let Ok(entries) = records.into_inner()
             && entries.values().any(|(_, changed)| *changed)
@@ -177,6 +191,16 @@ impl klassic_native::ModuleStore for Units<'_> {
 }
 
 impl Cache {
+    // A build for another host must not evict this target's objects or
+    // machine layout. Syntax and checked signatures are still shared.
+    fn objects_key(&self, archive: &[u8], config: NativeCompilerConfig) -> Vec<u8> {
+        let kind = match config.wasm {
+            Some(target) => format!("objects-1-wasm-{target:?}"),
+            None => format!("objects-1-native-{:?}", config.target),
+        };
+        self.module_key(&kind, archive)
+    }
+
     fn module_key(&self, kind: &str, key: &[u8]) -> Vec<u8> {
         let mut prefix = format!("klassic-unit\0{}\0{kind}\0", self.compiler).into_bytes();
         prefix.extend_from_slice(key);
@@ -245,7 +269,8 @@ impl Cache {
         }
         let path = std::path::absolute(name).ok()?;
         let archive = self.module_key("archive-1", path.as_os_str().as_encoded_bytes());
-        let index = self.find(&self.module_key(klassic_native::NATIVE_LAYOUT, &archive))?;
+        let objects = self.objects_key(&archive, config);
+        let index = self.find(&self.module_key(klassic_native::NATIVE_LAYOUT, &objects))?;
         let (key, layout) = part(&index.executable)?;
         let (mut old, mut new) = (key, input);
         // Compiler, options, entry name and source must match byte for byte.

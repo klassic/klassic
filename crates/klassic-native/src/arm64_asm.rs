@@ -2015,6 +2015,7 @@ impl Machine for Assembler {
     fn object_position(&mut self) -> crate::machine::ObjectPosition {
         let a = self;
         crate::machine::ObjectPosition {
+            load_scalar: [None; 2],
             code: a.code.len(),
             symbols: a.labels.len(),
             branches: a.branches.len(),
@@ -2034,7 +2035,7 @@ impl Machine for Assembler {
         for b in a.branches.get(start.branches..)? {
             code.relocations.push((
                 b.code_offset.checked_sub(start.code)?,
-                b.label.place().checked_sub(start.symbols)?,
+                start.symbol(b.label)?,
                 Some(b.kind),
             ));
         }
@@ -2049,7 +2050,7 @@ impl Machine for Assembler {
         code.relocate(at, &mut a.labels, &mut a.last_bound, &mut a.flow);
         a.code.extend_from_slice(&code.bytes);
         for &(pos, index, kind) in &code.relocations {
-            let label = Label((at.symbols + index) as u32);
+            let label = at.resolve(index);
             a.branches.push(BranchFixup {
                 code_offset: at.code + pos,
                 label,

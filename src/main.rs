@@ -386,15 +386,16 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
             }
             let name = input.display().to_string();
             let compiling = std::time::Instant::now();
-            let bytes = compile_or_find(
+            let mut compiled = compile_or_find(
                 command.config.build_options,
                 Wanted::Executable,
                 &name,
                 &text,
                 &user_modules,
                 native_config(target),
-            )
-            .report()?;
+            );
+            let pending = compiled.relinked.take();
+            let bytes = compiled.report()?;
             if options.timings {
                 eprintln!(
                     "compile, link and cache: {:.3} ms",
@@ -419,7 +420,15 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                 }
                 build_output::wasm(output, wasm, bytes, build_inputs, options.jobs)?;
             } else {
-                build_output::write(output, kind, target, bytes, build_inputs, options.jobs)?;
+                build_output::write(
+                    output,
+                    kind,
+                    target,
+                    bytes,
+                    build_inputs,
+                    options.jobs,
+                    pending,
+                )?;
             }
             if options.timings {
                 let published = std::time::Instant::now();
@@ -706,6 +715,9 @@ fn compile_and_report(
 
 /// What building a program led to, with nothing said about it yet.
 struct Compiled {
+    // Only native build requests can reuse a linked layout. Publish their
+    // new cache entry alongside the executable, before reporting completion.
+    relinked: Option<(&'static Cache, Vec<u8>)>,
     executable: Result<Vec<u8>, String>,
     warnings: String,
 }
@@ -713,6 +725,7 @@ struct Compiled {
 impl Compiled {
     fn failed(error: String) -> Self {
         Self {
+            relinked: None,
             executable: Err(error),
             warnings: String::new(),
         }
@@ -751,6 +764,7 @@ fn compile_or_find(
             eprintln!("reuse {name}: whole-program cache hit");
         }
         return Compiled {
+            relinked: None,
             executable: Ok(built.executable),
             warnings: built.warnings,
         };
@@ -773,24 +787,27 @@ fn compile_or_find(
     };
     if options.build
         && wanted == Wanted::Executable
-        && let (Some(cache), Some(key)) = (cache, &key)
+        && let (Some(cache), Some(input)) = (cache, &key)
         && let Some(built) = cache.relink(
             name,
-            key,
+            input,
             user_modules,
             config,
             options.jobs,
             options.explain,
         )
     {
+        // A second build of the edited source must not compile the same
+        // replacement body again. Keep the original layout for other edits.
         return Compiled {
+            relinked: Some((cache, key.unwrap())),
             executable: Ok(built.executable),
             warnings: built.warnings,
         };
     }
     let units = cache
         .filter(|_| options.build)
-        .map(|cache| cache::Units::open(cache, name));
+        .map(|cache| cache::Units::open(cache, name, config));
     let session = klassic_native::BuildSession {
         wasm: config.wasm,
         store: units
@@ -819,6 +836,7 @@ fn compile_or_find(
         cache.keep(key, bytes, &warnings);
     }
     Compiled {
+        relinked: None,
         executable,
         warnings,
     }

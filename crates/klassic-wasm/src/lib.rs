@@ -43,6 +43,9 @@ struct Linker<'a> {
     relocatable: bool,
     layouts: BTreeMap<String, (usize, Vec<String>, bool)>,
     owners: BTreeMap<String, String>,
+    // The final constructor numbers are assigned only after all modules load.
+    layout_ids: BTreeMap<String, usize>,
+    field_reads: Vec<(String, String)>,
     target: WasmTarget,
     imports: BTreeMap<String, usize>,
     table: Vec<String>,
@@ -238,8 +241,9 @@ pub fn emit(
     }
     // The prelude may declare a constructor that is shadowed by the program.
     // Number the final bindings once, after resolving such replacements.
-    for (i, (tag, _, _)) in link.layouts.values_mut().enumerate() {
+    for (i, (name, (tag, _, _))) in link.layouts.iter_mut().enumerate() {
         *tag = i;
+        link.layout_ids.insert(symbol(name), i);
     }
     let mut root = Frame::default();
     let mut entry = String::new();
@@ -618,7 +622,7 @@ impl<'a> Linker<'a> {
                 span,
             } => self.construct(name, arguments, f, *span)?,
             Expr::RecordLiteral { fields, .. } => {
-                let id = self.layouts[&shape(fields)].0;
+                let id = self.layout_operand(&shape(fields));
                 let p = f.local();
                 let mut code = format!(
                     "i32.const {id} i32.const {} call $new call $keep local.set {p}",
@@ -809,7 +813,7 @@ impl<'a> Linker<'a> {
                 let code = self.expr(body, f)?;
                 f.variables = saved;
                 let checkpoint = f.local();
-                let pair = self.layouts.get("__Tuple2").map_or(0, |layout| layout.0);
+                let pair = self.layout_operand_or_zero("__Tuple2");
                 format!("{iter} i32.const {pair} call $iterate call $keep local.tee {values} call $length local.set {limit} i64.const 0 local.set {i}
                         global.get $sp i64.extend_i32_u local.set {checkpoint}
                         block loop local.get {checkpoint} i32.wrap_i64 global.set $sp call $poll local.get {i} local.get {limit} i64.ge_u br_if 1
@@ -1052,7 +1056,8 @@ impl<'a> Linker<'a> {
                             self.expr(&arguments[0], f)?
                         );
                         for name in ["Some", "Ok"] {
-                            if let Some((id, _, _)) = self.layouts.get(name) {
+                            if self.layouts.contains_key(name) {
+                                let id = self.layout_operand(name);
                                 write!(code," local.get {x} i32.wrap_i64 i32.load i32.const {id} i32.eq if local.get {x} i64.const 0 call $item br 1 end").unwrap();
                             }
                         }
@@ -1095,9 +1100,9 @@ impl<'a> Linker<'a> {
                         // collection operation. Resolve only on this receiver.
                         let fields = self
                             .layouts
-                            .values()
-                            .filter(|(_, names, _)| names.contains(field))
-                            .map(|(id, _, _)| *id)
+                            .iter()
+                            .filter(|(_, (_, names, _))| names.contains(field))
+                            .map(|(name, _)| self.layout_operand(name))
                             .collect::<Vec<_>>();
                         let mut args = value;
                         let mut prefix = String::new();

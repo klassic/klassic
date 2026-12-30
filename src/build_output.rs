@@ -76,7 +76,29 @@ pub fn write(
     bytes: Vec<u8>,
     mut inputs: Inputs,
     jobs: Option<usize>,
+    relinked: Option<(&crate::cache::Cache, Vec<u8>)>,
 ) -> Result<(), u8> {
+    // Only warning-free native images qualify for relinking. The cache and
+    // the installer can read the same bytes. Join before reporting timings
+    // or returning an error. Decorating a windowed image consumes the bytes.
+    if let Some((cache, key)) = relinked {
+        let save = || cache.keep(&key, &bytes, "");
+        if matches!(kind, ProgramKind::Console) && jobs != Some(1) {
+            return std::thread::scope(|scope| {
+                let workers = if std::thread::Builder::new()
+                    .spawn_scoped(scope, save)
+                    .is_ok()
+                {
+                    jobs.map(|n| n - 1)
+                } else {
+                    save();
+                    jobs
+                };
+                stage(output, &bytes, true, &inputs, workers)?.publish()
+            });
+        }
+        save();
+    }
     let ProgramKind::Windowed { icon } = kind else {
         return stage(output, &bytes, true, &inputs, jobs)?.publish();
     };

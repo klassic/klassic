@@ -1249,6 +1249,7 @@ pub(crate) trait Machine: Sized + CipherInstructions {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectPosition {
+    pub load_scalar: [Option<Label>; 2],
     pub code: usize,
     pub symbols: usize,
     pub branches: usize,
@@ -1256,11 +1257,38 @@ pub(crate) struct ObjectPosition {
     pub events: usize,
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ObjectSymbol {
+    Local(usize),
+    LoadScalar(usize),
+}
+
+impl ObjectPosition {
+    pub fn symbol(self, label: Label) -> Option<ObjectSymbol> {
+        if let Some(local) = label.place().checked_sub(self.symbols) {
+            return Some(ObjectSymbol::Local(local));
+        }
+        self.load_scalar
+            .iter()
+            .position(|target| *target == Some(label))
+            .map(ObjectSymbol::LoadScalar)
+    }
+
+    pub fn resolve(self, symbol: ObjectSymbol) -> Label {
+        match symbol {
+            ObjectSymbol::Local(index) => Label((self.symbols + index) as u32),
+            ObjectSymbol::LoadScalar(index) => {
+                self.load_scalar[index].expect("matching runtime import")
+            }
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ObjectCode {
     pub bytes: Vec<u8>,
     pub labels: Vec<Option<usize>>,
-    pub relocations: Vec<(usize, usize, Option<BranchKind>)>,
+    pub relocations: Vec<(usize, ObjectSymbol, Option<BranchKind>)>,
     pub jumps: Vec<(usize, usize, Option<bool>)>,
 }
 

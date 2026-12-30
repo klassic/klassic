@@ -53,7 +53,7 @@ jobs:
       - name: Build the shared compiler
         run: cargo build --locked --release --bin klassic
       - name: Check dependency invalidation and byte-identical linking
-        run: python3 tools/benchmark_modules.py target/release/klassic --verify-api --sizes 100 1000
+        run: python3 tools/benchmark_modules.py target/release/klassic --verify-api --verify-layout --verify-bodies --sizes 100 1000
       - name: Record build and execution times on the runner
         run: |
           python3 tools/benchmark_modules.py target/release/klassic --phases --sizes 10 100 1000 --trials 5

@@ -33,7 +33,7 @@ impl<'a> Linker<'a> {
             return Ok(None);
         }
         let mut choices = Vec::new();
-        for (name, (tag, _, _)) in &self.layouts {
+        for name in self.layouts.keys() {
             let owner = self.owners.get(name).unwrap_or(name);
             let key = format!("__ext_{owner}_{field}");
             if self
@@ -41,7 +41,7 @@ impl<'a> Linker<'a> {
                 .get(&key)
                 .is_some_and(|(params, _)| params.len() == args.len() + 1)
             {
-                choices.push((*tag, key));
+                choices.push((self.layout_operand(name), key));
             }
         }
         let primitives: Vec<_> = BUILTINS
@@ -101,7 +101,7 @@ impl<'a> Linker<'a> {
         f: &mut Frame<'a>,
         span: Span,
     ) -> Code {
-        let Some((id, fields, _)) = self.layouts.get(name) else {
+        let Some((_, fields, _)) = self.layouts.get(name) else {
             return Err(Diagnostic::compile(
                 span,
                 format!("unknown Wasm constructor {name}"),
@@ -113,6 +113,7 @@ impl<'a> Linker<'a> {
                 format!("Wasm layout mismatch for {name}"),
             ));
         }
+        let id = self.layout_operand(name);
         let p = f.local();
         let mut code = format!(
             "i32.const {id} i32.const {} call $new call $keep local.set {p}",
@@ -136,22 +137,37 @@ impl<'a> Linker<'a> {
         self.load_field(value, &p, field, target.span())
     }
 
-    pub(super) fn load_field(&self, value: String, p: &str, field: &str, span: Span) -> Code {
-        let mut code = format!("{value} local.set {p} block (result i64)");
-        let mut found = false;
-        for (id, fields, _) in self.layouts.values() {
-            if let Some(i) = fields.iter().position(|s| s == field) {
-                found = true;
-                write!(code," local.get {p} i32.wrap_i64 i32.load i32.const {id} i32.eq if local.get {p} i32.wrap_i64 i64.load offset={} br 1 end",8+8*i).unwrap();
-            }
-        }
-        if !found {
+    pub(super) fn load_field(&mut self, value: String, p: &str, field: &str, span: Span) -> Code {
+        if !self
+            .layouts
+            .values()
+            .any(|(_, fields, _)| fields.iter().any(|name| name == field))
+        {
             return Err(Diagnostic::compile(
                 span,
                 format!("unknown Wasm field {field}"),
             ));
         }
-        Ok(format!("{code} unreachable end"))
+        let cases = if self.relocatable {
+            let index = self.field_reads.len();
+            self.field_reads.push((field.into(), p.into()));
+            format!("@read{index}")
+        } else {
+            self.field_cases(p, field)
+        };
+        Ok(format!(
+            "{value} local.set {p} block (result i64) {cases} unreachable end"
+        ))
+    }
+
+    pub(super) fn field_cases(&self, p: &str, field: &str) -> String {
+        let mut code = String::new();
+        for (id, fields, _) in self.layouts.values() {
+            if let Some(i) = fields.iter().position(|s| s == field) {
+                write!(code," local.get {p} i32.wrap_i64 i32.load i32.const {id} i32.eq if local.get {p} i32.wrap_i64 i64.load offset={} br 1 end",8+8*i).unwrap();
+            }
+        }
+        code
     }
 
     fn pattern(&mut self, pattern: &Pattern, value: String, f: &mut Frame<'a>) -> Code {
@@ -184,12 +200,13 @@ impl<'a> Linker<'a> {
             }
             Pattern::Constructor { name, args, span } => {
                 let name = name.strip_prefix('#').unwrap_or(name);
-                let Some((id, fields, _)) = self.layouts.get(name) else {
+                let Some((_, fields, _)) = self.layouts.get(name) else {
                     return Err(Diagnostic::compile(
                         *span,
                         format!("unknown Wasm pattern {name}"),
                     ));
                 };
+                let id = self.layout_operand(name);
                 let mut test = format!("{value} i32.const {id} call $is_layout");
                 let fields = fields.clone();
                 for (i, arg) in args.iter().enumerate() {
