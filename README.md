@@ -7,7 +7,7 @@
   </tr>
 </table>
 
-## From a script to a native desktop app. One language. One compiler.
+## From a script to a native desktop app. One language. One compiler. Everywhere.
 
 **Built for humans and AI agents alike.**
 
