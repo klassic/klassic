@@ -169,21 +169,29 @@ elapsed time through output writing and cache decisions on
 standard error. The build interval starts before reading the entry file.
 The driver interval starts on entry to the compiler, before argument
 parsing and thread creation. Both stop after publication. The driver
-entry timestamp (nanoseconds since the Unix epoch) lets a parent process
-measure the delay between requesting a process and reaching the driver.
+entry timestamp lets a parent process measure startup separately. It
+uses QueryPerformanceCounter ticks on Windows and nanoseconds since
+the Unix epoch elsewhere. The benchmark keeps argument and pipe setup
+in the Windows time even when it reports process launch separately.
 On a source change the report compares the previous and current exported declarations.
 A signature change requires checking type dependencies. A record or enum
 change can also affect data layout. In either case, the report lists
 individual decisions to reuse or generate code. A whole-image
 miss can still reuse parsed modules, checked functions and relocatable
-Wasm functions. The checker can reuse explicit generic signatures,
-including type parameters used in collection types and written
-constraints. It checks the body again when its type depends on an
-unresolved method, a changed signature or an inferred constraint. On native
-targets the compiler also caches closed integer functions. For a change
-inside one such function it can reuse the previous link layout if the
-frame, branches, debug locations and code size still match. Other edits
-go through shared lowering and linking again. Use `--jobs N` with 1 to
+functions. Switching between targets keeps a separate object archive
+for each. The checker can restore generic signatures, inferred private
+bindings, arithmetic constraints and method selections. It validates
+the types, constructors and receiver methods used by the body. For
+example, adding a case to an enum requires checking matches on that
+enum again. Adding an unrelated record does not invalidate a match.
+
+Wasm resolves constructor tags and field offsets during linking. Native
+targets cache closed scalar functions, including branches and direct
+reads of scalar fields. For some edits within an integer function the
+compiler can reuse the previous link layout if the frame, branches,
+debug locations and code size still match. It caches the resulting
+executable for subsequent builds. Other edits go through shared
+lowering and linking again. Use `--jobs N` with 1 to
 64 workers to limit parallel parsing, native image loading during relinking
 and Wasm function generation. Add `--no-cache` to bypass
 both reads and writes for this invocation. Run `klassic clean` to evict

@@ -1,21 +1,39 @@
 //! Persist native text only when its full environment is known. A scalar
 //! activation with no captures or calls depends on its frame and arithmetic
-//! ABI. Overflow exits are linked to new source-specific reports on each run.
-use super::generator_debug::{ObjectNotes, Surroundings};
+//! ABI. Null and overflow exits are linked to fresh source-specific reports.
+//! A record parameter may be read through known scalar field offsets.
+use super::generator_debug::{ObjectNotes, Scalar, Surroundings};
 use super::{BinaryOp, Diagnostic, Emitter, Expr, Label, LateReport, Machine, Span, ValueType};
 use crate::machine::ObjectCode;
 use crate::{BuildSession, NativeCompilerConfig};
 use klassic_span::with_span_base;
 
 #[derive(serde::Serialize, serde::Deserialize)]
+enum Failure {
+    Overflow,
+    Null,
+}
+
+impl Failure {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Overflow => "integer overflow",
+            Self::Null => "null used as a value",
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Body {
     text: ObjectCode,
     debug: ObjectNotes,
     frame: u32,
-    reports: Vec<(usize, Span, Vec<usize>)>,
+    reports: Vec<(usize, Span, Vec<usize>, Failure)>,
+    // Local symbols that first requested a shared field-load routine.
+    load_scalar: [Option<usize>; 2],
 }
 
-pub const NATIVE_LAYOUT: &str = "native-layout-2";
+pub const NATIVE_LAYOUT: &str = "native-layout-3";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Unit<T = Vec<u8>> {
@@ -29,7 +47,26 @@ pub(super) struct Unit<T = Vec<u8>> {
 fn closed<'a>(node: &'a Expr, names: &mut Vec<&'a str>) -> bool {
     match node {
         Expr::Identifier { name, .. } => names.contains(&name.as_str()),
-        Expr::Int { .. } => true,
+        Expr::Int { .. } | Expr::Bool { .. } | Expr::Double { .. } | Expr::Unit { .. } => true,
+        Expr::If {
+            condition,
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            let depth = names.len();
+            let mut branch = |expr| {
+                let ok = closed(expr, names);
+                names.truncate(depth);
+                ok
+            };
+            branch(condition) && branch(then_branch) && else_branch.as_deref().is_none_or(branch)
+        }
+        Expr::Unary { expr, .. } => closed(expr, names),
+        Expr::FieldAccess { target, field, .. } => {
+            !field.starts_with('_')
+                && matches!(&**target, Expr::Identifier {name,..} if names.contains(&name.as_str()))
+        }
         Expr::Block { expressions, .. } => {
             let depth = names.len();
             let ok = expressions.iter().all(|e| closed(e, names));
@@ -56,13 +93,42 @@ fn closed<'a>(node: &'a Expr, names: &mut Vec<&'a str>) -> bool {
                 | BinaryOp::Multiply
                 | BinaryOp::BitAnd
                 | BinaryOp::BitOr
-                | BinaryOp::BitXor,
+                | BinaryOp::BitXor
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+                | BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::LogicalAnd
+                | BinaryOp::LogicalOr,
             lhs,
             rhs,
             ..
         } => closed(lhs, names) && closed(rhs, names),
         _ => false,
     }
+}
+
+// Passing, comparing or assigning the record itself can introduce GC
+// roots or require a specialized equality routine. Only direct reads of
+// fields are independent of those decisions.
+fn only_field_reads(expr: &Expr, param: &str) -> bool {
+    match expr {
+        Expr::FieldAccess { target, .. } if matches!(&**target, Expr::Identifier {name,..} if name==param) =>
+        {
+            return true;
+        }
+        Expr::Identifier { name, .. } | Expr::Assign { name, .. } | Expr::VarDecl { name, .. }
+            if name == param =>
+        {
+            return false;
+        }
+        _ => {}
+    }
+    let mut valid = true;
+    expr.for_each_child(&mut |child| valid = valid && only_field_reads(child, param));
+    valid
 }
 
 impl<M: Machine> Emitter<M> {
@@ -94,6 +160,8 @@ impl<M: Machine> Emitter<M> {
         };
         let (name, info) = &self.functions[index];
         let mut names: Vec<_> = info.params.iter().map(|(s, _)| s.as_str()).collect();
+        let mut record_inputs = Vec::new();
+        let result = info.ret;
         if self.profile.is_some()
             || self.expansion.is_some()
             || !self.inlined_at.is_empty()
@@ -103,17 +171,58 @@ impl<M: Machine> Emitter<M> {
             || !info.dict_params.is_empty()
             || !info.capture_params.is_empty()
             || info.global_params.as_ref().is_some_and(|p| !p.is_empty())
-            || info.ret != ValueType::Int
-            || info.params.iter().any(|(_, ty)| *ty != ValueType::Int)
+            || Scalar::of(result).is_none()
             || !closed(body, &mut names)
         {
             return self.expression(body);
         }
+        // An immutable scalar field load has no allocation. Its offsets
+        // depend on the declared fields, not the global record ordinal.
+        // Root-cell reads still need the full liveness analysis pass.
+        for (param, ty) in &info.params {
+            if Scalar::of(*ty).is_some() {
+                continue;
+            }
+            let ValueType::Record(index) = ty else {
+                return self.expression(body);
+            };
+            let record = &self.records[*index as usize];
+            if self.gc_gen.is_none()
+                || self.is_draft
+                || !record.usable
+                || !only_field_reads(body, param)
+                || self
+                    .lookup(param)
+                    .is_none_or(|(slot, _)| self.is_in_cell(slot))
+                || record
+                    .fields
+                    .iter()
+                    .any(|(_, ty)| Scalar::of(*ty).is_none())
+            {
+                return self.expression(body);
+            }
+            let fields: Vec<_> = record
+                .fields
+                .iter()
+                .map(|(name, ty)| (name, Scalar::of(*ty)))
+                .collect();
+            record_inputs.push((param, &record.name, fields));
+        }
+        let scalar_params: Vec<_> = info
+            .params
+            .iter()
+            .map(|(name, ty)| (name, Scalar::of(*ty)))
+            .collect();
+        let load_imports = (!record_inputs.is_empty())
+            .then(|| self.load_scalar_labels.map(|label| label.is_some()));
         let base = body.span().start;
         let key = with_span_base(base, || {
             postcard::to_allocvec(&(
                 name,
-                &names,
+                scalar_params,
+                Scalar::of(result),
+                record_inputs,
+                load_imports,
                 body,
                 format!("{config:?}"),
                 self.is_draft,
@@ -126,14 +235,15 @@ impl<M: Machine> Emitter<M> {
             return self.expression(body);
         };
         let kind = if name.starts_with("__mod_std_") {
-            "std-native-text-1"
+            "std-native-text-2"
         } else {
-            "native-text-1"
+            "native-text-2"
         };
         let name = name.clone();
         self.asm.extend_branches();
         self.debug_line(Some(body.span()));
-        let at = self.asm.object_position();
+        let mut at = self.asm.object_position();
+        at.load_scalar = self.load_scalar_labels;
         let notes = self.debug.position(at.code);
         let first_report = self.late_reports.len();
         if let Some(bytes) = store.read(kind, &key)
@@ -141,11 +251,16 @@ impl<M: Machine> Emitter<M> {
         {
             self.note_body(body, at.code, &bytes);
             self.asm.append_object(&object.text, at);
+            for (slot, local) in self.load_scalar_labels.iter_mut().zip(object.load_scalar) {
+                if let Some(index) = local {
+                    *slot = Some(Label((at.symbols + index) as u32));
+                }
+            }
             self.debug.insert(notes, at.code, object.debug);
             self.max_local_offset = self.max_local_offset.max(object.frame);
-            for (local, span, indices) in object.reports {
+            for (local, span, indices, failure) in object.reports {
                 self.late_reports.push(LateReport {
-                    message: "integer overflow",
+                    message: failure.message(),
                     function: self.traced_function(),
                     site: self.error_site_at(span),
                     label: Label((at.symbols + local) as u32),
@@ -155,7 +270,7 @@ impl<M: Machine> Emitter<M> {
             if session.explain {
                 eprintln!("reuse native object {name}");
             }
-            return Ok(ValueType::Int);
+            return Ok(result);
         }
         let ty = self.expression(body)?;
         let capture = || {
@@ -163,30 +278,38 @@ impl<M: Machine> Emitter<M> {
             let debug = self.debug.extract(notes, at.code)?;
             let mut reports = vec![];
             for r in &self.late_reports[first_report..] {
-                if r.message != "integer overflow"
-                    || !r.site.inlined_at.is_empty()
-                    || !r.site.call.is_empty()
-                {
+                if !r.site.inlined_at.is_empty() || !r.site.call.is_empty() {
                     return None;
                 }
                 reports.push((
                     r.label.place().checked_sub(at.symbols)?,
                     r.site.span,
                     r.surroundings.relative(notes)?,
+                    match r.message {
+                        "integer overflow" => Failure::Overflow,
+                        "null used as a value" => Failure::Null,
+                        _ => return None,
+                    },
                 ));
             }
-            if text.labels.iter().filter(|o| o.is_none()).count() != reports.len() {
+            let load_scalar = self
+                .load_scalar_labels
+                .map(|slot| slot.and_then(|label| label.place().checked_sub(at.symbols)));
+            if text.labels.iter().filter(|o| o.is_none()).count()
+                != reports.len() + load_scalar.iter().flatten().count()
+            {
                 return None;
             }
             let object = Body {
                 text,
                 debug,
                 frame: self.max_local_offset,
+                load_scalar,
                 reports,
             };
             postcard::to_allocvec(&object).ok()
         };
-        if ty == ValueType::Int
+        if ty == result
             && let Some(bytes) = with_span_base(base, capture)
         {
             if session.explain {

@@ -701,12 +701,41 @@ impl<M: Machine> Types<'_, M> {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum Scalar {
+    Int,
+    Double,
+    Bool,
+    Unit,
+}
+
+impl Scalar {
+    pub(super) fn of(ty: ValueType) -> Option<Self> {
+        Some(match ty {
+            ValueType::Int => Self::Int,
+            ValueType::Double => Self::Double,
+            ValueType::Bool => Self::Bool,
+            ValueType::Unit => Self::Unit,
+            _ => return None,
+        })
+    }
+
+    fn value(self) -> ValueType {
+        match self {
+            Self::Int => ValueType::Int,
+            Self::Double => ValueType::Double,
+            Self::Bool => ValueType::Bool,
+            Self::Unit => ValueType::Unit,
+        }
+    }
+}
+
 /// Debug records travel with the text fragment. Variable ordinals are
 /// relative to the first parameter, addresses to the start of the text.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ObjectNotes {
     lines: Vec<(usize, Option<Span>)>,
-    locals: Vec<(String, Span, u32, usize, usize, usize)>,
+    locals: Vec<(String, Span, u32, Scalar, usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -732,14 +761,14 @@ impl DebugNotes {
         }
         let mut locals = vec![];
         for v in &self.variables[from.variables..] {
-            if v.ty != ValueType::Int || v.in_cell || v.boxed || v.parameter || v.end == usize::MAX
-            {
+            if v.in_cell || v.boxed || v.parameter || v.end == usize::MAX {
                 return None;
             }
             locals.push((
                 v.name.clone(),
                 v.span,
                 v.slot,
+                Scalar::of(v.ty)?,
                 v.depth,
                 v.start.checked_sub(at)?,
                 v.end.checked_sub(at)?,
@@ -759,14 +788,14 @@ impl DebugNotes {
                 .into_iter()
                 .map(|(offset, span)| (at + offset, span)),
         );
-        for (name, span, slot, depth, start, end) in notes.locals {
+        for (name, span, slot, ty, depth, start, end) in notes.locals {
             self.variables.push(NotedVariable {
                 function: self.functions.len() - 1,
                 name,
                 span,
                 parameter: false,
                 slot,
-                ty: ValueType::Int,
+                ty: ty.value(),
                 depth,
                 in_cell: false,
                 boxed: false,

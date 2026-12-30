@@ -2,7 +2,7 @@
 //! and global identifiers. Byte addresses and table slots are object-relative.
 use super::{Frame, Linker, symbol};
 use klassic_span::{Diagnostic, with_span_base};
-use klassic_syntax::{Expr, ModuleStore};
+use klassic_syntax::{Expr, ModuleStore, Pattern};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::mem;
@@ -10,6 +10,7 @@ use std::mem;
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Object {
     code: String,
+    field_reads: Vec<(String, String)>,
     lambdas: String,
     imports: BTreeMap<String, usize>,
     calls: BTreeSet<String>,
@@ -17,12 +18,72 @@ pub(super) struct Object {
     data: Vec<u8>,
 }
 
+#[derive(Default, serde::Serialize)]
+struct Dependencies {
+    bindings: BTreeMap<String, (bool, Option<usize>)>,
+    constructors: BTreeMap<String, Vec<String>>,
+    fields: BTreeSet<String>,
+    callable_fields: BTreeSet<(String, String)>,
+    methods: BTreeMap<(String, String), String>,
+}
+
 impl<'a> Linker<'a> {
+    pub(super) fn layout_operand(&self, name: &str) -> String {
+        if self.relocatable {
+            format!("@layout{}", symbol(name))
+        } else {
+            self.layouts[name].0.to_string()
+        }
+    }
+
+    pub(super) fn layout_operand_or_zero(&self, name: &str) -> String {
+        if self.layouts.contains_key(name) {
+            self.layout_operand(name)
+        } else {
+            "0".into()
+        }
+    }
+
+    fn constructor_dependency(&self, name: &str, out: &mut Dependencies) {
+        if let Some((_, fields, _)) = self.layouts.get(name) {
+            out.constructors
+                .entry(name.into())
+                .or_insert_with(|| fields.clone());
+        }
+    }
+
+    fn pattern_dependencies(&self, pattern: &Pattern, out: &mut Dependencies) {
+        match pattern {
+            Pattern::Constructor { name, args, .. } => {
+                self.constructor_dependency(name.strip_prefix('#').unwrap_or(name), out);
+                for arg in args {
+                    self.pattern_dependencies(arg, out);
+                }
+            }
+            Pattern::Field { value, .. } => self.pattern_dependencies(value, out),
+            _ => {}
+        }
+    }
+
     // Changes to a referenced symbol's binding kind or arity affect codegen.
     // Inlined bodies and specializations are already part of the lowered tree.
-    fn references(&self, e: &Expr, out: &mut BTreeMap<String, (bool, Option<usize>)>) {
+    fn references(&self, e: &Expr, out: &mut Dependencies) {
+        match e {
+            Expr::Identifier { name, .. } => self.constructor_dependency(name, out),
+            Expr::RecordConstructor { name, .. } => self.constructor_dependency(name, out),
+            Expr::RecordLiteral { fields, .. } => {
+                self.constructor_dependency(&super::shape(fields), out)
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.pattern_dependencies(&arm.pattern, out);
+                }
+            }
+            Expr::Foreach { .. } => self.constructor_dependency("__Tuple2", out),
+            _ => {}
+        }
         if let Expr::Identifier { name, .. } | Expr::Assign { name, .. } = e {
-            out.entry(name.clone()).or_insert_with(|| {
+            out.bindings.entry(name.clone()).or_insert_with(|| {
                 (
                     self.globals.contains_key(name),
                     self.defs.get(name).map(|(p, _)| p.len()),
@@ -30,21 +91,46 @@ impl<'a> Linker<'a> {
             });
         }
         if matches!(e, Expr::Identifier { name, .. } if name == "at") {
-            out.insert(
+            out.bindings.insert(
                 "__late_at".into(),
                 (self.globals.contains_key("__late_at"), None),
             );
         }
-        if let Expr::FieldAccess { field, .. } = e {
-            let owners = self
+        if let Expr::FieldAccess { field, .. } = e
+            && self
                 .layouts
-                .keys()
-                .map(|n| self.owners.get(n).unwrap_or(n).as_str());
-            for owner in owners.chain(super::aggregate::BUILTINS.map(|(name, _)| name)) {
+                .values()
+                .any(|(_, fields, _)| fields.contains(field))
+        {
+            out.fields.insert(field.clone());
+        }
+        if let Expr::Call { callee, .. } = e
+            && let Expr::FieldAccess { field, .. } = callee.as_ref()
+        {
+            if field == "getOrElse" {
+                for name in ["Some", "Ok"] {
+                    self.constructor_dependency(name, out);
+                }
+            }
+            // Calls can select an extension or a function-valued field.
+            // Plain reads use the final linker's field offsets instead.
+            for (name, (_, fields, _)) in &self.layouts {
+                if fields.contains(field) {
+                    out.callable_fields.insert((name.clone(), field.clone()));
+                }
+                let owner = self.owners.get(name).unwrap_or(name);
+                let key = format!("__ext_{owner}_{field}");
+                if let Some((params, _)) = self.defs.get(&key) {
+                    out.methods
+                        .insert((name.clone(), field.clone()), key.clone());
+                    out.bindings.insert(key, (false, Some(params.len())));
+                }
+            }
+            for (owner, _) in super::aggregate::BUILTINS {
                 let key = format!("__ext_{owner}_{field}");
                 let arity = self.defs.get(&key).map(|(p, _)| p.len());
                 if arity.is_some() {
-                    out.insert(key, (false, arity));
+                    out.bindings.insert(key, (false, arity));
                 }
             }
         }
@@ -53,6 +139,7 @@ impl<'a> Linker<'a> {
 
     fn swap_object(&mut self, obj: &mut Object) {
         mem::swap(&mut self.lambdas, &mut obj.lambdas);
+        mem::swap(&mut self.field_reads, &mut obj.field_reads);
         mem::swap(&mut self.needed, &mut obj.calls);
         mem::swap(&mut self.table, &mut obj.table);
         mem::swap(&mut self.imports, &mut obj.imports);
@@ -184,24 +271,15 @@ impl<'a> Linker<'a> {
     ) -> Result<(Object, bool), Diagnostic> {
         let (params, body) = self.defs[name];
         let kind = if name.starts_with("__mod_std_") {
-            "std-wasm-object-1"
+            "std-wasm-object-2"
         } else {
-            "wasm-object-1"
+            "wasm-object-2"
         };
         let key = store.and_then(|_| {
-            let mut abi = BTreeMap::new();
+            let mut abi = Dependencies::default();
             self.references(body, &mut abi);
             with_span_base(body.span().start, || {
-                postcard::to_allocvec(&(
-                    name,
-                    params,
-                    body,
-                    self.target as u8,
-                    abi,
-                    &self.layouts,
-                    &self.owners,
-                ))
-                .ok()
+                postcard::to_allocvec(&(name, params, body, self.target as u8, abi)).ok()
             })
         });
         if let (Some(store), Some(key)) = (store, &key)
@@ -261,7 +339,15 @@ impl<'a> Linker<'a> {
             .split_ascii_whitespace()
             .chain(obj.lambdas.split_ascii_whitespace())
         {
-            if let Some(address) = word
+            if let Some(index) = word
+                .strip_prefix("@read")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                let (field, local) = &obj.field_reads[index];
+                self.functions.push_str(&self.field_cases(local, field));
+            } else if let Some(layout) = word.strip_prefix("@layout") {
+                write!(self.functions, "{}", self.layout_ids[layout]).unwrap();
+            } else if let Some(address) = word
                 .strip_prefix("@data")
                 .and_then(|n| n.parse::<usize>().ok())
             {

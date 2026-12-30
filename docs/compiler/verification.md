@@ -1,9 +1,8 @@
 # Compiler verification report
 
-Results are relative to c45f8c60. See [the Windows follow-up](#windows-follow-up)
-for the latest measurements. Both project sizes meet the rebuild budgets
-when process launch is accounted for separately. A fresh Windows process
-still exceeds both budgets at 100 modules when launch is included.
+Results are relative to c45f8c60. See the [dependency and performance report](module-verification.md)
+for the current implementation, measurements and acceptance checks.
+The measurements below cover the initial implementation in #1013.
 The [design](wasm-and-modules.md) and [porting guide](wasm-compatibility.md)
 describe the architecture and platform requirements.
 
@@ -31,7 +30,7 @@ changed.
 
 Rust formatting, the Book and the GC access inventory passed local checks.
 See the [pull request checks](https://github.com/klassic/klassic/pull/1013/checks)
-for GitHub Actions results on the latest revision.
+for GitHub Actions results on that revision.
 
 ### Language and hosts
 
@@ -338,7 +337,7 @@ so these measurements do not establish a speedup.
 | 100 | 256 | 2.297 / 3.416 | 2.213 / 3.498 | -3.65% |
 | 1000 | 256 | 10.652 / 15.438 | 10.384 / 15.526 | -2.52% |
 
-## Independent compilation and linking
+## Independent compilation and linking in #1013
 
 * Discovery follows imports and checks paths and packages. The driver
   re-reads sources to validate content. When a graph changes, the frontend

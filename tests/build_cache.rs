@@ -487,6 +487,9 @@ fn native_objects_relocate_across_source_offsets_and_report_blocks() {
             assert_eq!(status, Some(0), "{target}: {log}");
             assert!(log.contains("reuse linked layout"), "{target}: {log}");
             let incremental = fs::read(&path).unwrap();
+            let (status, _, repeated) = project.run(&args);
+            assert_eq!(status, Some(0), "{repeated}");
+            assert!(repeated.contains("whole-program cache hit"), "{repeated}");
             args.push("--no-cache");
             assert_eq!(project.run(&args).0, Some(0));
             args.pop();
@@ -779,5 +782,301 @@ fn checked_type_parameters_survive_a_shift_in_inference_variables() {
                 .2,
             diagnostic
         );
+    }
+}
+
+#[test]
+fn independent_layout_changes_relocate_tags_and_reuse_typed_bodies() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+    ] {
+        let project = Project::new(&format!("nominal-{target}"));
+        project.write("main.kl", "import early\nimport later\nprintln(read(make(2)) + pick(One(3)) + plus(1) + start(1))\n");
+        let later = format!(
+            "module later\nexport {{
+            record Zebra {{ amount: Int }}
+            enum Choice {{ case Zero; case One(n: Int) }}
+            def make(n: Int): Zebra = Zebra {{ amount = n }}
+            def read(z: Zebra): Int = z.amount
+            def pick(c: Choice): Int = c match {{ case Zero => 0; case One(n) => n }}
+            def plus(n: Int): Int = {{ mutable x = n\n{}if(x < 0) 1 else x + 4 }}
+        }}\n",
+            "x += 1\n".repeat(60)
+        );
+        project.write("later.kl", &later);
+        let build = |option: &str| {
+            project.run(&["build", option, "--target", target, "main.kl", "-o", "app"])
+        };
+        let file = project.root.join("app");
+        let mut previous = None;
+        for declaration in [
+            "",
+            "export record Aardvark { other: Int; amount: Int }\n",
+            "export enum Animal { case Ant; case Bat(id: Int) }\n",
+        ] {
+            project.write(
+                "early.kl",
+                &format!("module early\n{declaration}export def start(n: Int): Int = n + 1\n"),
+            );
+            let (status, _, log) = build("--explain-rebuild");
+            assert_eq!(status, Some(0), "{target}: {log}");
+            let linked = fs::read(&file).unwrap();
+            if let Some(old) = previous {
+                for name in ["make", "read", "pick", "plus"] {
+                    assert!(
+                        log.contains(&format!("reuse checked function __mod_later__{name}")),
+                        "{target}: {log}"
+                    );
+                    if target.starts_with("wasm") {
+                        assert!(
+                            log.contains(&format!("reuse Wasm object __mod_later__{name}")),
+                            "{target}: {log}"
+                        );
+                    }
+                }
+                if target.starts_with("wasm") {
+                    assert!(old != linked, "expected different layout tables");
+                } else {
+                    assert!(
+                        log.contains("reuse native object __mod_later__plus"),
+                        "{target}: {log}"
+                    );
+                }
+                let (status, _, log) = build("--no-cache");
+                assert_eq!(status, Some(0), "{target}: {log}");
+                assert!(linked == fs::read(&file).unwrap(), "{target}");
+            }
+            previous = Some(linked);
+        }
+        // The body is unchanged, but its match no longer covers the type.
+        project.write(
+            "later.kl",
+            &later.replace("case One(n: Int)", "case One(n: Int); case Two"),
+        );
+        let (status, _, diagnostic) = build("--no-cache");
+        assert_eq!(status, Some(1), "{diagnostic}");
+        assert!(diagnostic.contains("not exhaustive"), "{diagnostic}");
+        let (status, _, incremental) =
+            project.run(&["build", "--target", target, "main.kl", "-o", "app"]);
+        assert_eq!(status, Some(1));
+        assert_eq!(incremental, diagnostic);
+
+        // A referenced field changed type. Old type facts must not mask the error.
+        project.write(
+            "later.kl",
+            &later
+                .replace("amount: Int", "amount: String")
+                .replace("amount = n", "amount = \"changed\""),
+        );
+        let (status, _, diagnostic) = build("--no-cache");
+        assert_eq!(status, Some(1), "{diagnostic}");
+        let (status, _, incremental) =
+            project.run(&["build", "--target", target, "main.kl", "-o", "app"]);
+        assert_eq!(status, Some(1));
+        assert_eq!(incremental, diagnostic);
+    }
+}
+
+#[test]
+fn inferred_bounds_and_receiver_choices_are_validated_on_reuse() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("constraint-{target}"));
+        let main = "import early\nimport later\nprintln(start(2))\nprintln(fetch(Counter { value = 4 }))\nprintln(callit(2))\nprintln(decrease(8, 3))\n";
+        let library = "module later\ndef helper(v) = v\ndef internal(n: Int) = n + 3\nexport {\n def decrease<a>(x: a, y: a): a = x - y\n record Counter { value: Int }\n extension (this: Counter) { def amount(): Int = this.value + 1 }\n def fetch(c: Counter): Int = c.amount()\n def callit(n: Int): Int = decrease(internal(helper(n)),n)\n}\n";
+        p.write("main.kl", main);
+        p.write("later.kl", library);
+        let run = |mode: &str| p.run(&["build", "--target", target, mode, "main.kl", "-o", "out"]);
+        p.write(
+            "early.kl",
+            "module early\nexport def start(n: Int): Int = n\n",
+        );
+        let (status, _, log) = run("--explain-rebuild");
+        assert_eq!(status, Some(0), "{log}");
+        p.write(
+            "early.kl",
+            "module early\nexport def start(n: Int, m: Int = 1): Int = n + m\n",
+        );
+        let (status, _, log) = run("--explain-rebuild");
+        assert_eq!(status, Some(0), "{log}");
+        for function in ["decrease", "fetch", "helper", "internal", "callit"] {
+            assert!(
+                log.contains(&format!("reuse checked function __mod_later__{function}")),
+                "{log}"
+            );
+        }
+        let linked = fs::read(p.root.join("out")).unwrap();
+        assert_eq!(run("--no-cache").0, Some(0));
+        assert!(linked == fs::read(p.root.join("out")).unwrap());
+        for (source, module) in [
+            (
+                main.replace("decrease(8, 3)", "decrease(true, false)"),
+                library.to_owned(),
+            ),
+            (
+                main.to_owned(),
+                library.replace(
+                    "amount(): Int = this.value + 1",
+                    "amount(): String = \"wrong\"",
+                ),
+            ),
+            (main.to_owned(), library.replace("x - y", "x == y")),
+        ] {
+            p.write("main.kl", &source);
+            p.write("later.kl", &module);
+            let (status, _, diagnostic) = run("--no-cache");
+            assert_eq!(status, Some(1), "{diagnostic}");
+            let (status, _, incremental) =
+                p.run(&["build", "--target", target, "main.kl", "-o", "out"]);
+            assert_eq!(status, Some(1), "{incremental}");
+            assert_eq!(incremental, diagnostic);
+        }
+    }
+}
+
+#[test]
+fn switching_targets_keeps_each_linkers_objects() {
+    let p = Project::new("alternate-targets");
+    let targets = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ];
+    p.write("lib.kl", &format!("module lib\nexport def scale(n: Double): Double = {{\nmutable x = n\n{}if(x < 0.0) 0.0 else x\n}}\n","x += 1.0\n".repeat(56)));
+    let build = |target: &str, flag: &str| {
+        p.run(&[
+            "build", "--target", target, flag, "main.kl", "-o", "app.wasm",
+        ])
+    };
+    for number in [1, 2] {
+        p.write(
+            "main.kl",
+            &format!("import lib\nprintln(scale({number}.0))\n"),
+        );
+        for target in targets {
+            let (status, _, log) = build(target, "--explain-rebuild");
+            assert_eq!(status, Some(0), "{target}: {log}");
+            if number == 2 {
+                let kind = if target.starts_with("wasm") || target == "web" {
+                    "Wasm"
+                } else {
+                    "native"
+                };
+                assert!(
+                    log.contains(&format!("reuse {kind} object __mod_lib__scale")),
+                    "{target}: {log}"
+                );
+                assert!(
+                    log.contains("reuse checked function __mod_lib__scale"),
+                    "{target}: {log}"
+                );
+                let path = p.root.join("app.wasm");
+                let linked = fs::read(&path).unwrap();
+                let (status, _, log) = build(target, "--no-cache");
+                assert_eq!(status, Some(0), "{target}: {log}");
+                assert!(linked == fs::read(&path).unwrap(), "{target}");
+            }
+        }
+    }
+}
+
+#[test]
+fn native_field_loads_follow_the_record_schema_and_runtime_symbols() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("record-{target}"));
+        p.write("main.kl","import early\nimport later\nval r = Zebra { extra = 1; amount = 7 }\nprintln(first(r) + second(r) + start(4))\n");
+        let library = |fields: &str| {
+            format!(
+                "module later\nexport {{\n record Zebra {{ {fields} }}\n def first(z: Zebra): Int = {{ mutable x = z.amount\n{}x }}\n def second(z: Zebra): Int = {{ mutable x = z.extra\n{}x }}\n}}\n",
+                "x += 1\n".repeat(64),
+                "x += 2\n".repeat(64)
+            )
+        };
+        let run = |flag: &str| p.run(&["build", "--target", target, flag, "main.kl", "-o", "app"]);
+        p.write("later.kl", &library("extra: Int; amount: Int"));
+        for (step, decl) in [
+            "",
+            "export record Apple { field: Int }\n",
+            "export record Apple { field: Int }\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            p.write(
+                "early.kl",
+                &format!("module early\n{decl}export def start(n: Int): Int = n + 1\n"),
+            );
+            if step == 2 {
+                p.write("later.kl", &library("amount: Int; extra: Int"));
+            }
+            let (status, _, log) = run("--explain-rebuild");
+            assert_eq!(status, Some(0), "{log}");
+            let action = if step == 1 { "reuse" } else { "emit" };
+            for f in ["first", "second"] {
+                assert!(
+                    log.contains(&format!("{action} native object __mod_later__{f}")),
+                    "{target}: {log}"
+                );
+            }
+            let path = p.root.join("app");
+            let linked = fs::read(&path).unwrap();
+            assert_eq!(run("--no-cache").0, Some(0));
+            assert!(linked == fs::read(&path).unwrap(), "{target}");
+        }
+    }
+}
+
+#[test]
+fn removing_and_moving_an_import_rechecks_the_graph() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("move-{target}"));
+        p.write(
+            "stable.kl",
+            "module stable\nexport def add(n: Int): Int = n + 8\n",
+        );
+        let build = |flags: &[&str]| {
+            let args = ["build", "--target", target, "main.kl", "-o", "app"];
+            p.run(&[&args[..], flags].concat())
+        };
+        let output = p.root.join("app");
+        let source = |module: &str| format!("module {module}\nexport def answer(): Int = 34\n");
+        let entry =
+            |module: &str| format!("import stable\nimport {module}\nprintln(add(answer()))\n");
+        p.write("main.kl", &entry("original"));
+        p.write("original.kl", &source("original"));
+        let (status, _, log) = build(&[]);
+        assert_eq!(status, Some(0), "{log}");
+        let original = fs::read(&output).unwrap();
+        fs::remove_file(p.root.join("original.kl")).unwrap();
+        let missing = build(&[]);
+        assert_eq!(missing.0, Some(1), "{missing:?}");
+        assert_eq!(missing, build(&["--no-cache"]));
+        assert!(original == fs::read(&output).unwrap());
+
+        p.write("lib/renamed.kl", &source("lib.renamed"));
+        p.write("main.kl", &entry("lib.renamed"));
+        let (status, _, log) = build(&["--explain-rebuild"]);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(log.contains("reuse syntax stable"), "{log}");
+        assert!(
+            log.contains("reuse checked function __mod_stable__add"),
+            "{log}"
+        );
+        let linked = fs::read(&output).unwrap();
+        assert_eq!(build(&["--no-cache"]).0, Some(0));
+        assert!(linked == fs::read(&output).unwrap());
     }
 }

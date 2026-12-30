@@ -1183,6 +1183,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn object_position(&mut self) -> crate::machine::ObjectPosition {
         let a = self.asm();
         crate::machine::ObjectPosition {
+            load_scalar: [None; 2],
             code: a.text.len(),
             symbols: a.text_labels.len(),
             branches: a.relocs.len(),
@@ -1204,11 +1205,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             let crate::x64_asm::RelocTarget::Text(label) = b.target else {
                 return None;
             };
-            code.relocations.push((
-                b.pos.checked_sub(start.code)?,
-                label.place().checked_sub(start.symbols)?,
-                None,
-            ));
+            code.relocations
+                .push((b.pos.checked_sub(start.code)?, start.symbol(label)?, None));
         }
         Some(code)
     }
@@ -1221,7 +1219,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         code.relocate(at, &mut a.text_labels, &mut a.last_bound, &mut a.flow);
         a.text.extend_from_slice(&code.bytes);
         for &(pos, index, kind) in &code.relocations {
-            let label = Label((at.symbols + index) as u32);
+            let label = at.resolve(index);
             debug_assert!(kind.is_none());
             a.relocs.push(crate::x64_asm::Reloc {
                 pos: at.code + pos,

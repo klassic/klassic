@@ -58,6 +58,36 @@ else:
     entry_label = "driver entry (unix ns)"
 
 
+def launch(command, cwd, env):
+    """Keep parent pipe/argument preparation out of the Windows launch interval."""
+    if os.name != "nt":
+        before = entry_clock()
+        result = subprocess.run(command, cwd=cwd, env=env, check=True, stderr=subprocess.PIPE)
+        return result, before, 0.0
+
+    # CPython's Windows Popen prepares the command and pipes before calling
+    # CreateProcess. This benchmark is single-threaded. Restore the hook even
+    # when creation fails. Use QPC for both endpoints of the launch interval.
+    import _winapi
+    original = _winapi.CreateProcess
+    before = None
+
+    def create(*args, **kwargs):
+        nonlocal before
+        before = entry_clock()
+        return original(*args, **kwargs)
+
+    _winapi.CreateProcess = create
+    try:
+        prepare = entry_clock()
+        result = subprocess.run(command, cwd=cwd, env=env, check=True, stderr=subprocess.PIPE)
+    finally:
+        _winapi.CreateProcess = original
+    if before is None:
+        raise RuntimeError("unable to observe CreateProcess in this Python build")
+    return result, before, (before - prepare) * 1000 / frequency
+
+
 def timed_build(command, cwd, env, mode, times, session, phases):
     start = time.perf_counter_ns()
     if session is not None:
@@ -73,9 +103,7 @@ def timed_build(command, cwd, env, mode, times, session, phases):
     elif phases:
         # Read the same clock as the child immediately before launch.
         # Use monotonic timers for the full elapsed and driver intervals.
-        command = command + ["--timings"]
-        before = entry_clock()
-        result = subprocess.run(command, cwd=cwd, env=env, check=True, stderr=subprocess.PIPE)
+        result, before, preparation = launch(command + ["--timings"], cwd, env)
         elapsed = (time.perf_counter_ns() - start) / 1e6
         log = result.stderr.decode("utf8", "replace")
 
@@ -87,13 +115,15 @@ def timed_build(command, cwd, env, mode, times, session, phases):
 
         pre_main = (int(read(entry_label)) - before) * 1000 / frequency
         driver = float(read("driver through publication"))
-        after = elapsed - pre_main - driver
+        after = elapsed - preparation - pre_main - driver
         if min(pre_main, after) < -0.1:
             raise ValueError(f"inconsistent clocks in {mode}: {pre_main=}, {driver=}, {elapsed=}")
         for phase, value in [("before_main", pre_main), ("driver", driver),
+                             ("preparation", preparation),
+                             ("publication_without_launch", preparation + driver),
                              ("build", float(read("build including output"))),
                              ("driver_to_exit", elapsed - pre_main),
-                             ("after_publish", after), ("through_publish", pre_main + driver)]:
+                             ("after_publish", after), ("through_publish", preparation + pre_main + driver)]:
             times.setdefault(mode + "_" + phase, []).append(value)
     else:
         elapsed, _ = sample(command, cwd, env)
@@ -184,7 +214,7 @@ def compare_images(reference, compiler, count, trials, fresh=False):
         return dict(modules=count, identical=identical, fresh_copies=fresh, results=summarize(samples))
 
 
-def verify_api(compiler, count, target):
+def verify_api(compiler, count, target, edit):
     """Audit changes in a fresh graph separately from the timed runs."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -201,10 +231,17 @@ def verify_api(compiler, count, target):
             return set(result.stderr.splitlines())
 
         build()
-        (root / "part0.kl").write_text(module(0, "api"), encoding="utf8")
+        change = {"signature": "api", "layout": "", "signature+layout": "api"}.get(edit, edit)
+        edited = module(0, change)
+        if edit.endswith("layout"):
+            edited += "export enum Added { case First; case Second(value: Int) }\n"
+        (root / "part0.kl").write_text(edited, encoding="utf8")
         lines = build()
-        required = {"parse part0"}
-        for i in range(1, count):
+        patch = target == "native" and any("reuse linked layout" in line for line in lines)
+        if patch and edit not in ("private", "body"):
+            raise AssertionError((edit, "unexpected reuse of a changed interface"))
+        required = set() if patch else {"parse part0"}
+        for i in range(1, count) if not patch else ():
             prefix = f"__mod_part{i}__"
             required.add(f"reuse syntax part{i}")
             for name in ("step", f"value{i}"):
@@ -222,11 +259,14 @@ def verify_api(compiler, count, target):
                 if "__mod_part" in line and "__mod_part0__" not in line:
                     raise AssertionError(line)
         linked = output.read_bytes()
+        if not any("whole-program cache hit" in line for line in build()):
+            raise AssertionError((target, count, edit, "repeated edit recompiled"))
         build("--no-cache")
         if linked != output.read_bytes():
             raise AssertionError((target, count, "API edit differs from clean output"))
-        return dict(target=target, modules=count, unrelated_recompiled=0,
-                    verified_reuse_records=len(required) - 1, identical=True)
+        return dict(target=target, modules=count, edit=edit, reused_link=patch,
+                    unrelated_recompiled=0,
+                    verified_reuse_records=len(required - {"parse part0"}), identical=True)
 
 
 def summarize(times):
@@ -252,6 +292,10 @@ def main():
                         help="run a new copy on every paired trial, as in the build benchmark")
     parser.add_argument("--startup", action="store_true",
                         help="measure the --version command separately, without adjusting any build samples")
+    parser.add_argument("--verify-bodies", action="store_true",
+                        help="check private implementation and public body edits")
+    parser.add_argument("--verify-layout", action="store_true",
+                        help="also add an exported enum and check independent objects")
     parser.add_argument("--verify-api", action="store_true",
                         help="check unaffected unit reuse and exact output instead of timing")
     args = parser.parse_args()
@@ -267,10 +311,19 @@ def main():
                    for _ in range(args.trials)]
         print(json.dumps(dict(platform=platform.platform(), results=summarize({"startup": samples}))))
         return
+    edits = []
     if args.verify_api:
+        edits.append("signature")
+    if args.verify_layout:
+        edits.extend(["layout", "signature+layout"])
+    if args.verify_bodies:
+        edits.extend(["private", "body"])
+    if edits:
         for count in args.sizes:
             for target in ("native", "wasm32-wasip1", "wasm32-unknown-unknown"):
-                print(json.dumps(verify_api(args.compiler.resolve(), count, target)), flush=True)
+                for edit in edits:
+                    print(json.dumps(verify_api(args.compiler.resolve(), count, target, edit)),
+                          flush=True)
         return
     if args.app:
         print(json.dumps(dict(platform=platform.platform(), application=args.app.name,
