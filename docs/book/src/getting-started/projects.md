@@ -139,7 +139,7 @@ Windows:
 
 ```yaml
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
   - uses: klassic/klassic@main
     with:
       version: v0.11.0

@@ -26,10 +26,11 @@ jobs:
       # The Marketplace recognizes the workflow by this, without a password.
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 'lts/*'
+          package-manager-cache: false
       - name: Fetch the extension of the release
         run: |
           gh release download "$TAG" -p klassic-vscode.vsix -p SHA256SUMS -D "$RUNNER_TEMP"
@@ -48,9 +49,10 @@ jobs:
       - if: env.OVSX_PAT == ''
         run: echo "::notice::Open VSX is left out, since there is no secret OVSX_PAT"
       - if: env.OVSX_PAT != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 'lts/*'
+          package-manager-cache: false
       - if: env.OVSX_PAT != ''
         name: Publish
         run: |
