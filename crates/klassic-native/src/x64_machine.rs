@@ -1180,10 +1180,85 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn flow(&mut self) -> &mut FlowLog {
         &mut self.asm().flow
     }
-    fn object_position(&mut self) -> crate::machine::ObjectPosition {
+    fn mov_closure_id(&mut self, id: u32) {
+        self.mov_imm64(Reg::X0, u64::from(id));
+    }
+    fn patch_closure_id(code: &mut [u8], id: u32) -> Option<()> {
+        // MOV EAX, imm32.
+        let instruction = code.get_mut(..5)?;
+        if instruction[0] != 0xb8 {
+            return None;
+        }
+        instruction[1..].copy_from_slice(&id.to_le_bytes());
+        Some(())
+    }
+    fn cell_symbol(cell: crate::machine::Address<Self>) -> usize {
+        cell.0
+    }
+    fn runtime_edges(&self, first: usize) -> Vec<(crate::machine::RuntimeRoutine, Label)> {
+        let mut used = Vec::new();
+        if WINDOWS {
+            let asm = &self.generator.asm;
+            for reloc in &asm.relocs[first..] {
+                if let crate::x64_asm::RelocTarget::Text(label) = reloc.target
+                    && let Some(&(symbol, _)) = asm.runtime_labels.iter().find(|(_, l)| *l == label)
+                    && !used.iter().any(|(_, found)| *found == label)
+                {
+                    used.push((
+                        crate::machine::RuntimeRoutine::Windows(symbol.to_owned()),
+                        label,
+                    ));
+                }
+            }
+        }
+        used
+    }
+    fn provides_routine(&self, routine: &crate::machine::RuntimeRoutine) -> bool {
+        matches!(routine,crate::machine::RuntimeRoutine::Windows(name)
+            if WINDOWS && self.generator.asm.runtime_labels.iter().any(|(n,_)|*n==name))
+    }
+    fn resolve_routine(&mut self, routine: &crate::machine::RuntimeRoutine) -> (Label, bool) {
+        let crate::machine::RuntimeRoutine::Windows(name) = routine else {
+            unreachable!()
+        };
+        let &(_, label) = self
+            .generator
+            .asm
+            .runtime_labels
+            .iter()
+            .find(|(n, _)| *n == name)
+            .expect("validated runtime symbol");
+        (label, false)
+    }
+    fn object_position(
+        &mut self,
+        runtime: Option<crate::machine::Address<Self>>,
+        main_cell: Option<crate::machine::Address<Self>>,
+    ) -> crate::machine::ObjectPosition<'static> {
+        use crate::machine::SharedCell;
+        let constants = self.rodata.len();
+        let constant_labels = self.rodata_labels.len();
+        let mut shared = [None; SharedCell::COUNT];
+        shared[SharedCell::ENVIRONMENT] = Some(self.generator.environment_base.0);
+        shared[SharedCell::ARGC] = Some(self.generator.command_line_argc.0);
+        shared[SharedCell::ARGV] = Some(self.generator.command_line_argv1_base.0);
+        // In a threaded PE, fast GC barriers address the mutator via
+        // the executable's TLS index. The slow path can call its accessor.
+        if let Some(tls) = self.generator.gc_gen.as_ref().and_then(|g| g.windows_tls) {
+            shared[SharedCell::MUTATOR_TLS] = Some(tls.index.0);
+        }
         let a = self.asm();
         crate::machine::ObjectPosition {
-            load_scalar: [None; 2],
+            imports: &[],
+            constants,
+            constant_labels,
+            helpers: [None; crate::machine::OBJECT_HELPERS],
+            roots: 0,
+            runtime: runtime.map(|label| label.0),
+            main_cell: main_cell.map(|l| l.0),
+            shared,
+            local_cells: &[],
+            allocated: 0,
             code: a.text.len(),
             symbols: a.text_labels.len(),
             branches: a.relocs.len(),
@@ -1193,31 +1268,123 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
     fn object_code(
         &mut self,
-        start: crate::machine::ObjectPosition,
+        start: crate::machine::ObjectPosition<'_>,
     ) -> Option<crate::machine::ObjectCode> {
+        let start_label = start.constant_labels;
+        let labels = self.rodata_labels[start_label..].to_vec();
         let a = self.asm();
-        if start.data != a.data.len() {
+        let initial = if start.allocated == 0 {
+            start.data
+        } else {
+            start.data.next_multiple_of(8)
+        };
+        if initial + start.allocated != a.data.len() {
             return None;
         }
         let mut code =
             crate::machine::ObjectCode::capture(start, &a.text, &a.text_labels, &a.flow)?;
+        let first = a.mutator_segments.partition_point(|pos| *pos < start.code);
+        code.mutator_segments.extend(
+            a.mutator_segments[first..]
+                .iter()
+                .map(|pos| pos - start.code),
+        );
         for b in a.relocs.get(start.branches..)? {
+            if let crate::x64_asm::RelocTarget::Foreign(index) = b.target {
+                let (library, symbol) = a.foreign.get(index as usize)?;
+                code.foreign.push((
+                    b.pos.checked_sub(start.code)?,
+                    0,
+                    library.clone(),
+                    symbol.clone(),
+                ));
+                continue;
+            }
+            if let crate::x64_asm::RelocTarget::Data(label) = b.target
+                && Some(label.0) == start.main_cell
+            {
+                code.main_cell.push((b.pos.checked_sub(start.code)?, 0));
+                continue;
+            }
+            if let crate::x64_asm::RelocTarget::Data(label) = b.target
+                && Some(label.0) == start.runtime
+            {
+                code.runtime.push((b.pos.checked_sub(start.code)?, 0));
+                continue;
+            }
+            if let crate::x64_asm::RelocTarget::Data(label) = b.target {
+                if let Some(slot) = start.shared_slot(label.0) {
+                    code.shared.push((b.pos.checked_sub(start.code)?, 0, slot));
+                    continue;
+                }
+                let (_, offset) = labels.iter().find(|(l, _)| *l == label)?;
+                code.literals.push((
+                    b.pos.checked_sub(start.code)?,
+                    0,
+                    offset.checked_sub(start.constants.next_multiple_of(8))?,
+                ));
+                continue;
+            }
             let crate::x64_asm::RelocTarget::Text(label) = b.target else {
                 return None;
             };
             code.relocations
                 .push((b.pos.checked_sub(start.code)?, start.symbol(label)?, None));
         }
+        code.capture_constants(start, &self.rodata)?;
         Some(code)
     }
     fn append_object(
         &mut self,
         code: &crate::machine::ObjectCode,
-        at: crate::machine::ObjectPosition,
+        at: crate::machine::ObjectPosition<'_>,
     ) {
+        let base = code.append_constants(&mut self.rodata);
+        for &(pos, _, offset) in &code.literals {
+            let label = self.rodata_address(base + offset);
+            self.asm().relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Data(label),
+            });
+        }
         let a = self.asm();
         code.relocate(at, &mut a.text_labels, &mut a.last_bound, &mut a.flow);
         a.text.extend_from_slice(&code.bytes);
+        for &offset in &code.mutator_segments {
+            a.text[at.code + offset] = if a.record_in_gs { 0x65 } else { 0x64 };
+            a.mutator_segments.push(at.code + offset);
+        }
+        for (pos, _, library, symbol) in &code.foreign {
+            let i = a.foreign_index(library, symbol);
+            a.relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Foreign(i as u32),
+            });
+        }
+        for &(pos, _, slot) in &code.shared {
+            a.relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Data(crate::x64_asm::DataLabel(
+                    at.shared_address(slot),
+                )),
+            });
+        }
+        for &(pos, _) in &code.main_cell {
+            a.relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Data(crate::x64_asm::DataLabel(
+                    at.main_cell.expect("main thread cell"),
+                )),
+            });
+        }
+        for &(pos, _) in &code.runtime {
+            a.relocs.push(crate::x64_asm::Reloc {
+                pos: at.code + pos,
+                target: crate::x64_asm::RelocTarget::Data(crate::x64_asm::DataLabel(
+                    at.runtime.expect("runtime symbol"),
+                )),
+            });
+        }
         for &(pos, index, kind) in &code.relocations {
             let label = at.resolve(index);
             debug_assert!(kind.is_none());
@@ -1236,6 +1403,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             return false;
         }
         asm.text.truncate(end);
+        asm.mutator_segments
+            .truncate(asm.mutator_segments.partition_point(|pos| *pos < end));
         asm.flow.undo_to(end);
         while asm.relocs.last().is_some_and(|reloc| reloc.pos >= end) {
             asm.relocs.pop();
@@ -1566,6 +1735,18 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.asm().shr_reg_imm8(R::Rax, 12);
         self.cmp_imm(Reg::X0, bits);
     }
+    fn os_monotonic_ns(&mut self) {
+        // The Linux syscall's failure branch needs a relocatable literal.
+        // A Windows object imports the runtime clock shim directly.
+        let diagnostic = (!WINDOWS).then(|| {
+            let aligned = self.rodata.len().next_multiple_of(8);
+            self.rodata.resize(aligned, 0);
+            let at = self.intern_rodata(X64Runtime::CLOCK_FAILURE);
+            self.rodata_address(at)
+        });
+        self.generator.emit_monotonic_read(diagnostic);
+    }
+
     fn os_wall_clock_millis(&mut self, message: &[u8]) {
         if WINDOWS {
             let clock = self.generator.windows_runtime().win_time_now_millis;
@@ -1912,7 +2093,14 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         let copied = frame_bytes.next_multiple_of(16);
         let mut table = vec![cells.len() as i64];
         table.extend(cells.iter().map(|&offset| i64::from(copied - offset)));
-        let table = self.asm().data_label_with_i64s(&table);
+        // The child reads this immutable table through a data reference.
+        // Keep it with the other relocated, word-aligned object literals.
+        let offset = self.rodata.len().next_multiple_of(8);
+        self.rodata.resize(offset, 0);
+        for value in table {
+            self.rodata.extend_from_slice(&value.to_le_bytes());
+        }
+        let table = self.rodata_address(offset);
         self.asm().push_reg(R::Rbp);
         self.lea(R::Rbp, R::Rbp, copied as i32);
         self.asm().lea_text_addr(R::Rdi, entry);

@@ -2,7 +2,7 @@
 //! calling convention puts them.
 
 /// A C type, as the signature of `__extern` writes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CType {
     Integer {
         bytes: u32,

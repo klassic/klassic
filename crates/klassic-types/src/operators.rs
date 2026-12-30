@@ -62,7 +62,10 @@ pub(super) fn declared_in(expressions: &[Expr]) -> HashSet<&'static str> {
     });
     methods
         .filter_map(|method| match method {
-            Expr::DefDecl { name, .. } => METHODS.iter().copied().find(|known| known == name),
+            Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } => METHODS
+                .iter()
+                .copied()
+                .find(|known| *known == klassic_syntax::written_name(name)),
             _ => None,
         })
         .collect()
@@ -84,9 +87,13 @@ pub(super) fn hint(ty: &Type, op: BinaryOp) -> String {
 
 impl TypeChecker {
     /// Whether an operator on a value of type `ty` stands for `method`.
-    pub(super) fn has_operator(&self, ty: &Type, method: &str) -> bool {
+    pub(super) fn has_operator(&self, ty: &Type, method: &str, span: Span) -> bool {
         let ty = self.resolve(ty);
-        is_declared(&ty) && resolve_user_extension_method_type(&ty, method).is_some()
+        is_declared(&ty)
+            && super::dispatch_key_for_type(&ty).is_some_and(|key| {
+                let name = self.private_methods.visible_name(method, &key, span);
+                resolve_user_extension_method_type(&ty, name).is_some()
+            })
     }
 
     /// Whether an operator on a value of unknown type waits for that type: the
@@ -110,8 +117,11 @@ impl TypeChecker {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let ty = self.resolve(ty);
-        if self.has_operator(&ty, method) {
-            self.reached_operators.insert(method.to_string());
+        if self.has_operator(&ty, method, span) {
+            let receiver = super::dispatch_key_for_type(&ty).unwrap_or_default();
+            let selected = self.private_methods.visible_name(method, &receiver, span);
+            self.reached_operators.insert(selected.to_owned());
+            self.operator_sites.push((span, selected.to_owned()));
             let found = self.member_type(&ty, method, span, false)?;
             self.select_method(None);
             let result = if method == COMPARE {
@@ -162,10 +172,10 @@ impl TypeChecker {
         };
         let span = expr.span();
         // `(a) => a + one`, where nothing says yet what `a` is.
-        if matches!(self.resolve(left), Type::Var(_)) && self.has_operator(right, method) {
+        if matches!(self.resolve(left), Type::Var(_)) && self.has_operator(right, method, span) {
             self.unify(left.clone(), right.clone(), span)?;
         }
-        if !self.has_operator(left, method) {
+        if !self.has_operator(left, method, span) {
             return Ok(None);
         }
         let Type::Function(params, result) = self.own_operator(left, method, expr)? else {
@@ -196,7 +206,7 @@ impl TypeChecker {
         operand: &Type,
         expr: &Expr,
     ) -> Result<Option<Type>, Diagnostic> {
-        if !self.has_operator(operand, NEGATE) {
+        if !self.has_operator(operand, NEGATE, expr.span()) {
             return Ok(None);
         }
         match self.own_operator(operand, NEGATE, expr)? {

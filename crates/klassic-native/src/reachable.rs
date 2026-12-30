@@ -30,7 +30,12 @@ fn is_library_variable(expr: &Expr) -> bool {
 /// that shows. Those of the library must not, so they go like functions. They
 /// would bring back a lot: a table computed for one format leads to the names
 /// `at` and `size`, and these to half of the library.
-pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize) {
+pub(crate) fn keep_reachable(
+    program: &mut CheckedProgram,
+    prelude_offset: usize,
+    roots: &[String],
+    published_methods: &[klassic_span::Span],
+) {
     let Expr::Block { expressions, .. } = program.expr() else {
         return;
     };
@@ -47,10 +52,16 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
 
     // What can be left out, by the name that brings it back.
     let mut waiting: HashMap<&str, Vec<&Expr>> = HashMap::default();
-    let mut waiting_methods: HashMap<&str, Vec<(String, &Expr)>> = HashMap::default();
+    struct Method<'a> {
+        receiver: String,
+        definition: &'a Expr,
+        scope: Option<Span>,
+    }
+    let mut waiting_methods: HashMap<&str, Vec<Method<'_>>> = HashMap::default();
     let mut pending: Vec<&Expr> = Vec::new();
     for expression in expressions {
         let mut receiver = None;
+        let mut scope = None;
         let functions = match expression {
             _ if expression.span().start < prelude_offset => &[],
             Expr::DefDecl { .. } => std::slice::from_ref(expression),
@@ -58,8 +69,10 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
             Expr::ExtensionDeclaration {
                 receiver_type,
                 methods,
+                private_to,
                 ..
             } => {
+                scope = private_to.as_ref().map(|owner| owner.1);
                 receiver = Some(normalise_receiver_annotation(receiver_type));
                 methods.as_slice()
             }
@@ -70,6 +83,9 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
         }
         for function in functions {
             match function {
+                _ if receiver.is_some() && published_methods.contains(&function.span()) => {
+                    pending.push(function)
+                }
                 // Showing a value uses it without writing its name.
                 Expr::DefDecl { name, .. }
                     if name == "toString" || program.reached_operators().contains(name) =>
@@ -81,14 +97,23 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
                 {
                     match &receiver {
                         Some(receiver) => waiting_methods
-                            .entry(name)
+                            .entry(klassic_syntax::written_name(name))
                             .or_default()
-                            .push((receiver.clone(), function)),
+                            .push(Method {
+                                receiver: receiver.clone(),
+                                definition: function,
+                                scope,
+                            }),
                         None => waiting.entry(name).or_default().push(function),
                     }
                 }
                 _ => pending.push(function),
             }
+        }
+    }
+    for name in roots {
+        if let Some(found) = waiting.remove(name.as_str()) {
+            pending.extend(found);
         }
     }
     // What is reached decides which switches are ever set, and the switches
@@ -107,12 +132,19 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
                     pending.extend(found);
                 }
                 if let Mention::Member(span) = mention
-                    && let Some(methods) = waiting_methods.get_mut(name)
+                    && let Some(methods) =
+                        waiting_methods.get_mut(klassic_syntax::written_name(name))
                 {
                     let kind = program.receiver_at(span);
-                    let used = methods
-                        .extract_if(.., |(receiver, _)| kind.is_none_or(|kind| kind == receiver));
-                    pending.extend(used.map(|(_, method)| method));
+                    // A generic receiver can acquire its concrete
+                    // private method only after specialization. Keep
+                    // every visible candidate until that point.
+                    let used = methods.extract_if(.., |m| {
+                        m.scope
+                            .is_none_or(|scope| scope.start <= span.start && span.end <= scope.end)
+                            && kind.is_none_or(|kind| kind == m.receiver)
+                    });
+                    pending.extend(used.map(|m| m.definition));
                 }
             });
         }
@@ -131,7 +163,7 @@ pub(crate) fn keep_reachable(program: &mut CheckedProgram, prelude_offset: usize
     let unused_methods: HashSet<Span> = waiting_methods
         .into_values()
         .flatten()
-        .map(|(_, method)| method.span())
+        .map(|m| m.definition.span())
         .collect();
     if unused.is_empty() && unused_methods.is_empty() && dead.is_empty() {
         return;

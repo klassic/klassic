@@ -21,7 +21,7 @@ pub(super) struct Hidden {
     pub(super) name: String,
     pub(super) ty: ValueType,
     /// The slot holds a box shared with whoever else sees the variable.
-    boxed: bool,
+    pub(super) boxed: bool,
 }
 
 /// Which of the program's own bindings each function needs, itself or through
@@ -72,30 +72,26 @@ impl GlobalUses {
         let mut globals = HashSet::default();
         let mut changing = HashSet::default();
         let mut uses: HashMap<String, HashSet<String>> = HashMap::default();
-        let mut add = |name: &str, params: &[String], body: &Expr, function: bool| {
-            let mut mentioned = mentioned_names(body);
-            for param in params {
-                mentioned.remove(param);
-            }
-            // `__ext_List_total` is called as `xs.total()`.
-            let method = name
-                .strip_prefix("__ext_")
-                .and_then(|rest| rest.split_once('_'))
-                .map(|(_, method)| method);
-            // The field of a record may have the name of a variable, which has
-            // nothing to do with it: only functions are called with a dot.
-            let dotted = [Some(name), method]
-                .into_iter()
-                .flatten()
-                .filter(|_| function)
-                .map(|name| format!(".{name}"));
-            let plain = [Some(name), method].into_iter().flatten();
-            for key in plain.map(str::to_owned).chain(dotted) {
-                uses.entry(key)
-                    .or_default()
-                    .extend(mentioned.iter().cloned());
-            }
-        };
+        let mut add =
+            |name: &str, params: &[String], body: &Expr, function: bool, method: Option<&str>| {
+                let mut mentioned = mentioned_names(body);
+                for param in params {
+                    mentioned.remove(param);
+                }
+                // The field of a record may have the name of a variable, which has
+                // nothing to do with it: only functions are called with a dot.
+                let dotted = [Some(name), method]
+                    .into_iter()
+                    .flatten()
+                    .filter(|_| function)
+                    .map(|name| format!(".{name}"));
+                let plain = [Some(name), method].into_iter().flatten();
+                for key in plain.map(str::to_owned).chain(dotted) {
+                    uses.entry(key)
+                        .or_default()
+                        .extend(mentioned.iter().cloned());
+                }
+            };
         for expression in expressions {
             match expression {
                 Expr::VarDecl {
@@ -112,11 +108,11 @@ impl GlobalUses {
                     // What any other value mentions was read when it was made.
                     let mut rest = vec![value.as_ref()];
                     if matches!(value.as_ref(), Expr::Identifier { .. }) {
-                        add(name, &[], value, false);
+                        add(name, &[], value, false, None);
                     }
                     while let Some(part) = rest.pop() {
                         if matches!(part, Expr::Lambda { .. }) {
-                            add(name, &[], part, false);
+                            add(name, &[], part, false, None);
                         } else {
                             rest.extend(crate::expr_walk::children(part));
                         }
@@ -129,7 +125,15 @@ impl GlobalUses {
                     ..
                 } => {
                     let params = &details.params;
-                    add(name, params, body, true)
+                    // Desugaring puts the receiver in parameter zero.
+                    // Type names, module paths and methods may all contain
+                    // underscores, so splitting the symbol is ambiguous.
+                    let method = name.strip_prefix("__ext_").and_then(|suffix| {
+                        let receiver = details.param_annotations.first()?.as_ref()?;
+                        let key = crate::normalise_native_receiver(&receiver.text);
+                        suffix.strip_prefix(&key)?.strip_prefix('_')
+                    });
+                    add(name, params, body, true, method)
                 }
                 Expr::InstanceDeclaration { methods, .. }
                 | Expr::ExtensionDeclaration { methods, .. } => {
@@ -142,7 +146,7 @@ impl GlobalUses {
                         } = method
                         {
                             let params = &details.params;
-                            add(name, params, body, true);
+                            add(name, params, body, true, None);
                         }
                     }
                 }
@@ -392,6 +396,20 @@ impl<M: Machine> Emitter<M> {
         self.lookup_global(name)
     }
 
+    pub(super) fn note_hidden_box(&mut self, name: &str, boxed: bool) {
+        let plain = plain_name(name);
+        if !boxed
+            && self.binding_query(
+                super::generator_object::BindingFact::WrittenByFunction,
+                plain,
+            )
+        {
+            // The callee would assign its own copy.
+            self.object_boxes.push(plain.to_owned());
+            self.wants_box.insert(plain.to_owned());
+        }
+    }
+
     /// Push the value of the binding at `offset`, rooted when it is a heap
     /// reference, or have it read `late`.
     pub(super) fn push_hidden(
@@ -402,11 +420,7 @@ impl<M: Machine> Emitter<M> {
         passed: &mut Vec<Passed>,
     ) -> Hidden {
         let boxed = self.boxed_mutable_slots.contains(&offset);
-        let plain = plain_name(name);
-        if !boxed && self.assigned_by_functions.contains(plain) {
-            // The callee would assign its own copy.
-            self.wants_box.insert(plain.to_owned());
-        }
+        self.note_hidden_box(name, boxed);
         if late {
             passed.push(Passed::Slot(offset));
         } else {

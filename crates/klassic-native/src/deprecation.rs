@@ -39,6 +39,14 @@ fn declared(expr: &Expr, imported: bool) -> (HashMap<String, String>, HashMap<St
     for item in declarations(expr, imported) {
         match item {
             // `klassic test` calls the tests, and nobody can change that call.
+            Expr::CompiledBinding { name, header, .. } => {
+                if let klassic_syntax::BindingShape::Function(details, _) = &header.shape
+                    && let Some(message) = &details.deprecated
+                    && !details.test
+                {
+                    free.insert(name.clone(), message.clone());
+                }
+            }
             Expr::DefDecl { name, details, .. } => {
                 if let Some(message) = &details.deprecated
                     && !details.test

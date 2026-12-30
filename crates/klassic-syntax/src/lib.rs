@@ -1,11 +1,72 @@
 use klassic_span::{Diagnostic, SourceFile, Span};
 
+pub mod build_log;
+
 pub trait ModuleStore: Sync {
+    /// A library supplies its own relocatable IR, even with caching disabled.
+    fn publishing(&self) -> Option<&str> {
+        None
+    }
+    fn module_ir(&self, _path: &str) -> Option<&[u8]> {
+        None
+    }
+    fn checked_unit(&self, _path: &str) -> Option<&[u8]> {
+        None
+    }
+    fn library_locations(&self, _path: &str) -> Option<&str> {
+        None
+    }
+    fn library_helpers(&self) -> (bool, bool) {
+        (false, false)
+    }
+    fn own_symbol(&self, _module: &str, _symbol: &str) {}
+    /// Specializations of prelude and generated runtime definitions have
+    /// no source module. Any publisher may supply their exact ABI variant.
+    fn shared_symbol(&self, _symbol: &str) {}
+    fn library_imports(&self) -> &[String] {
+        &[]
+    }
+    /// Names to retain when building a library without an application entry.
+    fn roots(&self) -> &[String] {
+        &[]
+    }
+    /// Include exported methods and default argument functions after lowering
+    /// has assigned them their backend symbol names.
+    fn link_roots(&self) -> Vec<String> {
+        self.roots().to_vec()
+    }
+    /// Notify reverse dependencies before visiting consumers. The result
+    /// counts previous readers whose required contract changed.
+    fn provide(&self, _kind: &str, _provider: &str, _stamp: &[u8]) -> usize {
+        0
+    }
+    /// Record a direct dependency. True means the previous project's
+    /// record was invalidated, never that another record is safe to use.
+    fn depends(&self, _kind: &str, _provider: &str, _consumer: &str, _stamp: &[u8]) -> bool {
+        false
+    }
+    /// A decoded entry was accepted after checking its ambient dependencies.
+    /// Only accepted records may become part of a published library.
+    fn reused(&self, _name: &str, _kind: &str, _key: &[u8], _bytes: &[u8]) {}
+    fn write_named(&self, _name: &str, kind: &str, key: &[u8], bytes: &[u8]) {
+        self.write(kind, key, bytes);
+    }
+    /// Only the definition in the published module. A client can have
+    /// a different valid specialization under the same primary key.
+    fn published_object(&self, _name: &str, _kind: &str, _key: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    fn read_named(&self, name: &str, kind: &str, key: &[u8]) -> Option<Vec<u8>> {
+        self.published_object(name, kind, key)
+            .or_else(|| self.read(kind, key))
+    }
     fn read(&self, kind: &str, key: &[u8]) -> Option<Vec<u8>>;
     fn write(&self, kind: &str, key: &[u8], bytes: &[u8]);
 }
 
 mod few;
+mod free_values;
+pub use free_values::free_values;
 mod resources;
 pub use few::Few;
 pub mod arguments;
@@ -78,6 +139,9 @@ pub struct TypeClassMethod {
 /// The type an instance is for, including the name used for dispatch.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct InstanceTarget {
+    /// Lexical scope of a derived instance, whose generated code has
+    /// separate source locations.
+    pub derived_at: Option<Span>,
     pub name: String,
     pub annotation: TypeAnnotation,
 }
@@ -292,6 +356,8 @@ impl ExitKind {
 /// What a `def` says besides its name and its body.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DefDetails {
+    /// Private instance scope supplied by a specialization request.
+    pub evidence_owner: Option<String>,
     pub type_params: Vec<String>,
     pub constraints: Vec<TypeClassConstraint>,
     pub params: Vec<String>,
@@ -302,6 +368,66 @@ pub struct DefDetails {
     pub deprecated: Option<String>,
     /// Whether the def carries `@test`, so that `klassic test` runs it.
     pub test: bool,
+}
+
+/// Declaration of a checked module binding. Only module readers construct
+/// these. The checker owns the encoding of the scheme. Name resolution and
+/// argument arrangement have no access to the implementation.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct BindingHeader {
+    pub scheme: Vec<u8>,
+    pub shape: BindingShape,
+    pub inputs: DeclarationInputs,
+}
+
+/// Information used by source mapping and implicit declaration generators
+/// before a checked implementation is loaded.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DeclarationInputs {
+    pub functions: Vec<(Span, String)>,
+    pub named_fields: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub references: std::collections::BTreeSet<String>,
+    /// Lexical uses in the declaration-order graph. A field is never a
+    /// reference to a top-level binding of the same spelling.
+    pub reads: std::collections::BTreeSet<String>,
+}
+
+impl DeclarationInputs {
+    pub fn collect_references(&mut self, expr: &Expr) {
+        if let Expr::Identifier { name, .. } | Expr::FieldAccess { field: name, .. } = expr {
+            self.references.insert(name.clone());
+        }
+        expr.for_each_child(&mut |e| self.collect_references(e));
+    }
+    pub fn collect(&mut self, expr: &Expr) {
+        match expr {
+            Expr::DefDecl { name, span, .. } if !is_default_name(name) => {
+                self.functions.push((*span, name.clone()))
+            }
+            Expr::Call {
+                callee, arguments, ..
+            } => {
+                if let Expr::FieldAccess { field, .. } = callee.as_ref() {
+                    for arg in arguments {
+                        if let Expr::NamedArgument { name, .. } = arg {
+                            self.named_fields
+                                .entry(field.clone())
+                                .or_default()
+                                .insert(name.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        expr.for_each_child(&mut |e| self.collect(e));
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub enum BindingShape {
+    Function(Box<DefDetails>, bool),
+    Value(bool, Option<Box<TypeAnnotation>>),
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -558,6 +684,11 @@ pub enum Expr {
         expressions: Vec<Expr>,
         span: Span,
     },
+    CompiledBinding {
+        name: String,
+        header: Box<BindingHeader>,
+        span: Span,
+    },
 }
 
 /// An expression fits into one cache line. Every pass walks over all of them,
@@ -577,6 +708,7 @@ macro_rules! each_child {
             | Expr::Null { .. }
             | Expr::Unit { .. }
             | Expr::Identifier { .. }
+            | Expr::CompiledBinding { .. }
             | Expr::ModuleHeader { .. }
             | Expr::Import { .. }
             | Expr::RecordDeclaration { .. }
@@ -736,8 +868,18 @@ macro_rules! each_annotation {
 }
 
 impl Expr {
-    /// Call `f` on each direct child expression, in evaluation order.
-    /// The type parameters that a declaration has.
+    /// A source or imported function declaration, independent of its body.
+    pub fn function_header(&self) -> Option<(&String, &DefDetails)> {
+        match self {
+            Expr::DefDecl { name, details, .. } => Some((name, details)),
+            Expr::CompiledBinding { name, header, .. } => match &header.shape {
+                BindingShape::Function(details, _) => Some((name, details)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn type_params(&self) -> &[String] {
         match self {
             Self::DefDecl { details, .. } => &details.type_params,
@@ -759,7 +901,7 @@ impl Expr {
         }
     }
 
-    pub fn for_each_child(&self, f: &mut dyn FnMut(&Expr)) {
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         each_child!(self, f, iter)
     }
 
@@ -778,6 +920,29 @@ impl Expr {
     pub fn for_each_annotation_mut(&mut self, f: &mut dyn FnMut(&mut TypeAnnotation)) {
         each_annotation!(self, f, iter_mut, mut)
     }
+}
+
+/// The text of an annotation with other names for the types in it. A name with
+/// a `:` behind it is the field of a structural record, one behind a `'` a
+/// variable.
+pub fn map_annotation_names(text: &str, mut renamed: impl FnMut(&str) -> Option<String>) -> String {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_part) {
+        let (before, from) = rest.split_at(start);
+        let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
+        let (word, after) = from.split_at(end);
+        result.push_str(before);
+        let is_type = !before.ends_with('\'') && !after.trim_start().starts_with(':');
+        match is_type.then(|| renamed(word)).flatten() {
+            Some(renamed) => result.push_str(&renamed),
+            None => result.push_str(word),
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
 }
 
 /// Stands between a name and the module it is from, in a program where several
@@ -887,6 +1052,7 @@ impl Expr {
             | Self::Null { span }
             | Self::Unit { span }
             | Self::Identifier { span, .. }
+            | Self::CompiledBinding { span, .. }
             | Self::ModuleHeader { span, .. }
             | Self::Import { span, .. }
             | Self::RecordDeclaration { span, .. }
@@ -2168,6 +2334,25 @@ pub fn default_name(name: &str, position: usize) -> String {
 
 const DEFAULT_MARK: &str = "__default_";
 
+pub fn written_method(name: &str) -> String {
+    if let Some((method, at)) = name.rsplit_once(DEFAULT_MARK)
+        && let Ok(at) = at.parse()
+    {
+        return default_name(written_name(method), at);
+    }
+    written_name(name).to_owned()
+}
+
+/// The default belongs to the resolved method in its declaring module.
+pub fn separate_method(path: &str, name: &str) -> String {
+    if let Some((method, at)) = name.rsplit_once(DEFAULT_MARK)
+        && let Ok(at) = at.parse()
+    {
+        return default_name(&separate_name(path, method), at);
+    }
+    separate_name(path, name)
+}
+
 /// The function that answers with the default value of a parameter of `function`.
 fn default_value(
     function: &str,
@@ -2179,6 +2364,7 @@ fn default_value(
     Expr::DefDecl {
         name: default_name(function, position),
         details: Box::new(DefDetails {
+            evidence_owner: None,
             type_params: type_params.to_vec(),
             constraints: Vec::new(),
             params: Vec::new(),
@@ -2310,6 +2496,9 @@ fn element_signs(tokens: &[Token]) -> klassic_span::collections::HashSet<usize> 
 struct Parser {
     tokens: Vec<Token>,
     index: usize,
+    // Temporary bindings inside a definition are local to that definition.
+    // Moving it in the merged source must not change its generated names.
+    definition_start: Option<usize>,
     /// The signs and opening parentheses that start an element of a
     /// collection, as in `[1 -1]` and `[a (b + c)]`.
     element_signs: klassic_span::collections::HashSet<usize>,
@@ -2349,7 +2538,9 @@ pub fn present_name(place: Span) -> String {
     format!("{PRESENT}{}_{}", place.start, place.end)
 }
 
-const PRESENT: &str = "__present";
+/// Prefix for the parser's temporary in a null test. The dollar sign
+/// keeps generated bindings separate from identifiers in the source.
+pub const PRESENT: &str = "__present$";
 
 /// Whether `expr` is what `klassic-rewrite` makes of `a?.f`. With nothing to
 /// answer, as for `a?.push(1)`, it is an `if` without `else`.
@@ -2419,6 +2610,7 @@ fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         Self {
+            definition_start: None,
             element_signs: element_signs(&tokens),
             tokens,
             index: 0,
@@ -2930,6 +3122,7 @@ impl Parser {
             private_to: None,
             class_name: class_name.into(),
             for_type_annotation: Box::new(InstanceTarget {
+                derived_at: None,
                 name: for_type,
                 annotation: for_type_annotation,
             }),
@@ -4039,7 +4232,7 @@ impl Parser {
         self.expect_assign()?;
         let value = self.parse_expression()?;
         let mut parts = Vec::new();
-        let name = Self::bound_name(binding, &mut parts);
+        let name = self.bound_name(binding, &mut parts);
         into.push(Expr::VarDecl {
             mutable: false,
             name,
@@ -4096,11 +4289,12 @@ impl Parser {
 
     /// The name of the variable that holds what `binding` stands for. One to
     /// take apart is added to `parts`.
-    fn bound_name(binding: Binding, parts: &mut Vec<(String, Pattern)>) -> String {
+    fn bound_name(&self, binding: Binding, parts: &mut Vec<(String, Pattern)>) -> String {
         match binding {
             Binding::Name(name, _) => name,
             Binding::Parts(pattern) => {
-                let name = format!("__whole_{}", pattern.span().start);
+                let offset = pattern.span().start - self.definition_start.unwrap_or(0);
+                let name = format!("__whole_{offset}");
                 parts.push((name.clone(), pattern));
                 name
             }
@@ -4120,6 +4314,15 @@ impl Parser {
     }
 
     fn parse_function_declaration(&mut self) -> Result<Expr, Diagnostic> {
+        // Nested definitions share the parent's lexical scope.
+        let outer = self.definition_start;
+        self.definition_start = outer.or(Some(self.peek().span.start));
+        let result = self.parse_function_contents();
+        self.definition_start = outer;
+        result
+    }
+
+    fn parse_function_contents(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
@@ -4151,6 +4354,7 @@ impl Parser {
         Ok(Expr::DefDecl {
             name,
             details: Box::new(DefDetails {
+                evidence_owner: None,
                 type_params,
                 constraints,
                 params,
@@ -4271,6 +4475,7 @@ impl Parser {
         Ok(Expr::DefDecl {
             name,
             details: Box::new(DefDetails {
+                evidence_owner: None,
                 type_params: Vec::new(),
                 constraints: Vec::new(),
                 params,
@@ -4432,7 +4637,7 @@ impl Parser {
             Binding::Name(_, span) => *span,
             Binding::Parts(pattern) => pattern.span(),
         };
-        let binding = Self::bound_name(binding, &mut parts);
+        let binding = self.bound_name(binding, &mut parts);
         match self.peek().kind {
             TokenKind::In => {
                 self.bump();
@@ -5708,7 +5913,7 @@ impl Parser {
                     TokenMarker::Assign,
                 ])?;
                 let position = parameters.names.len();
-                let name = Self::bound_name(binding, &mut parameters.parts);
+                let name = self.bound_name(binding, &mut parameters.parts);
                 parameters.names.push(name);
                 parameters.annotations.push(annotation);
                 if matches!(self.peek().kind, TokenKind::Assign) {
@@ -7048,6 +7253,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         Expr::Null { .. } => Expr::Null { span },
         Expr::Unit { .. } => Expr::Unit { span },
         Expr::Identifier { name, .. } => Expr::Identifier { name, span },
+        Expr::CompiledBinding { name, header, .. } => Expr::CompiledBinding { name, header, span },
         Expr::ModuleHeader {
             name,
             private,
@@ -7207,6 +7413,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             ..
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated,
                 test,
                 type_params,
@@ -7218,6 +7425,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    evidence_owner,
                     deprecated,
                     test,
                     type_params,
@@ -7391,6 +7599,31 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn destructuring_names_are_local_to_the_definition() {
+        fn collect(expr: &Expr, names: &mut Vec<String>) {
+            if let Expr::VarDecl { name, .. } | Expr::Foreach { binding: name, .. } = expr
+                && name.starts_with("__whole_")
+            {
+                names.push(name.clone());
+            }
+            expr.for_each_child(&mut |child| collect(child, names));
+        }
+        let bindings = |prefix: &str| {
+            let source = format!(
+                "{prefix}def f(xs) = {{ val (x,y) = (1,2)\nforeach((a,b) in xs) println(a + b) }}"
+            );
+            let tree = parse_source(&SourceFile::new("test.kl", source)).unwrap();
+            let mut names = Vec::new();
+            collect(&tree, &mut names);
+            names
+        };
+        let original = bindings("");
+        assert_eq!(original.len(), 2);
+        assert_ne!(original[0], original[1]);
+        assert_eq!(original, bindings("def preceding() = 42\n"));
     }
 
     #[test]

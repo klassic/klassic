@@ -150,12 +150,34 @@ pub(super) fn key(expr: &Expr) -> usize {
 }
 
 impl NodeInfo {
-    pub(super) fn portable(&self, expr: &Expr) -> bool {
+    // These flags are indexed by address within one checker. A persistent
+    // unit stores them in expression traversal order instead.
+    pub(super) fn flags(&self, expr: &Expr) -> u8 {
         let at = key(expr);
-        !self.builtins.contains(&at)
-            && !self.class_methods.contains(&at)
-            && !self.present.contains(&at)
-            && !self.adapted.contains_key(&at)
+        u8::from(self.builtins.contains(&at))
+            | u8::from(self.class_methods.contains(&at)) << 1
+            | u8::from(self.present.contains(&at)) << 2
+            | u8::from(self.adapted.contains_key(&at)) << 3
+    }
+
+    pub(super) fn restore(&mut self, expr: &Expr, ty: Option<Type>, flags: u8) {
+        self.forget_one(expr);
+        if let Some(ty) = ty {
+            if flags & 8 != 0 {
+                self.adapted.insert(key(expr), ty);
+            } else {
+                self.types.insert(key(expr), ty);
+            }
+        }
+        if flags & 1 != 0 {
+            self.mark_builtin(expr);
+        }
+        if flags & 2 != 0 {
+            self.mark_class_method(expr);
+        }
+        if flags & 4 != 0 {
+            self.mark_present(expr);
+        }
     }
 
     pub(super) fn record(&mut self, expr: &Expr, ty: &Type) {
@@ -397,7 +419,12 @@ impl TypeChecker {
     /// The types that a type class method is about where it is used as a
     /// function of the type `used`: what stands for the parameters of its
     /// class.
-    fn class_arguments(&self, class_name: &str, method: &str, used: &Type) -> Option<Vec<Type>> {
+    pub(super) fn class_arguments(
+        &self,
+        class_name: &str,
+        method: &str,
+        used: &Type,
+    ) -> Option<Vec<Type>> {
         let class = self.typeclasses.get(class_name)?;
         let method = class.methods.iter().find(|found| found.name == method)?;
         let mut found = HashMap::default();
@@ -1287,12 +1314,27 @@ pub(super) const METHOD_FUNCTION: &str = "klassicSizedExt";
 type Candidates = HashMap<(String, String), Vec<Candidate>>;
 
 /// The methods declared in `expr` as functions.
+// A method can be materialized independently of any other declaration.
+// Keep the complete qualified head, escaping bytes so that generic
+// arguments and underscores cannot introduce symbol separators.
+fn dispatch_head(text: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in text.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if b.is_ascii_alphanumeric() {
+            out.push(char::from(b));
+        } else {
+            write!(out, "_{b:02x}").unwrap();
+        }
+    }
+    out
+}
+
 fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
     let Expr::Block { expressions, .. } = expr else {
         return HashMap::default();
     };
     let mut methods = HashMap::default();
-    let mut instance_number = 0;
     for (index, declaration) in expressions.iter().enumerate() {
         match declaration {
             Expr::ExtensionDeclaration {
@@ -1315,11 +1357,8 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                         let key = (receiver.clone(), name.clone());
                         let known: &mut Vec<Candidate> = methods.entry(key).or_default();
                         // `List<Int>` and `List<Long>` can both have it.
-                        let number = match known.len() {
-                            0 => String::new(),
-                            others => format!("__{others}"),
-                        };
-                        *name = format!("{METHOD_FUNCTION}{receiver}{number}__{name}");
+                        let head = dispatch_head(&receiver_type.text);
+                        *name = format!("{METHOD_FUNCTION}{receiver}__{name}__for_{head}");
                         own_type_params.splice(0..0, type_params.iter().cloned());
                         params.insert(0, (**this_name).clone());
                         param_annotations.insert(0, Some((**receiver_type).clone()));
@@ -1341,15 +1380,18 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                 private_to,
                 ..
             } if checker.typeclasses.contains_key(class_name.as_str()) => {
-                instance_number += 1;
+                let class = dispatch_head(class_name);
+                let head = dispatch_head(&for_type_annotation.text);
+                let owner = private_to
+                    .as_deref()
+                    .map_or_else(String::new, |(path, _)| dispatch_head(path));
                 for method in declared {
                     let mut function = method.clone();
                     if let Expr::DefDecl { name, details, .. } = &mut function {
                         let own_constraints = &mut details.constraints;
                         let method = name.clone();
-                        // Not by `index`, which grows when functions are added
-                        // in front of it, and would then name another one.
-                        *name = format!("klassicSizedInstance{instance_number}__{method}");
+                        *name =
+                            format!("klassicSizedInstance__{method}__for_{class}__{head}__{owner}");
                         own_constraints.extend(constraints.iter().cloned());
                         let mut variables = HashMap::default();
                         let instance = split_top_level(&for_type_annotation.text, ',')
@@ -1369,7 +1411,7 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                             .or_insert_with(Vec::new)
                             .push(Candidate {
                                 index,
-                                private_scope: private_to.as_ref().map(|owner| owner.1),
+                                private_scope: private_to.as_deref().cloned(),
                                 receiver: String::new(),
                                 instance: Some(((**class_name).clone(), instance)),
                                 function,
@@ -1383,18 +1425,37 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
     methods
 }
 
+pub(super) fn exported_methods(expr: &Expr, checker: &mut TypeChecker, spans: &[Span]) -> Placed {
+    let mut added = dispatch_candidates(expr, checker)
+        .into_values()
+        .flatten()
+        .filter(|m| spans.contains(&m.function.span()) && m.instance.is_some())
+        .map(|m| (m.index, m.function))
+        .collect::<Vec<_>>();
+    added.sort_by_key(|(index, function)| (*index, function.span().start));
+    added
+}
+
 /// Expressions by their places in the program.
 type Placed = Vec<(usize, Expr)>;
 
 /// Whether `resolve_dispatch` would change `expr`, which `checker` has checked.
 pub(super) fn has_dispatch(expr: &Expr, checker: &mut TypeChecker) -> bool {
     let methods = dispatch_candidates(expr, checker);
-    let dispatch = Dispatch {
+    let mut dispatch = Dispatch {
         checker,
         methods,
+        owner: None,
         used: Vec::new(),
     };
-    dispatch.concerns(expr)
+    if let Expr::Block { expressions, .. } = expr {
+        expressions.iter().any(|item| {
+            dispatch.enter(item);
+            dispatch.concerns(item)
+        })
+    } else {
+        dispatch.concerns(expr)
+    }
 }
 
 /// Rewrite extension method calls and type class method calls on receivers
@@ -1420,11 +1481,13 @@ pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) -> (P
     let mut dispatch = Dispatch {
         checker,
         methods,
+        owner: None,
         used: Vec::new(),
     };
     let mut changed = Vec::new();
     for (index, expression) in expressions.iter_mut().enumerate() {
         let used = dispatch.used.len();
+        dispatch.enter(expression);
         dispatch.visit(expression);
         if dispatch.used.len() > used {
             let span = expression.span();
@@ -1444,7 +1507,7 @@ pub(super) fn resolve_dispatch(expr: &mut Expr, checker: &mut TypeChecker) -> (P
 struct Candidate {
     /// Position of the declaration the method comes from.
     index: usize,
-    private_scope: Option<Span>,
+    private_scope: Option<(String, Span)>,
     /// What an extension method is declared for, as written.
     receiver: String,
     /// The class of an instance and the types it is for; `None` for an
@@ -1456,10 +1519,17 @@ struct Candidate {
 struct Dispatch<'a> {
     checker: &'a TypeChecker,
     methods: Candidates,
+    owner: Option<String>,
     used: Vec<(usize, Expr)>,
 }
 
 impl Dispatch<'_> {
+    fn enter(&mut self, item: &Expr) {
+        self.owner = item
+            .function_header()
+            .and_then(|(_, d)| d.evidence_owner.clone());
+    }
+
     /// The function a method call stands for.
     fn called(&self, callee: &Expr) -> Option<(usize, Expr)> {
         let Expr::FieldAccess { target, field, .. } = callee else {
@@ -1546,12 +1616,17 @@ impl Dispatch<'_> {
         {
             return None;
         }
+        let span = self.checker.lexical_site(span);
         let matching: Vec<(Vec<Type>, &Candidate)> = candidates
             .iter()
             .filter(|candidate| {
                 candidate
                     .private_scope
-                    .is_none_or(|scope| scope.start <= span.start && span.end <= scope.end)
+                    .as_ref()
+                    .is_none_or(|(owner, scope)| {
+                        Some(owner) == self.owner.as_ref()
+                            || (scope.start <= span.start && span.end <= scope.end)
+                    })
             })
             .filter_map(|candidate| Some((candidate.instance.as_ref()?.1.clone(), candidate)))
             .filter(|(provided, _)| match_types(provided, &arguments).is_some())
@@ -2293,6 +2368,7 @@ impl Lowering<'_> {
         self.made.push(Expr::DefDecl {
             name: function.clone(),
             details: Box::new(DefDetails {
+                evidence_owner: None,
                 type_params: Vec::new(),
                 constraints: Vec::new(),
                 params: vec![bound],

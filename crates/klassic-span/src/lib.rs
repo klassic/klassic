@@ -1,6 +1,8 @@
 pub mod collections;
 mod relative;
-pub use relative::with_span_base;
+pub use relative::{
+    record_span_sections, with_span_base, with_span_sections, without_span_locations,
+};
 
 use std::fmt;
 use std::sync::Arc;

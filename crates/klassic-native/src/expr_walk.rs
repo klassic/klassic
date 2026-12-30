@@ -342,6 +342,7 @@ pub(crate) fn children(expr: &Expr) -> Children<'_> {
         | Expr::Null { .. }
         | Expr::Unit { .. }
         | Expr::Identifier { .. }
+        | Expr::CompiledBinding { .. }
         | Expr::ModuleHeader { .. }
         | Expr::Import { .. }
         | Expr::RecordDeclaration { .. }

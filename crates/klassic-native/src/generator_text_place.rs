@@ -19,9 +19,6 @@ use crate::portable_asm::{self, PortableAsm};
 /// From how many bytes on a string is worth a call.
 const LONG: u32 = 64;
 
-/// The cells of a program that remembers a place: the RootCell of the string,
-/// then the place.
-const CELLS: usize = 4;
 /// How many characters are in front of the place, and how many bytes.
 const CHARACTERS: u32 = 8;
 const BYTES: u32 = 16;
@@ -32,11 +29,11 @@ const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
 const LOW_BITS: u64 = 0x0101_0101_0101_0101;
 
 pub(super) struct TextPlace<M: Machine> {
-    cells: Option<Address<M>>,
-    skip: Option<Label>,
-    count: Option<Label>,
-    find: Option<Label>,
-    length: Option<Label>,
+    pub(super) cells: Option<Address<M>>,
+    pub(super) skip: Option<Label>,
+    pub(super) count: Option<Label>,
+    pub(super) find: Option<Label>,
+    pub(super) length: Option<Label>,
 }
 
 impl<M: Machine> Default for TextPlace<M> {
@@ -332,10 +329,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn text_cells(&mut self) -> Address<M> {
-        match self.text_place.cells {
-            Some(cells) => cells,
-            None => *self.text_place.cells.insert(self.asm.reserve_cells(CELLS)),
-        }
+        self.shared_cell(crate::machine::SharedCell::TextPosition)
     }
 
     /// x7 = the string in x0, x10 = the cells; go to `other` if that is not the

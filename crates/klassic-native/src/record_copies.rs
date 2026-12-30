@@ -71,6 +71,11 @@ pub(crate) fn declare_copies(mut expr: Expr, offset: usize) -> Expr {
 /// `copy` of their own.
 fn collect(expr: &mut Expr, named: &mut HashSet<String>, own: &mut HashSet<String>) {
     match expr {
+        Expr::CompiledBinding { header, .. } => {
+            if let Some(fields) = header.inputs.named_fields.get("copy") {
+                named.extend(fields.iter().cloned());
+            }
+        }
         Expr::Call {
             callee, arguments, ..
         } if matches!(callee.as_ref(), Expr::FieldAccess { field, .. } if field == "copy") => {
@@ -83,9 +88,11 @@ fn collect(expr: &mut Expr, named: &mut HashSet<String>, own: &mut HashSet<Strin
             receiver_type,
             methods,
             ..
-        } if methods
-            .iter()
-            .any(|method| matches!(method, Expr::DefDecl { name, .. } if name == "copy")) =>
+        } if methods.iter().any(|method| {
+            method
+                .function_header()
+                .is_some_and(|(name, _)| name == "copy")
+        }) =>
         {
             let receiver = receiver_type.text.trim().trim_start_matches('#');
             let name = receiver.split('<').next().unwrap_or(receiver);

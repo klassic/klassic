@@ -53,7 +53,7 @@ const DOUBLES: [u32; 7] = [8, 9, 10, 11, 12, 13, 14];
 const COMPUTING: std::ops::Range<u32> = 2..8;
 
 /// Where a variable is during a loop that only computes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Home {
     Word(Reg),
     Double(u32),
@@ -1193,7 +1193,13 @@ impl<M: Machine> Emitter<M> {
                     return None;
                 }
                 // One that functions share is an object.
-                if *mutable && (self.shares_mutable(name) || self.shared_globals.contains(name)) {
+                if *mutable
+                    && (self.shares_mutable(name)
+                        || self.binding_query(
+                            super::generator_object::BindingFact::SharedGlobal,
+                            name,
+                        ))
+                {
                     return None;
                 }
                 survey.declare(name, ty);

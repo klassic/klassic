@@ -504,45 +504,45 @@ impl X64Runtime {
         // bytes -- is completely unaffected by this branch.
         let windows = if is_windows {
             Some(WindowsRuntime {
-                win_init: asm.create_text_label(),
-                win_write: asm.create_text_label(),
-                win_output_file_type: asm.create_text_label(),
-                win_mmap: asm.create_text_label(),
-                win_unmap: asm.create_text_label(),
-                win_exit: asm.create_text_label(),
-                win_sleep: asm.create_text_label(),
-                win_time_now_millis: asm.create_text_label(),
-                win_zone_offset: asm.create_text_label(),
-                win_qpc: asm.create_text_label(),
-                win_qpf: asm.create_text_label(),
-                win_monotonic_ns: asm.create_text_label(),
+                win_init: asm.runtime_label("win_init"),
+                win_write: asm.runtime_label("win_write"),
+                win_output_file_type: asm.runtime_label("win_output_file_type"),
+                win_mmap: asm.runtime_label("win_mmap"),
+                win_unmap: asm.runtime_label("win_unmap"),
+                win_exit: asm.runtime_label("win_exit"),
+                win_sleep: asm.runtime_label("win_sleep"),
+                win_time_now_millis: asm.runtime_label("win_time_now_millis"),
+                win_zone_offset: asm.runtime_label("win_zone_offset"),
+                win_qpc: asm.runtime_label("win_qpc"),
+                win_qpf: asm.runtime_label("win_qpf"),
+                win_monotonic_ns: asm.runtime_label("win_monotonic_ns"),
                 stdout_handle: asm.data_label_with_i64s(&[0]),
                 stderr_handle: asm.data_label_with_i64s(&[0]),
-                win_mkdir: asm.create_text_label(),
-                win_rmdir: asm.create_text_label(),
-                win_move: asm.create_text_label(),
-                win_copy_file: asm.create_text_label(),
-                win_getcwd: asm.create_text_label(),
-                win_get_temp_path: asm.create_text_label(),
-                win_get_file_attributes: asm.create_text_label(),
+                win_mkdir: asm.runtime_label("win_mkdir"),
+                win_rmdir: asm.runtime_label("win_rmdir"),
+                win_move: asm.runtime_label("win_move"),
+                win_copy_file: asm.runtime_label("win_copy_file"),
+                win_getcwd: asm.runtime_label("win_getcwd"),
+                win_get_temp_path: asm.runtime_label("win_get_temp_path"),
+                win_get_file_attributes: asm.runtime_label("win_get_file_attributes"),
                 stdin_handle: asm.data_label_with_i64s(&[0]),
                 consoles: asm.data_label_with_i64s(&[0, 0]),
                 typed_ahead: asm.data_label_with_i64s(&[0, 0]),
-                win_find_first_file: asm.create_text_label(),
-                win_find_next_file: asm.create_text_label(),
-                win_find_close: asm.create_text_label(),
-                win_get_command_line: asm.create_text_label(),
-                win_get_environment_strings: asm.create_text_label(),
-                win_create_file: asm.create_text_label(),
-                win_read: asm.create_text_label(),
-                win_close_handle: asm.create_text_label(),
-                win_delete_file: asm.create_text_label(),
+                win_find_first_file: asm.runtime_label("win_find_first_file"),
+                win_find_next_file: asm.runtime_label("win_find_next_file"),
+                win_find_close: asm.runtime_label("win_find_close"),
+                win_get_command_line: asm.runtime_label("win_get_command_line"),
+                win_get_environment_strings: asm.runtime_label("win_get_environment_strings"),
+                win_create_file: asm.runtime_label("win_create_file"),
+                win_read: asm.runtime_label("win_read"),
+                win_close_handle: asm.runtime_label("win_close_handle"),
+                win_delete_file: asm.runtime_label("win_delete_file"),
                 // 8192 entries + 1 NULL terminator slot.
                 env_pointer_array: asm.data_label_with_i64s(&vec![0; 8193]),
                 argv_token_buffer: asm.data_label_with_bytes(&vec![0; 65_536]),
                 // 4096 entries + 1 NULL terminator slot.
                 argv_pointer_array: asm.data_label_with_i64s(&vec![0; 4097]),
-                win_get_env_var: asm.create_text_label(),
+                win_get_env_var: asm.runtime_label("win_get_env_var"),
                 system: windows_system::WindowsSystem::new(&mut asm),
             })
         } else {
@@ -2366,6 +2366,12 @@ impl X64Runtime {
     /// rax/rcx/rdi/rsi/r8/r11 (the clock_gettime syscall's registers
     /// plus the fold); the Windows shim preserves the legacy scratch registers.
     pub(crate) fn emit_read_monotonic_ns_to_rax(&mut self) {
+        self.emit_monotonic_read(None);
+    }
+
+    pub(crate) const CLOCK_FAILURE: &'static [u8] = b"klassic gc: monotonic clock failed\n";
+
+    pub(crate) fn emit_monotonic_read(&mut self, diagnostic: Option<DataLabel>) {
         if self.is_windows {
             self.asm.call_label(self.windows_runtime().win_monotonic_ns);
             return;
@@ -2379,8 +2385,8 @@ impl X64Runtime {
         let available = self.asm.create_text_label();
         self.asm.test_reg_reg(Reg::Rax, Reg::Rax);
         self.asm.jcc_label(Condition::Equal, available);
-        let message = b"klassic gc: monotonic clock failed\n";
-        let diagnostic = self.asm.data_label_with_bytes(message);
+        let message = Self::CLOCK_FAILURE;
+        let diagnostic = diagnostic.unwrap_or_else(|| self.asm.data_label_with_bytes(message));
         self.emit_write_data_raw(self.platform.stderr_fd(), diagnostic, message.len());
         self.emit_exit_code(1);
         self.asm.bind_text_label(available);
@@ -2474,8 +2480,8 @@ impl X64Runtime {
         let write_heap_string = self.asm.create_text_label();
         let windows_tls = (self.is_windows && self.can_spawn_mutators).then(|| WindowsMutatorTls {
             index: self.asm.data_label_with_i64s(&[0]),
-            current: self.asm.create_text_label(),
-            bind: self.asm.create_text_label(),
+            current: self.asm.runtime_label("tls_current"),
+            bind: self.asm.runtime_label("tls_bind"),
         });
         self.asm.windows_current_mutator = windows_tls.map(|tls| tls.current);
         let threads = (!self.is_windows || windows_tls.is_some()).then(|| GenerationalThreads {

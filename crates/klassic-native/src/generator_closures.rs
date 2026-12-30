@@ -94,7 +94,7 @@ pub(crate) fn function_type_parts(text: &str) -> Option<(Vec<&str>, &str)> {
 }
 
 /// The types are `Copy`, so a set lives as long as the compiler does.
-fn closure_set(mut ids: Vec<u32>) -> ClosureSet {
+pub(super) fn closure_set(mut ids: Vec<u32>) -> ClosureSet {
     ids.sort_unstable();
     ids.dedup();
     Box::leak(ids.into_boxed_slice())
@@ -116,19 +116,37 @@ pub(super) fn is_dispatcher(params: &[(String, ValueType)]) -> bool {
     params.first().is_some_and(|(name, _)| name == SELF)
 }
 
+/// The only call in the adaptor installed by add_open_member. Its
+/// ordinal follows the current dispatch table, including after pruning.
+pub(super) fn member_target(name: &str) -> Option<String> {
+    member_id(name).map(closure_name)
+}
+
+pub(super) fn member_id(name: &str) -> Option<u32> {
+    name.strip_prefix(OPEN_PREFIX)?
+        .split_once('_')?
+        .1
+        .parse()
+        .ok()
+}
+
 /// Whether `name` is the function a closure's body was compiled as. It takes
 /// everything it reads from the closure.
+pub(super) fn closure_name(id: u32) -> String {
+    format!("{FUNCTION_PREFIX}{id}")
+}
+
 pub(super) fn is_closure_function(name: &str) -> bool {
     name.starts_with(FUNCTION_PREFIX)
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct ClosureDef {
-    params: Vec<String>,
-    body: Expr,
-    captures: Vec<(String, ValueType)>,
+    pub(super) params: Vec<String>,
+    pub(super) body: Expr,
+    pub(super) captures: Vec<(String, ValueType)>,
     /// How the value prints.
-    text: String,
+    pub(super) text: String,
 }
 
 impl Keyed for ClosureDef {
@@ -239,7 +257,7 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    fn closure_id(
+    pub(super) fn closure_id(
         &mut self,
         params: &[String],
         body: &Expr,
@@ -278,6 +296,7 @@ impl<M: Machine> Emitter<M> {
             declared_return: None,
             return_annotation: None,
         });
+        self.object_closures.push((id, None));
         self.closures.push(ClosureDef {
             params: params.to_vec(),
             body: body.clone(),
@@ -479,7 +498,8 @@ impl<M: Machine> Emitter<M> {
             .map(|capture| (capture.name.clone(), capture.ty))
             .collect();
         let id = self.closure_id(params, body, types, text);
-        self.asm.mov_imm64(Reg::X0, u64::from(id));
+        self.object_closures.push((id, Some(self.asm.code_end())));
+        self.asm.mov_closure_id(id);
         let mut parts = vec![self.push_part(ValueType::Int)];
         for Capture { name, ty, source } in captures {
             // What the slot of the object holds: a number, or a reference.
@@ -497,6 +517,7 @@ impl<M: Machine> Emitter<M> {
                     if self.is_shared_capture(&name) {
                         if !self.boxed_mutable_slots.contains(&slot) {
                             if self.mutable_slots.contains(&slot) {
+                                self.object_boxes.push(plain_name(&name).to_owned());
                                 self.wants_box.insert(plain_name(&name).to_owned());
                             }
                             self.emit_box_binding(ty);
@@ -518,7 +539,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Whether a closure holds a box for this name. Decided by the name alone,
     /// because the body can be compiled before the closure is.
-    fn is_shared_capture(&self, name: &str) -> bool {
+    pub(super) fn is_shared_capture(&self, name: &str) -> bool {
         if let Some(global) = global_name(name) {
             return self.global_uses.is_mutable_global(global);
         }
@@ -528,7 +549,11 @@ impl<M: Machine> Emitter<M> {
     /// Whether the program assigns a variable of this name, be it a scope entry
     /// made by `global_key`.
     pub(super) fn is_ever_assigned(&self, name: &str) -> bool {
-        self.mutable_names.contains(plain_name(name))
+        let name = plain_name(name);
+        self.builtin_mutables
+            .iter()
+            .any(|scope| scope.contains(name))
+            || self.binding_query(super::generator_object::BindingFact::Assigned, name)
     }
 
     /// Compile `val name = __closure_capture($self, id, at)`.
@@ -570,7 +595,25 @@ impl<M: Machine> Emitter<M> {
         (params.len() + 2 <= super::ARG_REGS.len()).then(|| self.open_functions(params, result))
     }
 
-    fn open_functions(&mut self, params: Vec<ValueType>, result: ValueType) -> ValueType {
+    pub(super) fn existing_dispatcher(
+        &self,
+        params: &[ValueType],
+        result: ValueType,
+    ) -> Option<ValueType> {
+        let index = self
+            .open_functions
+            .iter()
+            .position(|open| open.params == params && open.result == result)?;
+        Some(ValueType::Closure(closure_set(vec![
+            u32::MAX - index as u32,
+        ])))
+    }
+
+    pub(super) fn open_functions(
+        &mut self,
+        params: Vec<ValueType>,
+        result: ValueType,
+    ) -> ValueType {
         let known = self
             .open_functions
             .iter()
@@ -709,6 +752,52 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
+    // Registering a closure for the first time also creates a callable
+    // adapter. Record only membership of closures reachable by the ABI.
+    // Unrelated additions to the dispatcher must leave the key unchanged.
+    pub(super) fn dispatch_membership(
+        &self,
+        layouts: &[ValueType],
+        supplied: &[usize],
+    ) -> Vec<Vec<bool>> {
+        let mut membership = Vec::new();
+        for ty in layouts {
+            if let ValueType::Closure([open]) = ty
+                && is_open(*open)
+            {
+                let members = &self.open_functions[open_index(*open)].members;
+                let registered = |id| members.iter().any(|(member, _)| *member == id);
+                membership.push(
+                    layouts
+                        .iter()
+                        .filter_map(|ty| match ty {
+                            ValueType::Closure([id]) if !is_open(*id) => Some(registered(*id)),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+                // A generic can take the lambda as compile-time evidence.
+                // Such a parameter has no value slot in the machine ABI.
+                // Distinguish a new closure from a predicted closure and
+                // one which already has its adapter, by parameter position.
+                for &slot in supplied {
+                    let (params, body) = &self.lambdas[slot];
+                    membership.push(
+                        self.closures
+                            .places(&body.span())
+                            .filter_map(|i| {
+                                let c = &self.closures[i];
+                                (c.params == *params && c.body == **body)
+                                    .then(|| registered(i as u32))
+                            })
+                            .collect(),
+                    );
+                }
+            }
+        }
+        membership
+    }
+
     /// Give lambda `id` a function that calls it, for the dispatcher of the
     /// open functions `open`.
     fn add_open_member(&mut self, open: u32, id: u32) {
@@ -739,7 +828,31 @@ impl<M: Machine> Emitter<M> {
             format!("{OPEN_PREFIX}{index}_{id}"),
             open_function_info(label, ty, &params, result, body),
         ));
+        self.object_members.push((self.functions.len() - 1, id, ty));
         self.pending.push(self.functions.len() - 1);
+    }
+
+    /// Return the member entry and whether it was created by this import.
+    pub(super) fn import_member(&mut self, ty: ValueType, id: u32) -> (usize, usize) {
+        let ValueType::Closure([open]) = ty else {
+            unreachable!()
+        };
+        let first = self.pending.len();
+        self.add_open_member(*open, id);
+        if first < self.pending.len() {
+            return (self.pending.pop().unwrap(), 1);
+        }
+        let (_, label) = self.open_functions[open_index(*open)]
+            .members
+            .iter()
+            .find(|(known, _)| *known == id)
+            .unwrap();
+        let entry = self
+            .functions
+            .iter()
+            .position(|(_, info)| info.label == *label)
+            .unwrap();
+        (entry, 0)
     }
 
     /// `__handler(f)`: `f` as a value that no longer says which lambda it is.
@@ -758,6 +871,20 @@ impl<M: Machine> Emitter<M> {
         };
         self.open_to(open, set);
         Ok(handler)
+    }
+
+    /// An open dispatcher has a stable signature. Its set of members
+    /// is populated by the final program, after linking all callers.
+    pub(super) fn dispatcher_layout(
+        &self,
+        set: ClosureSet,
+    ) -> Option<(&[ValueType], ValueType, Label)> {
+        let [id] = set else { return None };
+        if !is_open(*id) {
+            return None;
+        }
+        let d = self.open_functions.get(open_index(*id))?;
+        Some((&d.params, d.result, d.dispatcher))
     }
 
     pub(super) fn is_open_dispatcher(&self, function: usize) -> bool {
@@ -850,7 +977,12 @@ impl<M: Machine> Emitter<M> {
         self.expression(value)?;
         self.emit_gc_load_ptr(Reg::X0, 0);
         self.emit_unbox_scalar(ValueType::Int);
-        self.asm.mov_imm64(Reg::X1, *id as u64);
+        // Dispatch tests refer to the same link-local symbol as the
+        // constructor. Both operands use the backend's fixed-width fixup.
+        self.asm.mov_reg(Reg::X1, Reg::X0);
+        let id = *id as u32;
+        self.object_closures.push((id, Some(self.asm.code_end())));
+        self.asm.mov_closure_id(id);
         self.asm.cmp_reg(Reg::X0, Reg::X1);
         self.asm.cset(Reg::X0, Cond::Eq);
         Ok(Some(ValueType::Bool))
@@ -1080,9 +1212,11 @@ impl<M: Machine> Emitter<M> {
         self.emit_gc_load_ptr(Reg::X0, 0);
         self.emit_unbox_scalar(ValueType::Int);
         let end = self.asm.new_label();
+        self.asm.mov_reg(Reg::X1, Reg::X0);
         for (id, text) in texts {
             let next = self.asm.new_label();
-            self.asm.mov_imm64(Reg::X1, u64::from(id));
+            self.object_closures.push((id, Some(self.asm.code_end())));
+            self.asm.mov_closure_id(id);
             self.asm.cmp_reg(Reg::X0, Reg::X1);
             self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
             self.emit_interned_string(&text);
@@ -1200,7 +1334,7 @@ pub(super) fn plain_name(name: &str) -> &str {
     name.strip_prefix("$global$").unwrap_or(name)
 }
 
-fn closure_capture(call: &Expr) -> Option<(usize, usize)> {
+pub(super) fn closure_capture(call: &Expr) -> Option<(usize, usize)> {
     let Expr::Call {
         callee, arguments, ..
     } = call

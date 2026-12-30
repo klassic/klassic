@@ -109,12 +109,7 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
         } => {
             let whole = receiver_type.text.replace([' ', '#'], "");
             for method in declared {
-                if let Expr::DefDecl {
-                    name,
-                    details,
-                    span,
-                    ..
-                } = method
+                if let Some((name, details)) = method.function_header()
                     && let params = &details.params
                     && !is_default_name(name)
                 {
@@ -123,7 +118,7 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
                         whole: whole.clone(),
                         name,
                         parameters: params.len(),
-                        span: *span,
+                        span: method.span(),
                     });
                 }
             }

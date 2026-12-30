@@ -20,7 +20,7 @@
 //!
 //! Contract: V7 = the double's bits, V6 = a writable scratch buffer of
 //! `SCRATCH_BYTES` bytes (8-aligned) whose first bytes receive the text,
-//! V2 = the address of the `pow5_table` data. Returns the length in V0.
+//! The routine loads the power table address and returns the length in V0.
 //! Clobbers V0, V1, V2, V7-V11 and flags; preserves V3, V6 and the frame
 //! and stack registers.
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -387,7 +387,12 @@ impl<E: PortableAsm> F<'_, E> {
 }
 
 /// Emit the routine at `entry`.
-pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Precision) {
+pub(crate) fn emit<E: PortableAsm>(
+    a: &mut E,
+    entry: E::TextLabel,
+    precision: Precision,
+    table: E::DataLabel,
+) {
     let put_byte = a.create_text_label();
     let to_digits = a.create_text_label();
     let put_digits = a.create_text_label();
@@ -399,6 +404,7 @@ pub(crate) fn emit<E: PortableAsm>(a: &mut E, entry: E::TextLabel, precision: Pr
     };
     let done = f.label();
     f.bind(entry);
+    f.a.mov_data_addr(R::V2, table);
     f.st(TBL, R::V2);
     f.st(BITS, R::V7);
     f.set(LEN, 0);

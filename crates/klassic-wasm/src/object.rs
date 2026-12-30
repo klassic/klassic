@@ -1,7 +1,7 @@
 //! A relocatable object per reachable function. Code uses symbolic function
 //! and global identifiers. Byte addresses and table slots are object-relative.
 use super::{Frame, Linker, symbol};
-use klassic_span::{Diagnostic, with_span_base};
+use klassic_span::{Diagnostic, without_span_locations};
 use klassic_syntax::{Expr, ModuleStore, Pattern};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -10,7 +10,8 @@ use std::mem;
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Object {
     code: String,
-    field_reads: Vec<(String, String)>,
+    pub(super) unresolved: Vec<super::HostRequirement>,
+    pub(super) field_reads: Vec<(String, String)>,
     lambdas: String,
     imports: BTreeMap<String, usize>,
     calls: BTreeSet<String>,
@@ -22,7 +23,6 @@ pub(super) struct Object {
 struct Dependencies {
     bindings: BTreeMap<String, (bool, Option<usize>)>,
     constructors: BTreeMap<String, Vec<String>>,
-    fields: BTreeSet<String>,
     callable_fields: BTreeSet<(String, String)>,
     methods: BTreeMap<(String, String), String>,
 }
@@ -67,7 +67,18 @@ impl<'a> Linker<'a> {
 
     // Changes to a referenced symbol's binding kind or arity affect codegen.
     // Inlined bodies and specializations are already part of the lowered tree.
-    fn references(&self, e: &Expr, out: &mut Dependencies) {
+    fn references<'b>(&self, e: &'b Expr, params: &'b [String], out: &mut Dependencies) {
+        klassic_syntax::free_values(e, params, |name| {
+            out.bindings.entry(name.to_owned()).or_insert_with(|| {
+                (
+                    self.globals.contains_key(name),
+                    self.defs.get(name).map(|(p, _)| p.len()),
+                )
+            });
+        });
+        self.layout_references(e, out)
+    }
+    fn layout_references(&self, e: &Expr, out: &mut Dependencies) {
         match e {
             Expr::Identifier { name, .. } => self.constructor_dependency(name, out),
             Expr::RecordConstructor { name, .. } => self.constructor_dependency(name, out),
@@ -82,27 +93,11 @@ impl<'a> Linker<'a> {
             Expr::Foreach { .. } => self.constructor_dependency("__Tuple2", out),
             _ => {}
         }
-        if let Expr::Identifier { name, .. } | Expr::Assign { name, .. } = e {
-            out.bindings.entry(name.clone()).or_insert_with(|| {
-                (
-                    self.globals.contains_key(name),
-                    self.defs.get(name).map(|(p, _)| p.len()),
-                )
-            });
-        }
         if matches!(e, Expr::Identifier { name, .. } if name == "at") {
             out.bindings.insert(
                 "__late_at".into(),
                 (self.globals.contains_key("__late_at"), None),
             );
-        }
-        if let Expr::FieldAccess { field, .. } = e
-            && self
-                .layouts
-                .values()
-                .any(|(_, fields, _)| fields.contains(field))
-        {
-            out.fields.insert(field.clone());
         }
         if let Expr::Call { callee, .. } = e
             && let Expr::FieldAccess { field, .. } = callee.as_ref()
@@ -134,10 +129,11 @@ impl<'a> Linker<'a> {
                 }
             }
         }
-        e.for_each_child(&mut |child| self.references(child, out));
+        e.for_each_child(&mut |child| self.layout_references(child, out));
     }
 
     fn swap_object(&mut self, obj: &mut Object) {
+        mem::swap(&mut self.unresolved, &mut obj.unresolved);
         mem::swap(&mut self.lambdas, &mut obj.lambdas);
         mem::swap(&mut self.field_reads, &mut obj.field_reads);
         mem::swap(&mut self.needed, &mut obj.calls);
@@ -154,18 +150,20 @@ impl<'a> Linker<'a> {
         names: &[String],
         store: Option<&dyn ModuleStore>,
         jobs: usize,
+        explain: bool,
     ) -> Vec<Result<(Object, bool), Diagnostic>> {
         let width = jobs.min(names.len());
         if width < 2 {
             return names
                 .iter()
-                .map(|n| self.compile_object(n, store))
+                .map(|n| self.compile_object(n, store, explain))
                 .collect();
         }
         std::thread::scope(|scope| {
             let run = |chunk: &[String]| {
                 let mut local = Linker {
                     target: self.target,
+                    publishing: self.publishing,
                     defs: self.defs.clone(),
                     layouts: self.layouts.clone(),
                     owners: self.owners.clone(),
@@ -174,7 +172,7 @@ impl<'a> Linker<'a> {
                 };
                 chunk
                     .iter()
-                    .map(|n| local.compile_object(n, store))
+                    .map(|n| local.compile_object(n, store, explain))
                     .collect::<Vec<_>>()
             };
             let mut chunks = names.chunks(names.len().div_ceil(width));
@@ -268,6 +266,7 @@ impl<'a> Linker<'a> {
         &mut self,
         name: &str,
         store: Option<&dyn ModuleStore>,
+        explain: bool,
     ) -> Result<(Object, bool), Diagnostic> {
         let (params, body) = self.defs[name];
         let kind = if name.starts_with("__mod_std_") {
@@ -275,18 +274,42 @@ impl<'a> Linker<'a> {
         } else {
             "wasm-object-2"
         };
-        let key = store.and_then(|_| {
+        let mut invalidated = false;
+        let key = store.and_then(|store| {
             let mut abi = Dependencies::default();
-            self.references(body, &mut abi);
-            with_span_base(body.span().start, || {
+            self.references(body, params, &mut abi);
+            for (provider, binding) in &abi.bindings {
+                if let Ok(stamp) = postcard::to_allocvec(binding) {
+                    invalidated |= store.depends("wasm-abi", provider, name, &stamp);
+                }
+            }
+            for (provider, layout) in &abi.constructors {
+                if let Ok(stamp) = postcard::to_allocvec(layout) {
+                    invalidated |= store.depends("wasm-constructor", provider, name, &stamp);
+                }
+            }
+            // The linker emits the location table from the current program.
+            // A lowered expression may also contain an inlined declaration
+            // before this function, with no function-relative offset.
+            without_span_locations(|| {
                 postcard::to_allocvec(&(name, params, body, self.target as u8, abi)).ok()
             })
         });
-        if let (Some(store), Some(key)) = (store, &key)
-            && let Some(bytes) = store.read(kind, key)
+        if !invalidated
+            && let (Some(store), Some(key)) = (store, &key)
+            && let Some(bytes) = store.read_named(name, kind, key)
             && let Ok(obj) = postcard::from_bytes(&bytes)
         {
+            store.reused(name, kind, key, &bytes);
             return Ok((obj, true));
+        }
+        if explain {
+            let reason = if invalidated {
+                "dependency changed"
+            } else {
+                "no matching definition and ABI"
+            };
+            klassic_syntax::build_log!("plan Wasm compile {name}: {reason}");
         }
         let mut frame = Frame {
             function: true,
@@ -326,48 +349,121 @@ impl<'a> Linker<'a> {
         if let (Some(store), Some(key)) = (store, key)
             && let Ok(bytes) = postcard::to_allocvec(&obj)
         {
-            store.write(kind, &key, &bytes);
+            store.write_named(name, kind, &key, &bytes);
         }
         Ok((obj, false))
     }
 
+    /// The initializer runs in the start frame. Its temporaries are scoped
+    /// by the global's stable name, independent of the preceding modules.
+    pub(super) fn initializer(
+        &mut self,
+        name: &str,
+        value: &'a Expr,
+        store: Option<&dyn ModuleStore>,
+        explain: bool,
+    ) -> Result<(Object, String, bool), Diagnostic> {
+        let kind = if name.starts_with("__mod_std_") {
+            "std-wasm-init-1"
+        } else {
+            "wasm-init-1"
+        };
+        let key = store.and_then(|_| {
+            let mut abi = Dependencies::default();
+            self.references(value, &[], &mut abi);
+            without_span_locations(|| {
+                postcard::to_allocvec(&(name, value, self.target as u8, abi)).ok()
+            })
+        });
+        if let (Some(store), Some(key)) = (store, &key)
+            && let Some(bytes) = store.read_named(name, kind, key)
+            && let Ok((obj, locals)) = postcard::from_bytes(&bytes)
+        {
+            store.reused(name, kind, key, &bytes);
+            return Ok((obj, locals, true));
+        }
+        if explain {
+            klassic_syntax::build_log!(
+                "plan Wasm initializer {name}: no matching definition and ABI"
+            );
+        }
+        let mut obj = Object::default();
+        let mut frame = Frame {
+            namespace: format!("{}_init_", symbol(name)),
+            ..Default::default()
+        };
+        let owner = mem::replace(&mut self.owner, frame.namespace.clone());
+        self.swap_object(&mut obj);
+        let code = self.expr(value, &mut frame);
+        self.swap_object(&mut obj);
+        self.owner = owner;
+        obj.code = code?;
+        if let (Some(store), Some(key)) = (store, key)
+            && let Ok(bytes) = postcard::to_allocvec(&(&obj, &frame.locals))
+        {
+            store.write_named(name, kind, &key, &bytes);
+        }
+        Ok((obj, frame.locals, false))
+    }
+
     pub(super) fn relocate(&mut self, obj: Object) {
+        let mut output = mem::take(&mut self.functions);
+        self.link_section(obj, &mut output, None);
+        self.functions = output;
+    }
+
+    pub(super) fn relocate_initializer(&mut self, obj: Object) -> String {
+        let mut output = String::new();
+        let mut lambdas = mem::take(&mut self.lambdas);
+        self.link_section(obj, &mut output, Some(&mut lambdas));
+        self.lambdas = lambdas;
+        output
+    }
+
+    fn link_section(&mut self, obj: Object, code: &mut String, lambdas: Option<&mut String>) {
         self.needed.extend(obj.calls);
         self.imports.extend(obj.imports);
-        for word in obj
-            .code
-            .split_ascii_whitespace()
-            .chain(obj.lambdas.split_ascii_whitespace())
-        {
-            if let Some(index) = word
-                .strip_prefix("@read")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                let (field, local) = &obj.field_reads[index];
-                self.functions.push_str(&self.field_cases(local, field));
-            } else if let Some(layout) = word.strip_prefix("@layout") {
-                write!(self.functions, "{}", self.layout_ids[layout]).unwrap();
-            } else if let Some(address) = word
-                .strip_prefix("@data")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                write!(self.functions, "{}", address + self.data.len()).unwrap();
-            } else if let Some(slot) = word
-                .strip_prefix("@slot")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                write!(
-                    self.functions,
-                    "{}",
-                    (5u64 << 32) + (slot + self.table.len()) as u64
-                )
-                .unwrap();
+        let mut slots = Vec::with_capacity(obj.table.len());
+        for symbol in obj.table {
+            let existing = if lambdas.is_some() {
+                self.table.iter().position(|s| *s == symbol)
             } else {
-                self.functions.push_str(word);
-            }
-            self.functions.push(' ');
+                None
+            };
+            slots.push(existing.unwrap_or_else(|| {
+                self.table.push(symbol);
+                self.table.len() - 1
+            }));
         }
-        self.table.extend(obj.table);
+        let emit = |section: &str, output: &mut String| {
+            for word in section.split_ascii_whitespace() {
+                if let Some(index) = word
+                    .strip_prefix("@read")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    let (field, local) = &obj.field_reads[index];
+                    output.push_str(&self.field_cases(local, field));
+                } else if let Some(layout) = word.strip_prefix("@layout") {
+                    write!(output, "{}", self.layout_ids[layout]).unwrap();
+                } else if let Some(address) = word
+                    .strip_prefix("@data")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    write!(output, "{}", address + self.data.len()).unwrap();
+                } else if let Some(slot) = word
+                    .strip_prefix("@slot")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    write!(output, "{}", (5u64 << 32) + slots[slot] as u64).unwrap();
+                } else {
+                    output.push_str(word);
+                }
+                output.push(' ');
+            }
+        };
+        emit(&obj.code, code);
+        emit(&obj.lambdas, lambdas.unwrap_or(code));
+
         self.data.extend(obj.data);
     }
 }

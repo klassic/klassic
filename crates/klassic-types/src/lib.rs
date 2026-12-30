@@ -31,7 +31,7 @@ mod similar;
 pub mod numeric;
 pub mod proof;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 enum GenericVar {
     Type(u32),
     Row(u32),
@@ -227,7 +227,7 @@ fn open_vars(ty: &Type, constraints: &[Constraint], generalized: &[GenericVar]) 
     vars
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct RecordSchema {
     type_params: Vec<String>,
     fields: Vec<(String, Type)>,
@@ -249,7 +249,7 @@ impl RecordSchema {
 
 /// A declared algebraic data type: its type parameters and each
 /// variant's field types, expressed over `Type::Generic` parameters.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct EnumSchema {
     type_params: Vec<String>,
     variants: Vec<(String, Vec<Type>)>,
@@ -268,19 +268,19 @@ struct EnumSchema {
     declared_at: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct TypeClassMethodInfo {
     name: String,
     ty: Type,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct TypeClassInfo {
     type_params: Vec<String>,
     methods: Vec<TypeClassMethodInfo>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Constraint {
     class_name: String,
     arguments: Vec<Type>,
@@ -289,7 +289,7 @@ struct Constraint {
     origin: Option<Origin>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Origin {
     span: Span,
     /// Whether the constraint came with a function that is used at `span`,
@@ -312,7 +312,7 @@ impl Constraint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct InstanceInfo {
     provided: Constraint,
     requirements: Vec<Constraint>,
@@ -335,6 +335,11 @@ struct ProofSignature {
 
 #[derive(Default)]
 struct TypeChecker {
+    imported: HashMap<(String, Span), checked_unit::Definition>,
+    instance_members: HashMap<Span, StoredType>,
+    derived_scopes: Vec<(Span, Span)>,
+    evidence_owners: HashMap<String, String>,
+    declared_at: HashMap<Span, Rc<Binding>>,
     private_methods: private_methods::PrivateMethods,
     scopes: Vec<Scope>,
     /// The variables that the program itself declares, wherever that is.
@@ -413,12 +418,19 @@ struct TypeChecker {
     /// Whether that method leaves a type open, so that what it uses is only
     /// known where it is used itself.
     uses_left_out: bool,
+    // Body facts were restored. Run the declaration checks and install its
+    // methods again without inferring those bodies a second time.
+    restored_methods: bool,
+    // Signatures inferred with the saved bodies, in declaration order.
+    restored_extension: Vec<StoredType>,
     /// Whether a top-level expression had a mistake: see `forget_failed`.
     has_failed: bool,
     /// The methods for operators that some type of the program has.
     own_operators: HashSet<&'static str>,
     /// Those that a function uses where only its callers know the type.
     reached_operators: HashSet<String>,
+    operator_sites: Vec<(Span, String)>,
+    imported_open: HashSet<String>,
     /// What `arrange_method_calls` looks for, when it runs.
     method_calls: Option<method_calls::MethodCalls>,
     /// Whether a method has a type that something else decides.
@@ -454,7 +466,7 @@ struct RecordedUse {
     local: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct StoredType {
     ty: Type,
     generalized_vars: Vec<GenericVar>,
@@ -616,11 +628,31 @@ fn register_user_extension_method(
 /// The method declared for exactly this receiver type, or else the one
 /// declared last.
 fn resolve_user_extension_method_type(receiver: &Type, method: &str) -> Option<StoredType> {
+    resolve_with_pending_method(receiver, method, None)
+}
+
+// Validate references between methods of one cached extension as they
+// would resolve after registration. Never publish a speculative binding.
+fn resolve_with_pending_method(
+    receiver: &Type,
+    method: &str,
+    pending: Option<(&str, StoredType)>,
+) -> Option<StoredType> {
     let key = (dispatch_key_for_type(receiver)?, method.to_string());
     let receiver = concrete_annotation(receiver);
     USER_EXTENSION_METHODS.with(|registry| {
         let registry = registry.borrow();
-        let declared = registry.get(&key)?;
+        let mut overlay;
+        let declared = if let Some((written, binding)) = pending {
+            overlay = registry.get(&key).cloned().unwrap_or_default();
+            match overlay.iter_mut().find(|(known, _)| known == written) {
+                Some((_, known)) => *known = binding,
+                None => overlay.push((written.to_owned(), binding)),
+            }
+            &overlay
+        } else {
+            registry.get(&key)?
+        };
         declared
             .iter()
             .find(|(known, _)| Some(known) == receiver.as_ref())
@@ -693,10 +725,15 @@ pub fn builtin_names() -> HashSet<String> {
 
 mod again;
 mod builtin_docs;
+mod checked_unit;
+mod module_types;
+pub use checked_unit::{CheckedUnit, LoweringInputs};
 mod units;
 pub use builtin_docs::{BuiltinDoc, builtin_doc, builtin_method_doc};
+pub use module_types::ModuleTypes;
 mod check_order;
 mod checked;
+pub use checked::PublicTypes;
 pub use checked::{CheckedProgram, ResolvedDispatch};
 mod enum_schemas;
 mod growing_types;
@@ -729,6 +766,8 @@ pub fn typecheck_program_isolated(expr: &Expr) -> Result<(), Diagnostic> {
 /// The concrete type a function-typed name has at one reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionUse {
+    /// Lexical owner of private instance evidence passed to this copy.
+    pub evidence_owner: Option<String>,
     /// The top-level `def` whose body contains the reference, if any.
     pub enclosing_def: Option<String>,
     pub name: String,
@@ -861,6 +900,7 @@ pub fn typecheck_programs_with_local_types_isolated(
                 expr,
                 std::iter::empty::<(String, KnownType)>(),
                 Some(&mut locals),
+                None,
             )
             .map_err(|error| (index, error))?;
             Ok(locals)
@@ -891,13 +931,14 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
-    check_program(expr, bindings, None)
+    check_program(expr, bindings, None, None)
 }
 
 fn check_program<I, S>(
     expr: &Expr,
     bindings: I,
     inferred: Option<&mut Vec<InferredLocal>>,
+    exported: Option<&mut ModuleTypes>,
 ) -> Result<String, Diagnostic>
 where
     I: IntoIterator<Item = (S, KnownType)>,
@@ -957,6 +998,10 @@ where
             }
         }
 
+        if let Some(exported) = exported {
+            *exported = ModuleTypes::capture(&checker, expr)?;
+            return result;
+        }
         let private = match expr {
             Expr::Block { expressions, .. } => expressions.first(),
             single => Some(single),
@@ -2162,7 +2207,22 @@ impl TypeChecker {
                 let Type::Function(params, result) = ty else {
                     return None;
                 };
+                let evidence_owner = enclosing_def
+                    .as_ref()
+                    .and_then(|name| self.evidence_owners.get(name))
+                    .cloned()
+                    .or_else(|| {
+                        if !*constrained {
+                            return None;
+                        }
+                        let site = self.lexical_site(*span);
+                        self.instances.iter().find_map(|instance| {
+                            let (owner, _) = instance.private_to.as_ref()?;
+                            instance.visible_at(site).then(|| owner.clone())
+                        })
+                    });
                 Some(FunctionUse {
+                    evidence_owner,
                     enclosing_def: enclosing_def.clone(),
                     name: name.clone(),
                     span: *span,
@@ -2200,8 +2260,8 @@ impl TypeChecker {
             })?;
         self.reject_growing_types(expr)?;
         if let Some(store) = store {
-            for (kind, key, bytes) in saved {
-                store.write(kind, &key, &bytes);
+            for (name, kind, key, bytes) in saved {
+                store.write_named(&name, kind, &key, &bytes);
             }
         }
         Ok(checked)
@@ -2226,9 +2286,21 @@ impl TypeChecker {
                     .iter()
                     .filter_map(|expression| match expression {
                         Expr::VarDecl { name, .. } => Some(name.clone()),
+                        Expr::CompiledBinding { name, header, .. }
+                            if matches!(header.shape, klassic_syntax::BindingShape::Value(..)) =>
+                        {
+                            Some(name.clone())
+                        }
                         _ => None,
                     })
                     .collect();
+                for expression in expressions {
+                    if let Expr::DefDecl { name, details, .. } = expression
+                        && let Some(owner) = &details.evidence_owner
+                    {
+                        self.evidence_owners.insert(name.clone(), owner.clone());
+                    }
+                }
                 self.own_operators = operators::declared_in(expressions);
                 self.enter_block(expressions);
                 self.predeclare_proofs(expressions);
@@ -2255,17 +2327,27 @@ impl TypeChecker {
                         continue;
                     }
                     let candidate = store.and_then(|store| {
-                        self.candidate(expression, &order, position)
+                        self.candidate(expression, &order, position, store, explain)
                             .map(|c| (store, c))
                     });
-                    if let Some((store, ref candidate)) = candidate
-                        && self.restore_checked(expression, candidate, store, explain)
-                    {
+                    let hit = candidate.as_ref().is_some_and(|(store, candidate)| {
+                        self.restore_checked(expression, candidate, *store, explain)
+                    });
+                    let shadowed = store
+                        .and_then(|s| s.publishing())
+                        .and_then(|_| checked_unit::binding(expression))
+                        .filter(|name| order.ambiguous.contains(*name));
+                    if hit && matches!(expression, Expr::DefDecl { .. } | Expr::VarDecl { .. }) {
+                        if let Some(b) = shadowed.and_then(|n| self.lookup(n)).cloned() {
+                            self.declared_at.insert(expression.span(), b);
+                        }
                         if position + 1 == expressions.len() {
                             last = Type::Unit;
                         }
                         continue;
                     }
+                    let candidate = candidate.filter(|_| !hit);
+                    self.restored_methods = hit;
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
@@ -2275,16 +2357,27 @@ impl TypeChecker {
                     let here = matches!(expression, Expr::DefDecl { .. })
                         .then(|| std::mem::take(&mut self.flow));
                     let result = self.infer_expr(expression);
+                    self.restored_methods = false;
                     if let Some(here) = here {
                         self.flow = here;
                     }
                     match result {
                         Ok(ty) => {
-                            if let Some((_, candidate)) = candidate
+                            if let Some(b) = shadowed.and_then(|n| self.lookup(n)).cloned() {
+                                self.declared_at.insert(expression.span(), b);
+                            }
+                            if let Some((store, candidate)) = candidate
                                 && let Some(entry) =
-                                    self.save_checked(expression, candidate, explain)
+                                    self.save_checked(expression, candidate, store, explain)
                             {
                                 saved.push(entry);
+                            } else if !hit
+                                && explain
+                                && let Expr::DefDecl { name, .. } = expression
+                            {
+                                klassic_syntax::build_log!(
+                                    "check function {name}: context-dependent body"
+                                );
                             }
                             if position + 1 == expressions.len() {
                                 last = ty;
@@ -2455,7 +2548,7 @@ impl TypeChecker {
         let provided: Vec<Constraint> = self
             .instances
             .iter()
-            .filter(|instance| instance.visible_at(span))
+            .filter(|instance| instance.visible_at(self.lexical_site(span)))
             .map(|instance| instance.provided.clone())
             .filter(|provided| provided.class_name == constraint.class_name)
             .collect();
@@ -2581,6 +2674,18 @@ impl TypeChecker {
     /// disconnect from a separately-built constraint set.
     fn predeclare_defs(&mut self, expressions: &[Expr], used_early: &HashSet<String>) {
         for expression in expressions {
+            // Forward references can cross a scope that also declares a
+            // later value of the same name. Use the published scheme
+            // before walking that scope, just as for a written signature.
+            if let Expr::CompiledBinding { name, header, .. } = expression
+                && expression.function_header().is_some()
+                && self.lookup(name).is_none()
+                && let Ok(scheme) = postcard::from_bytes::<StoredType>(&header.scheme)
+            {
+                let stored = self.adopt_stored_type(&scheme);
+                self.declare_stored(name.clone(), false, &stored);
+                continue;
+            }
             let Expr::DefDecl {
                 name,
                 details,
@@ -2955,6 +3060,15 @@ impl TypeChecker {
                 }
                 Ok(self.present_here(expr, ty))
             }
+            Expr::CompiledBinding { name, header, span } => {
+                let scheme: StoredType = postcard::from_bytes(&header.scheme).map_err(|_| {
+                    type_error(*span, format!("invalid binding signature for {name}"))
+                })?;
+                let scheme = self.adopt_stored_type(&scheme);
+                let mutable = matches!(header.shape, klassic_syntax::BindingShape::Value(true, _));
+                self.declare_stored(name.clone(), mutable, &scheme);
+                Ok(Type::Unit)
+            }
             Expr::ModuleHeader { name, .. } => {
                 self.current_module = Some((**name).clone());
                 Ok(Type::Unit)
@@ -3087,9 +3201,23 @@ impl TypeChecker {
                         }
 
                         // (1) body vs declared return type.
-                        let body_type = self.infer_returning_body(body, &return_type, &named)?;
+                        let body_type = if self.restored_methods {
+                            return_type.clone()
+                        } else {
+                            self.infer_returning_body(body, &return_type, &named)?
+                        };
                         let body_type = self.fit(body, body_type, &return_type)?;
-                        self.enforce_assignable(return_type, body_type, body.span())?;
+                        let result =
+                            self.enforce_assignable(return_type, body_type, body.span())?;
+                        let ty = Type::Function(param_types, Box::new(result));
+                        self.instance_members.insert(
+                            *method_span,
+                            StoredType {
+                                ty,
+                                generalized_vars: vec![],
+                                constraints: vec![],
+                            },
+                        );
                         self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
                         let given = self.build_constraints(constraints, &mut named, *span)?;
                         self.discharge_constraints(since, &given, &named)?;
@@ -3394,6 +3522,7 @@ impl TypeChecker {
                 span,
             } => {
                 let DefDetails {
+                    evidence_owner: _,
                     deprecated: _,
                     test: _,
                     type_params,
@@ -5555,6 +5684,9 @@ impl TypeChecker {
                 ..
             } = expression
             {
+                if let Some(origin) = for_type_annotation.derived_at {
+                    self.derived_scopes.push((*span, origin));
+                }
                 self.reject_wrong_methods(class_name, methods, *span)?;
                 self.register_instance(
                     class_name,
@@ -5588,7 +5720,9 @@ impl TypeChecker {
             .map(|method| method.name.as_str())
             .collect();
         for method in methods {
-            let Expr::DefDecl { name, span, .. } = method else {
+            let (Expr::DefDecl { name, span, .. } | Expr::CompiledBinding { name, span, .. }) =
+                method
+            else {
                 continue;
             };
             let Some(at) = missing.iter().position(|open| open == name) else {
@@ -5988,7 +6122,7 @@ impl TypeChecker {
                     .instances
                     .iter()
                     .find(|instance| {
-                        !instance.visible_at(site)
+                        !instance.visible_at(self.lexical_site(site))
                             && match_constraint_pattern(&instance.provided, &resolved).is_some()
                     })
                     .and_then(|instance| instance.private_to.as_ref())
@@ -6061,11 +6195,45 @@ impl TypeChecker {
     /// What the instance that `required` means asks for in turn: `Show<'a>` for
     /// `Show<List<'a>>`.
     fn instance_requirements(&self, required: &Constraint, site: Span) -> Option<Vec<Constraint>> {
+        let (provided, instance) = self.selected_instance(required, site)?;
+        let replacements = match_types(&provided, &required.arguments)?;
+        Some(
+            instance
+                .requirements
+                .iter()
+                .map(|constraint| replace_constraint_generics(constraint, &replacements))
+                .collect(),
+        )
+    }
+
+    fn lexical_site(&self, site: Span) -> Span {
+        self.derived_scopes
+            .iter()
+            .find_map(|(generated, origin)| {
+                (generated.start <= site.start && site.end <= generated.end).then_some(*origin)
+            })
+            .unwrap_or(site)
+    }
+
+    fn selected_instance(
+        &self,
+        required: &Constraint,
+        site: Span,
+    ) -> Option<(Vec<Type>, &InstanceInfo)> {
         let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
             .instances
             .iter()
             .filter(|instance| {
-                instance.visible_at(site) && instance.provided.class_name == required.class_name
+                let forwarded = self
+                    .current_top_level_def
+                    .as_ref()
+                    .and_then(|name| self.evidence_owners.get(name));
+                (instance.visible_at(self.lexical_site(site))
+                    || instance
+                        .private_to
+                        .as_ref()
+                        .is_some_and(|(owner, _)| Some(owner) == forwarded))
+                    && instance.provided.class_name == required.class_name
             })
             .map(|instance| {
                 // Its type may have been declared after it.
@@ -6075,14 +6243,7 @@ impl TypeChecker {
             })
             .filter(|(provided, _)| match_types(provided, &required.arguments).is_some())
             .collect();
-        let (provided, instance) = most_specific(&matching)?;
-        let replacements = match_types(provided, &required.arguments).unwrap_or_default();
-        let requirements = instance.requirements.iter();
-        Some(
-            requirements
-                .map(|constraint| replace_constraint_generics(constraint, &replacements))
-                .collect(),
-        )
+        most_specific(&matching).cloned()
     }
 
     /// Whether `required` holds wherever all of `written` do.
@@ -6774,7 +6935,7 @@ impl TypeChecker {
                 self.announce_methods(receiver_type, methods);
                 self.announced
                     .extend(methods.iter().filter_map(|method| match method {
-                        Expr::DefDecl { name, .. } => {
+                        Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } => {
                             Some((receiver_type.text.trim().to_string(), name.clone()))
                         }
                         _ => None,
@@ -6787,6 +6948,13 @@ impl TypeChecker {
     /// is written says all about their types.
     fn announce_methods(&mut self, receiver_type: &TypeAnnotation, methods: &[Expr]) {
         for method in methods {
+            if let Expr::CompiledBinding { name, header, .. } = method
+                && let Ok(scheme) = postcard::from_bytes::<StoredType>(&header.scheme)
+            {
+                let stored = self.adopt_stored_type(&scheme);
+                register_user_extension_method(receiver_type, name.clone(), stored);
+                continue;
+            }
             let Expr::DefDecl { name, details, .. } = method else {
                 continue;
             };
@@ -6838,7 +7006,29 @@ impl TypeChecker {
         self.announce_methods(receiver_type, methods);
         let receiver = receiver_type.text.trim();
         self.announced.retain(|(known, _)| known != receiver);
+        if self.restored_methods {
+            let saved = std::mem::take(&mut self.restored_extension);
+            debug_assert_eq!(saved.len(), methods.len());
+            for (method, binding) in methods.iter().zip(saved) {
+                let Expr::DefDecl { name, .. } = method else {
+                    unreachable!()
+                };
+                self.note_open_method(&binding.ty, &binding.generalized_vars);
+                register_user_extension_method(receiver_type, name.clone(), binding);
+            }
+            return Ok(Type::Unit);
+        }
         for method in methods {
+            // A dispatch rewrite can specialize just one member of a
+            // group. Its siblings still have their original schemes.
+            if let Expr::CompiledBinding { name, header, span } = method {
+                let scheme: StoredType = postcard::from_bytes(&header.scheme)
+                    .map_err(|_| type_error(*span, "invalid extension scheme"))?;
+                let scheme = self.adopt_stored_type(&scheme);
+                self.note_open_method(&scheme.ty, &scheme.generalized_vars);
+                register_user_extension_method(receiver_type, name.clone(), scheme);
+                continue;
+            }
             let Expr::DefDecl {
                 name,
                 details,
@@ -7131,7 +7321,9 @@ impl TypeChecker {
         {
             self.select_method(Some((target_type, name)));
             if written_here {
-                self.private_methods.select(span, name.clone());
+                if let Some(receiver) = dispatch_key_for_type(&self.resolve(target_type)) {
+                    self.private_methods.select(span, receiver, name.clone());
+                }
                 if !self.uses_left_out {
                     self.record_method_use(target_type, name, span, &method_type);
                 }
@@ -9423,6 +9615,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
         | Expr::String { .. }
         | Expr::Null { .. }
         | Expr::Unit { .. }
+        | Expr::CompiledBinding { .. }
         | Expr::ModuleHeader { .. }
         | Expr::Import { .. }
         | Expr::ExtensionDeclaration { .. }
@@ -9548,6 +9741,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span,
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated,
                 test,
                 type_params,
@@ -9559,6 +9753,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             Expr::DefDecl {
                 name: name.clone(),
                 details: Box::new(DefDetails {
+                    evidence_owner: evidence_owner.clone(),
                     deprecated: deprecated.clone(),
                     test: *test,
                     type_params: type_params.clone(),

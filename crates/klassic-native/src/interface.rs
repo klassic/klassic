@@ -6,7 +6,7 @@ type Parameters = Vec<(String, Option<String>)>;
 type Constraints = Vec<(String, Vec<String>)>;
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Interface {
+pub struct Interface {
     pub version: u32,
     pub path: String,
     pub members: Vec<String>,
@@ -14,7 +14,7 @@ pub(crate) struct Interface {
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Declaration {
+pub enum Declaration {
     Function(
         String,
         Vec<String>,
@@ -60,28 +60,38 @@ fn constraints(items: &[TypeClassConstraint]) -> Constraints {
         .collect()
 }
 
+fn function(name: &str, details: &DefDetails) -> Declaration {
+    let DefDetails {
+        type_params,
+        constraints: rules,
+        params: names,
+        param_annotations,
+        return_annotation,
+        deprecated,
+        ..
+    } = details;
+    Declaration::Function(
+        name.to_string(),
+        type_params.clone(),
+        constraints(rules),
+        params(names, param_annotations),
+        return_annotation.as_ref().map(|a| a.text.clone()),
+        deprecated.clone(),
+    )
+}
+
 fn signature(item: &Expr) -> Option<Declaration> {
     use Declaration::*;
     Some(match item {
-        Expr::DefDecl { name, details, .. } => {
-            let DefDetails {
-                type_params,
-                constraints: rules,
-                params: names,
-                param_annotations,
-                return_annotation,
-                deprecated,
-                ..
-            } = &**details;
-            Function(
+        Expr::DefDecl { name, details, .. } => function(name, details),
+        Expr::CompiledBinding { name, header, .. } => match &header.shape {
+            klassic_syntax::BindingShape::Function(details, _) => function(name, details),
+            klassic_syntax::BindingShape::Value(mutable, annotation) => Value(
                 name.clone(),
-                type_params.clone(),
-                constraints(rules),
-                params(names, param_annotations),
-                return_annotation.as_ref().map(|a| a.text.clone()),
-                deprecated.clone(),
-            )
-        }
+                *mutable,
+                annotation.as_ref().map(|a| a.text.clone()),
+            ),
+        },
         Expr::VarDecl {
             name,
             mutable,
@@ -254,5 +264,55 @@ mod tests {
         assert_eq!(a.members, ["value"]);
         let bytes = postcard::to_allocvec(&a).unwrap();
         assert_eq!(postcard::from_bytes::<Interface>(&bytes).unwrap(), a);
+    }
+}
+
+#[cfg(test)]
+mod module_type_tests {
+    use super::*;
+    use klassic_types::ModuleTypes;
+    fn ast(s: &str) -> Expr {
+        let tree = klassic_syntax::parse_source(&klassic_span::SourceFile::new("unit", s)).unwrap();
+        crate::arguments::arrange_arguments(klassic_rewrite::rewrite_expression(tree)).unwrap()
+    }
+    fn encode(s: &str, dependencies: &[&ModuleTypes]) -> Vec<u8> {
+        let api = ModuleTypes::check(&ast(s), dependencies).unwrap();
+        postcard::to_allocvec(&api).unwrap()
+    }
+
+    #[test]
+    fn check_three_units_using_only_serialized_public_types() {
+        let make = |body: &str| {
+            encode(
+                &format!(
+                    "module alpha\ndef secret(n: Int): Int = {body}\nexport {{\n record Boxed {{ value: Int }}\n def identity<a>(v: a): a = v\n def box(n: Int): Boxed = Boxed {{ value = secret(n) }}\n}}"
+                ),
+                &[],
+            )
+        };
+        let a = make("n + 1");
+        assert_eq!(a, make("n + 20"));
+        assert!(!String::from_utf8_lossy(&a).contains("secret"));
+        let a = postcard::from_bytes::<ModuleTypes>(&a).unwrap();
+        let b = encode(
+            "module beta\nimport alpha\nexport def inc(n: Int): Int = identity(box(n).value)",
+            &[&a],
+        );
+        let b = postcard::from_bytes::<ModuleTypes>(&b).unwrap();
+        assert_eq!(
+            ModuleTypes::check_client(&ast("import beta\ninc(1)"), &[&b]).unwrap(),
+            "Int"
+        );
+        for bad in [
+            "import alpha\nsecret(1)",
+            "import alpha\nbox(true)",
+            "import beta\nbox(1)",
+            "import beta\ninc(false)",
+        ] {
+            assert!(
+                ModuleTypes::check_client(&ast(bad), &[&a, &b]).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

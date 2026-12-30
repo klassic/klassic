@@ -43,8 +43,8 @@ def render(compiler, source, temp):
     entry.write_text(RENDER, encoding="utf8")
     env = dict(os.environ, KLASSIC_CACHE=str(temp / "cache"))
 
-    def run(*args):
-        return subprocess.run(args, cwd=folder, env=env, check=True, stdout=subprocess.PIPE,
+    def run(*args, cwd=folder):
+        return subprocess.run(args, cwd=cwd, env=env, check=True, stdout=subprocess.PIPE,
                               timeout=180).stdout.splitlines()
 
     expected = run(compiler, entry)
@@ -58,8 +58,36 @@ def render(compiler, source, temp):
         actual = run("node", "--no-warnings", ROOT / "tools" / host, output)
         if actual != expected:
             raise AssertionError(f"{target} pixels differ from native")
+    # Compile each library in its own process, remove its source before
+    # compiling its client, then link from a directory containing no other
+    # project sources. Check code and pixels independently on each host.
+    for target, host in [(None, None), ("wasm32-wasip1", "run_wasi.mjs"),
+                         ("wasm32-unknown-unknown", "run_core.mjs")]:
+        project = temp / (target or "native")
+        project.mkdir()
+        sources = ["paintbase.kl", "kvpath.kl", "composite.kl"]
+        for name in [*sources, entry.name]:
+            shutil.copyfile(folder / name, project / name)
+        build = [compiler, "build", "--no-cache"]
+        if target:
+            build.extend(["--target", target])
+        app = project / ("render.wasm" if target else "render.exe")
+        args = [*build, project / entry.name, "-o", app]
+        run(*args, cwd=project)
+        clean = app.read_bytes()
+        app.unlink()
+        for name in sources:
+            module = project / name
+            run(*build, "--emit-module", module, cwd=project)
+            module.unlink()
+        run(*args, cwd=project)
+        if clean != app.read_bytes():
+            raise AssertionError(f"{target} binary dependency link differs from clean build")
+        actual = run("node", "--no-warnings", ROOT / "tools" / host, app) if host else run(app)
+        if actual != expected:
+            raise AssertionError(f"{target} precompiled pixels differ from native")
     print(json.dumps(dict(width=64, height=48, bytes=len(pixels), crc32=zlib.crc32(pixels),
-                          native_wasi_core_equal=True)))
+                          native_wasi_core_equal=True, compiled_modules_equal=True)))
 
 
 if __name__ == "__main__":

@@ -63,6 +63,7 @@ impl NotedVariable {
 }
 
 /// A slot whose value is in a register between two addresses.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct NotedHome {
     slot: u32,
     home: Home,
@@ -99,7 +100,7 @@ fn shown_name(name: &str) -> Option<String> {
 }
 
 /// What a debugger can be told in code that stands apart from its function.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Surroundings {
     variables: Vec<usize>,
     /// The slots that have to be stored first.
@@ -701,31 +702,113 @@ impl<M: Machine> Types<'_, M> {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) enum Scalar {
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) enum PortableType {
+    Text,
     Int,
     Double,
     Bool,
     Unit,
+    List(u8, super::ScalarElem),
+    Map(super::ScalarElem, super::ScalarElem),
+    Set(super::ScalarElem),
+    EmptyList,
+    EmptySet,
+    EmptyMap,
+    Packed(super::Packed),
+    Ptr,
+    Never,
+    Layout(usize),
+    ListOf(usize),
+    NullableOf(usize),
+    Nullable(super::ScalarElem),
+    Null,
 }
 
-impl Scalar {
+impl PortableType {
+    pub(super) fn local(ty: ValueType, layouts: &[ValueType]) -> Option<Self> {
+        // A generic implementation can create a temporary list of
+        // records or enum values even if the list itself never crosses
+        // the ABI. Its elements still have an imported layout.
+        if let Some(simple) = Self::of(ty) {
+            return Some(simple);
+        }
+        if let Some(i) = layouts.iter().position(|&t| t == ty) {
+            return Some(Self::Layout(i));
+        }
+        if let ValueType::List(e) | ValueType::Nullable(e) = ty {
+            let known = super::elem_value_type(e);
+            if super::list_elem_of(known) == Some(e) {
+                let index = layouts.iter().position(|&t| t == known)?;
+                return Some(if matches!(ty, ValueType::Nullable(_)) {
+                    Self::NullableOf(index)
+                } else {
+                    Self::ListOf(index)
+                });
+            }
+        }
+        None
+    }
+
+    pub(super) fn valid(&self, layouts: &[ValueType]) -> bool {
+        match self {
+            Self::Layout(i) => *i < layouts.len(),
+            Self::ListOf(i) | Self::NullableOf(i) => layouts
+                .get(*i)
+                .is_some_and(|t| super::list_elem_of(*t).is_some()),
+            _ => true,
+        }
+    }
+
     pub(super) fn of(ty: ValueType) -> Option<Self> {
         Some(match ty {
+            ValueType::Str => Self::Text,
             ValueType::Int => Self::Int,
             ValueType::Double => Self::Double,
             ValueType::Bool => Self::Bool,
             ValueType::Unit => Self::Unit,
+            ValueType::List(ListElem::Nested { depth, base }) => Self::List(depth, base),
+            ValueType::List(elem) => Self::List(0, elem.as_scalar()?),
+            ValueType::Map(k, v) => Self::Map(k.as_scalar()?, v.as_scalar()?),
+            ValueType::Set(e) => Self::Set(e.as_scalar()?),
+            ValueType::EmptyList => Self::EmptyList,
+            ValueType::EmptyMap => Self::EmptyMap,
+            ValueType::EmptySet => Self::EmptySet,
+            ValueType::Packed(p) => Self::Packed(p),
+            ValueType::Ptr => Self::Ptr,
+            ValueType::Never => Self::Never,
+            ValueType::Nullable(elem) => Self::Nullable(elem.as_scalar()?),
+            ValueType::Null => Self::Null,
             _ => return None,
         })
     }
 
-    fn value(self) -> ValueType {
+    pub(super) fn value(self, layouts: &[ValueType]) -> ValueType {
         match self {
+            Self::Text => ValueType::Str,
             Self::Int => ValueType::Int,
             Self::Double => ValueType::Double,
             Self::Bool => ValueType::Bool,
             Self::Unit => ValueType::Unit,
+            Self::List(0, base) => ValueType::List(base.as_elem()),
+            Self::Map(k, v) => ValueType::Map(k.as_elem(), v.as_elem()),
+            Self::Set(e) => ValueType::Set(e.as_elem()),
+            Self::List(depth, base) => ValueType::List(ListElem::Nested { depth, base }),
+            Self::EmptyList => ValueType::EmptyList,
+            Self::EmptyMap => ValueType::EmptyMap,
+            Self::EmptySet => ValueType::EmptySet,
+            Self::Packed(p) => ValueType::Packed(p),
+            Self::Ptr => ValueType::Ptr,
+            Self::Never => ValueType::Never,
+            Self::Layout(i) => layouts[i],
+            Self::NullableOf(i) => ValueType::Nullable(
+                super::list_elem_of(layouts[i]).expect("validated nullable element"),
+            ),
+            Self::ListOf(i) => {
+                ValueType::List(super::list_elem_of(layouts[i]).expect("validated list element"))
+            }
+            Self::Nullable(base) => ValueType::Nullable(base.as_elem()),
+            Self::Null => ValueType::Null,
         }
     }
 }
@@ -734,8 +817,24 @@ impl Scalar {
 /// relative to the first parameter, addresses to the start of the text.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ObjectNotes {
+    homes: Vec<NotedHome>,
     lines: Vec<(usize, Option<Span>)>,
-    locals: Vec<(String, Span, u32, Scalar, usize, usize, usize)>,
+    locals: Vec<ObjectLocal>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ObjectLocal {
+    name: String,
+    span: Span,
+    slot: u32,
+    ty: PortableType,
+    depth: usize,
+    // A shadowed binding can be superseded before acquiring a range.
+    // Keep its ordinal, since error reports still index this table.
+    range: Option<(usize, usize)>,
+    in_cell: bool,
+    boxed: bool,
+    parameter: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -744,6 +843,12 @@ pub(super) struct NotePosition {
     lines: usize,
     homes: usize,
     first: usize,
+}
+
+impl ObjectNotes {
+    pub(super) fn valid_layouts(&self, layouts: &[ValueType]) -> bool {
+        self.locals.iter().all(|v| v.ty.valid(layouts))
+    }
 }
 
 impl DebugNotes {
@@ -755,32 +860,76 @@ impl DebugNotes {
             first: self.open.first().copied().unwrap_or(self.variables.len()),
         }
     }
-    pub(super) fn extract(&self, from: NotePosition, at: usize) -> Option<ObjectNotes> {
-        if self.homes.len() != from.homes || self.open.iter().any(|i| *i >= from.variables) {
+    pub(super) fn local_types(&self, from: NotePosition) -> impl Iterator<Item = ValueType> + '_ {
+        self.variables[from.variables..].iter().map(|v| v.ty)
+    }
+
+    pub(super) fn extract(
+        &self,
+        from: NotePosition,
+        at: usize,
+        layouts: &[ValueType],
+    ) -> Option<ObjectNotes> {
+        if self.open.iter().any(|i| *i >= from.variables) {
             return None;
         }
         let mut locals = vec![];
         for v in &self.variables[from.variables..] {
-            if v.in_cell || v.boxed || v.parameter || v.end == usize::MAX {
+            if v.function + 1 != self.functions.len() || v.end == usize::MAX {
                 return None;
             }
-            locals.push((
-                v.name.clone(),
-                v.span,
-                v.slot,
-                Scalar::of(v.ty)?,
-                v.depth,
-                v.start.checked_sub(at)?,
-                v.end.checked_sub(at)?,
-            ));
+            locals.push(ObjectLocal {
+                name: v.name.clone(),
+                span: v.span,
+                slot: v.slot,
+                ty: PortableType::local(v.ty, layouts)?,
+                depth: v.depth,
+                range: if v.start == 0 && v.end == 0 {
+                    None
+                } else {
+                    Some((v.start.checked_sub(at)?, v.end.checked_sub(at)?))
+                },
+                in_cell: v.in_cell,
+                boxed: v.boxed,
+                parameter: v.parameter,
+            });
         }
         let lines = self.lines[from.lines..]
             .iter()
             .map(|(pos, span)| (*pos - at, *span))
             .collect();
-        Some(ObjectNotes { locals, lines })
+        let homes = self.homes[from.homes..]
+            .iter()
+            .map(|h| {
+                if h.end == usize::MAX {
+                    return None;
+                }
+                Some(NotedHome {
+                    slot: h.slot,
+                    home: h.home,
+                    start: h.start.checked_sub(at)?,
+                    end: h.end.checked_sub(at)?,
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(ObjectNotes {
+            locals,
+            lines,
+            homes,
+        })
     }
-    pub(super) fn insert(&mut self, pos: NotePosition, at: usize, notes: ObjectNotes) {
+    pub(super) fn insert(
+        &mut self,
+        pos: NotePosition,
+        at: usize,
+        notes: ObjectNotes,
+        layouts: &[ValueType],
+    ) {
+        self.homes.extend(notes.homes.into_iter().map(|mut h| {
+            h.start += at;
+            h.end += at;
+            h
+        }));
         self.lines.truncate(pos.lines);
         self.lines.extend(
             notes
@@ -788,37 +937,39 @@ impl DebugNotes {
                 .into_iter()
                 .map(|(offset, span)| (at + offset, span)),
         );
-        for (name, span, slot, ty, depth, start, end) in notes.locals {
+        for v in notes.locals {
             self.variables.push(NotedVariable {
                 function: self.functions.len() - 1,
-                name,
-                span,
-                parameter: false,
-                slot,
-                ty: ty.value(),
-                depth,
-                in_cell: false,
-                boxed: false,
-                start: at + start,
-                end: at + end,
+                name: v.name,
+                span: v.span,
+                parameter: v.parameter,
+                slot: v.slot,
+                ty: v.ty.value(layouts),
+                depth: v.depth,
+                in_cell: v.in_cell,
+                boxed: v.boxed,
+                start: v.range.map_or(0, |(start, _)| at + start),
+                end: v.range.map_or(0, |(_, end)| at + end),
             });
         }
     }
 }
 impl Surroundings {
-    pub(super) fn relative(&self, pos: NotePosition) -> Option<Vec<usize>> {
-        if !self.homes.is_empty() {
-            return None;
-        }
-        self.variables
+    pub(super) fn relative(&self, pos: NotePosition) -> Option<Self> {
+        let variables = self
+            .variables
             .iter()
             .map(|v| v.checked_sub(pos.first))
-            .collect()
+            .collect::<Option<_>>()?;
+        Some(Self {
+            variables,
+            homes: self.homes.clone(),
+        })
     }
-    pub(super) fn at(indices: Vec<usize>, pos: NotePosition) -> Self {
-        Self {
-            variables: indices.into_iter().map(|i| i + pos.first).collect(),
-            homes: vec![],
+    pub(super) fn at(mut relative: Self, pos: NotePosition) -> Self {
+        for index in &mut relative.variables {
+            *index += pos.first;
         }
+        relative
     }
 }

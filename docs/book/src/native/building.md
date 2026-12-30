@@ -22,6 +22,14 @@ directory and sets its permissions before renaming it into place. If the
 build fails, the previous executable stays in place. For a macOS application,
 Klassic installs the resources before replacing the executable.
 
+On Linux and Windows the compiler closes a completed native image before
+publication and lets the operating system schedule disk writes. Stopping
+the compiler cannot publish a partially written image. A sudden loss of
+power may require rebuilding the executable. Set `KLASSIC_SYNC_OUTPUT=1`
+to flush newly written executables to disk before renaming them. This
+option does not sync the parent directory. Compiled libraries and Wasm
+outputs always use an explicit file sync.
+
 A target-less `build` compiles for the **detected host**:
 
 | Host | Backend | Output |
@@ -162,6 +170,85 @@ diagnostics still differ from native builds. Unsupported operations can
 produce compile errors or trap at run time. Native code that opens files,
 creates threads or calls a system library needs a different host adapter.
 
+## Building a library
+
+Give the source a module header and export the public definitions.
+For example, put this in `metrics.kl`.
+
+```klassic,norun
+module metrics
+export def total(n: Int): Int = if (n <= 0) 0 else n + total(n - 1)
+```
+
+Build the library for the same target as its consumers.
+
+```sh
+klassic build --emit-module metrics.kl -o binary/metrics.klo
+```
+
+Create the output directory first. Without `-o`, the compiler writes
+`metrics.klo` next to `metrics.kl`. Copy the binary directory to the
+consumer project. Its `main.kl` can use ordinary imports.
+
+```klassic,norun
+import metrics
+println(total(10))
+```
+
+```sh
+klassic build --module-dir binary main.kl -o app
+```
+
+The same option works when compiling another library. Distribute the
+dependencies alongside it. Place `charts.axes` at `charts/axes.klo` under
+the search directory. A local source takes precedence over its adjacent
+binary.
+
+To compile a bundled library, give its module name instead of a file.
+The compiler combines the source files for the selected target, including
+its platform adapter. For example, create `binary/std` and run
+
+```sh
+klassic build --emit-module std.math -o binary/std/math.klo
+```
+
+Use `--module-dir binary` to load that version. You can also publish to a
+flat directory as `std.math.klo`. Standard libraries are only loaded from
+explicit search directories. For Wasm, a library may contain functions
+that use native services. Linking a program that calls one of those
+functions reports the missing host service. Other functions in the same
+module remain usable.
+
+Use the same compiler revision, target and runtime settings throughout
+the project. Rebuild existing libraries when switching to module format
+version 4. Each definition can carry several compiled versions, for
+example for different type arguments. The linker checks the actual
+imports of a compiled function before reusing its code. A new generic
+specialization can be built from the library without its sources.
+For WebAssembly, pass the same `--target` to both commands. Only the final
+web build writes the HTML and JavaScript files.
+
+Treat a compiled module like other executable code. Load it only from a
+trusted producer. It contains implementation data and embedded resources.
+Keep the original sources for editing and source-level diagnostics.
+`--no-cache` still reads compiled dependencies and `klassic clean` leaves
+published libraries in place.
+
+### Compiling libraries in parallel
+
+Build shared dependencies first. Then give the compiler the paths of
+the independent modules together.
+
+```sh
+klassic build --emit-module --jobs 4 left.kl right.kl
+```
+
+This writes `left.klo` and `right.klo` beside their sources. Each worker
+can use source files and previously published libraries. Diagnostics
+follow the order of the input files. If either module fails to compile,
+both previous libraries stay in place. Use separate commands to choose
+custom output names with `-o`.
+
 ## Building again
 
 Use `klassic build --timings --explain-rebuild main.kl -o app` to report
@@ -185,15 +272,41 @@ the types, constructors and receiver methods used by the body. For
 example, adding a case to an enum requires checking matches on that
 enum again. Adding an unrelated record does not invalidate a match.
 
+The project cache records which functions use each symbol. For example,
+suppose a module exports both read and write. A change to the type of
+read can require another check of a function that calls it. A function
+that only calls write can keep its checked body. Further callers depend
+on the type exposed by their direct callee. Native code also depends on
+the body of an inlined call. The rebuild report identifies these decisions
+by the compiler's qualified symbol names.
+
 Wasm resolves constructor tags and field offsets during linking. Native
-targets cache closed scalar functions, including branches and direct
-reads of scalar fields. For some edits within an integer function the
+targets can reuse calls between functions, recursive branches, immutable
+captures, enum matches and nested record fields. A call can reuse the
+same code if another module adds a type and the layouts used by the
+call and its hidden arguments remain the same. Array checks can also
+reuse the code for loading an element and reporting a bad index.
+Native calls to external functions with numeric or string arguments
+and results can reuse code even if the client imports other symbols first. A call
+through an array of callbacks can use the client's dispatcher when the
+array element has a declared function type. Adding a second call with a
+different lambda can change the order of generic specializations. The
+linker still looks up the original call by its types and captured code.
+Calls to a generic function such as an identity function can also import
+a specialization by its argument and result types. Two calls with the
+same concrete types share one copy.
+A change to an inlined function also invalidates the caller that contains
+it. For some edits within an integer function the
 compiler can reuse the previous link layout if the frame, branches,
-debug locations and code size still match. It caches the resulting
-executable for subsequent builds. Other edits go through shared
+debug locations and code size still match. It can cache the changed
+code alongside a reference to the original image. Deleting either cache
+entry is safe. The output executable remains self-contained. Other edits go through shared
 lowering and linking again. Use `--jobs N` with 1 to
-64 workers to limit parallel parsing, native image loading during relinking
-and Wasm function generation. Add `--no-cache` to bypass
+64 workers to limit parallel module compilation, parsing, native image loading
+and Wasm function generation. With more than one worker a native
+build can read the previous link image while it resolves imports.
+The compiler still checks the current dependency graph and the full
+input key before accepting an image. Add `--no-cache` to bypass
 both reads and writes for this invocation. Run `klassic clean` to evict
 recognized build entries for all projects in the selected cache directory.
 It leaves the executables you built in place.

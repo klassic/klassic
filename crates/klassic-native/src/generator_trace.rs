@@ -51,6 +51,43 @@ pub(super) struct Trace {
     entry: Option<Label>,
 }
 
+pub(super) type RelativeSite = (usize, Span, Vec<Span>);
+impl Trace {
+    pub(super) fn site_count(&self) -> usize {
+        self.sites.len()
+    }
+
+    pub(super) fn relative_sites(&self, start: usize, base: usize) -> Option<Vec<RelativeSite>> {
+        self.sites[start..]
+            .iter()
+            .map(|site| {
+                if site.kind != CallKind::Call || site.function != self.function {
+                    return None;
+                }
+                Some((
+                    site.returns_to.place().checked_sub(base)?,
+                    site.span,
+                    site.inlined_at.clone(),
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn restore_sites(&mut self, sites: Vec<RelativeSite>, base: usize) {
+        self.sites.extend(
+            sites
+                .into_iter()
+                .map(|(offset, span, inlined_at)| CallSite {
+                    kind: CallKind::Call,
+                    function: self.function,
+                    returns_to: Label((base + offset) as u32),
+                    span,
+                    inlined_at,
+                }),
+        );
+    }
+}
+
 // A table entry, four words of 32 bits: the return address from the start of
 // the routine, the frame size, and place and length of the text.
 const ENTRY_BYTES: u32 = 16;

@@ -475,7 +475,7 @@ impl<M: Machine> Emitter<M> {
     /// Whether the call of a function with this body is one to write out: a
     /// recursion is only in itself. At the call that begins it, one call less
     /// makes no difference.
-    fn is_worth_writing_out(&self, name: &str, body: &Expr) -> bool {
+    pub(super) fn is_worth_writing_out(&self, name: &str, body: &Expr) -> bool {
         self.emitting == Some(body.span()) || !free_names(body).contains(name)
     }
 

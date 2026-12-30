@@ -41,21 +41,28 @@ const MAX_ROUNDS: usize = 16;
 // There is one of them at a time.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Program {
-    Unchecked(Expr),
+    Unchecked(Expr, klassic_types::LoweringInputs),
     Checked(CheckedProgram),
 }
 
 impl Program {
     fn expr(&self) -> &Expr {
         match self {
-            Self::Unchecked(expr) => expr,
+            Self::Unchecked(expr, _) => expr,
             Self::Checked(checked) => checked.expr(),
+        }
+    }
+
+    fn inputs(&self) -> klassic_types::LoweringInputs {
+        match self {
+            Self::Unchecked(_, inputs) => inputs.clone(),
+            Self::Checked(checked) => checked.lowering_inputs(),
         }
     }
 
     fn check(self) -> Result<CheckedProgram, Box<(Expr, Diagnostic)>> {
         match self {
-            Self::Unchecked(expr) => CheckedProgram::check(expr),
+            Self::Unchecked(expr, inputs) => inputs.check(expr),
             Self::Checked(checked) => Ok(checked),
         }
     }
@@ -63,7 +70,7 @@ impl Program {
     /// The program a pass made of this one, or this one if the pass changed
     /// nothing or its result has type errors.
     fn rewritten(self, pass: impl FnOnce(&Expr) -> Option<Expr>) -> Self {
-        match pass(self.expr()).map(CheckedProgram::check) {
+        match pass(self.expr()).map(|expr| self.inputs().check(expr)) {
             Some(Ok(checked)) => Self::Checked(checked),
             Some(Err(_)) | None => self,
         }
@@ -224,6 +231,7 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     let companion = Expr::DefDecl {
         name: format!("{name}{UNCURRIED}"),
         details: Box::new(DefDetails {
+            evidence_owner: None,
             deprecated: None,
             test: false,
             type_params: type_params.clone(),
@@ -243,12 +251,25 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
 /// through `Int` and `Double` (see `klassic_types::numeric`).
 pub(crate) fn specialize_and_lower_numerics(
     mut checked: CheckedProgram,
+    published_methods: &[klassic_span::Span],
 ) -> Result<Expr, Diagnostic> {
     checked.annotate(numeric::quote_variables);
     let program = annotate_variables(Program::Checked(checked), Annotate::AroundLocalFunctions)
         .rewritten(crate::local_functions::lift_local_functions)
         .rewritten(crate::function_values::expand_function_makers)
         .rewritten(uncurry_recursive_functions);
+    // Apply annotation, lifting and uncurrying before materializing methods,
+    // in the same order as dispatch driven by a downstream call.
+    let program = if published_methods.is_empty() {
+        program
+    } else {
+        Program::Checked(
+            program
+                .check()
+                .map_err(|failed| failed.1)?
+                .with_exported_methods(published_methods)?,
+        )
+    };
     let program = specialize_generic_functions(program);
     let program = annotate_variables(program, Annotate::MutableCollections);
     let checked = program.check().map_err(|failed| failed.1)?;
@@ -273,7 +294,10 @@ pub(crate) fn specialize_and_lower_numerics(
         if holds && !unsupported {
             checked
         } else {
-            CheckedProgram::check(checked.into_expr()).map_err(|failed| failed.1)?
+            checked
+                .lowering_inputs()
+                .check(checked.into_expr())
+                .map_err(|failed| failed.1)?
         }
     } else {
         checked
@@ -419,20 +443,26 @@ fn collect_declared(expr: &Expr, out: &mut HashSet<String>) {
 /// original diagnostic stands.
 fn specialize_generic_functions(program: Program) -> Program {
     let mut next_id = 0usize;
-    let known = specialize_with(program, false, &mut next_id);
+    let mut copies = Copies::default();
+    let known = specialize_with(program, false, &mut next_id, &mut copies);
     // The same for uses with a type that nothing in the program decides.
-    specialize_with(known, true, &mut next_id)
+    specialize_with(known, true, &mut next_id, &mut copies)
 }
 
-fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Program {
+fn specialize_with(
+    program: Program,
+    defaults: bool,
+    next_id: &mut usize,
+    copies: &mut Copies,
+) -> Program {
+    let inputs = program.inputs();
     let mut original = None;
     let mut current = program;
-    let mut copies = Copies::default();
     let mut with_operators = false;
     for round in 0.. {
         let checked = match current.check() {
             Ok(checked) => checked,
-            Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0)),
+            Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0), inputs),
         };
         if round == MAX_ROUNDS {
             return Program::Checked(checked);
@@ -442,7 +472,7 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
         let mut copied = true;
         let sized = copy_for_sized_types(checked.expr(), &uses, with_operators, next_id);
         let checked = match sized {
-            None => match specialize_round(checked.expr(), &uses, &mut copies, next_id) {
+            None => match specialize_round(checked.expr(), &uses, copies) {
                 Some(copies) if with_operators => {
                     let specialized = copies.put_into(checked.expr().clone());
                     Err((checked, specialized))
@@ -452,7 +482,7 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
                     match checked.check_changed(copies.changed, copies.added) {
                         Ok(checked) => Ok(checked),
                         Err(failed) => {
-                            return Program::Unchecked(original.unwrap_or(failed.0));
+                            return Program::Unchecked(original.unwrap_or(failed.0), inputs);
                         }
                     }
                 }
@@ -474,13 +504,13 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
                     Ok(())
                 };
                 let checked = match arranged {
-                    Ok(()) => CheckedProgram::check(specialized),
+                    Ok(()) => inputs.check(specialized),
                     Err(problem) => Err(Box::new((specialized, problem))),
                 };
                 match checked {
                     Ok(checked) => checked,
                     Err(failed) => {
-                        return Program::Unchecked(original.unwrap_or(failed.0));
+                        return Program::Unchecked(original.unwrap_or(failed.0), inputs);
                     }
                 }
             }
@@ -494,7 +524,7 @@ fn specialize_with(program: Program, defaults: bool, next_id: &mut usize) -> Pro
                 original = original.or(dispatch.before);
                 match dispatch.after {
                     Ok(checked) => Program::Checked(checked),
-                    Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0)),
+                    Err(failed) => return Program::Unchecked(original.unwrap_or(failed.0), inputs),
                 }
             }
         };
@@ -558,9 +588,10 @@ fn annotate_variables(program: Program, which: Annotate) -> Program {
     if !unannotated {
         return program;
     }
+    let inputs = program.inputs();
     let mut checked = match program.check() {
         Ok(checked) => checked,
-        Err(failed) => return Program::Unchecked(failed.0),
+        Err(failed) => return Program::Unchecked(failed.0, inputs),
     };
     // A declaration checked at several types has none to write down.
     let mut settled: HashMap<DeclarationSite, Option<String>> = HashMap::default();
@@ -624,13 +655,20 @@ fn annotate_variables(program: Program, which: Annotate) -> Program {
 /// The copies made so far: which function, at which parameter types and, if
 /// known, result type. A copy that comes to use its original at its own types,
 /// as a class method that calls itself does, has to find itself here.
-type Copies = HashMap<(String, Vec<String>, Option<String>), String>;
+type InstanceKey = (String, Vec<String>, Option<String>, Option<String>);
+type Copies = HashMap<InstanceKey, String>;
+
+// Instance references survive independent compilation and reachability
+// pruning. A worklist position has no meaning outside its current round.
+fn instance_symbol(base: &str, key: &InstanceKey) -> String {
+    let identity = postcard::to_allocvec(key).expect("instance names and types are strings");
+    format!("{base}__at_{:032x}", xxhash_rust::xxh3::xxh3_128(&identity))
+}
 
 fn specialize_round(
     expr: &Expr,
     uses: &ProgramUses,
     specializations: &mut Copies,
-    next_id: &mut usize,
 ) -> Option<Specialized> {
     let Expr::Block { expressions, .. } = expr else {
         return None;
@@ -766,15 +804,19 @@ fn specialize_round(
             usage.name.clone(),
             usage.params.clone(),
             decided_result(usage).map(str::to_string),
+            usage.evidence_owner.clone(),
         );
         let specialized_name = match specializations.get(&key) {
             Some(existing) => existing.clone(),
             None => {
-                let fresh = format!("{}__at_{}", usage.name, *next_id);
-                *next_id += 1;
-                let Some(copy) =
-                    specialize_def(original, &fresh, &usage.params, decided_result(usage))
-                else {
+                let fresh = instance_symbol(&usage.name, &key);
+                let Some(copy) = specialize_def(
+                    original,
+                    &fresh,
+                    &usage.params,
+                    decided_result(usage),
+                    usage.evidence_owner.as_ref(),
+                ) else {
                     continue;
                 };
                 new_defs.entry(usage.name.clone()).or_default().push(copy);
@@ -802,15 +844,20 @@ fn specialize_round(
             format!(".{}", usage.name),
             usage.params.clone(),
             decided_result(usage).map(str::to_string),
+            usage.evidence_owner.clone(),
         );
         let copy_name = match specializations.get(&key) {
             Some(existing) => existing.clone(),
             None => {
-                let fresh = format!("__method_{}__at_{}", usage.name, *next_id);
-                *next_id += 1;
+                let fresh = instance_symbol(&format!("__method_{}", usage.name), &key);
                 let def = method.as_function();
-                let Some(copy) = specialize_def(&def, &fresh, &usage.params, decided_result(usage))
-                else {
+                let Some(copy) = specialize_def(
+                    &def,
+                    &fresh,
+                    &usage.params,
+                    decided_result(usage),
+                    usage.evidence_owner.as_ref(),
+                ) else {
                     continue;
                 };
                 method_copies.push(copy);
@@ -1210,10 +1257,12 @@ fn add_generic_callers<'a>(
                 candidates.contains_key(name.as_str()) || roots.contains(&name.as_str())
             };
             mentions.names.iter().any(known)
-                || mentions
-                    .methods
-                    .iter()
-                    .any(|name| methods.contains(name.as_str()))
+                || mentions.methods.iter().any(|name| {
+                    methods.contains(name.as_str())
+                        || methods
+                            .iter()
+                            .any(|method| klassic_syntax::written_name(method) == name)
+                })
         };
     loop {
         let found_methods: Vec<&str> = extensions
@@ -1532,7 +1581,13 @@ fn decided_result(usage: &FunctionUse) -> Option<&str> {
 /// `def` copied under `name`, with every parameter and the result, when it is
 /// known, annotated at the concrete types, and its recursive calls renamed to
 /// the copy.
-fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str>) -> Option<Expr> {
+fn specialize_def(
+    def: &Expr,
+    name: &str,
+    params: &[String],
+    result: Option<&str>,
+    owner: Option<&String>,
+) -> Option<Expr> {
     let Expr::DefDecl {
         name: original,
         details,
@@ -1570,6 +1625,7 @@ fn specialize_def(def: &Expr, name: &str, params: &[String], result: Option<&str
     Some(Expr::DefDecl {
         name: name.to_string(),
         details: Box::new(DefDetails {
+            evidence_owner: owner.cloned(),
             deprecated: None,
             test: false,
             type_params: Vec::new(),
@@ -1926,6 +1982,7 @@ pub(crate) fn walk(
         | Expr::String { .. }
         | Expr::Null { .. }
         | Expr::Unit { .. }
+        | Expr::CompiledBinding { .. }
         | Expr::ModuleHeader { .. }
         | Expr::Import { .. }
         | Expr::RecordDeclaration { .. }

@@ -96,6 +96,7 @@ struct Field<'a> {
 
 /// The parts of one type: a record has one case, without a name.
 struct Shape<'a> {
+    origin: Span,
     name: &'a str,
     type_params: &'a [String],
     is_record: bool,
@@ -113,8 +114,10 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
         return expr;
     };
     let functions = functions(expressions, &names, view);
+    // The imported class and its methods are declarations in their own
+    // right. Reachability can prune generated code only after checking.
     if !is_used(&expr, &functions, &names, view) {
-        return without_forms(expr, view, &names);
+        return expr;
     }
     let shapes = shapes(expressions, view);
     let chosen = with_forms(&shapes, expressions, &names);
@@ -135,7 +138,19 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
     let span = *span;
     let made = made
         .into_iter()
-        .filter(|each| matches!(each, Expr::InstanceDeclaration { .. }));
+        .filter(|each| matches!(each, Expr::InstanceDeclaration { .. }))
+        .zip(chosen)
+        .map(|(mut item, origin)| {
+            if let Expr::InstanceDeclaration {
+                for_type_annotation,
+                ..
+            } = &mut item
+            {
+                for_type_annotation.derived_at = Some(origin.origin);
+            }
+            item
+        })
+        .collect::<Vec<_>>();
     // Before the first statement, which can use them.
     let Expr::Block {
         mut expressions, ..
@@ -158,9 +173,13 @@ pub(crate) fn declare_json_forms(expr: Expr, view: &UserSourceView) -> Expr {
 
 /// Whether `each` is a function of the library that needs the class.
 fn needs_forms(each: &Expr, names: &Names, view: &UserSourceView) -> bool {
-    matches!(each, Expr::DefDecl { details, span, .. }
-        if is_library_place(view, *span)
-            && details.constraints.iter().any(|each| each.class_name == names.class))
+    is_library_place(view, each.span())
+        && each.function_header().is_some_and(|(_, details)| {
+            details
+                .constraints
+                .iter()
+                .any(|each| each.class_name == names.class)
+        })
 }
 
 /// The functions and extension methods of the library that need the class:
@@ -177,7 +196,7 @@ fn functions<'a>(
             _ => std::slice::from_ref(each),
         };
         for each in several {
-            if let Expr::DefDecl { name, .. } = each
+            if let Some((name, _)) = each.function_header()
                 && needs_forms(each, names, view)
             {
                 found.insert(name.as_str());
@@ -185,28 +204,6 @@ fn functions<'a>(
         }
     }
     found
-}
-
-/// The program without the class, which would be checked with all its instances
-/// for nothing.
-fn without_forms(expr: Expr, view: &UserSourceView, names: &Names) -> Expr {
-    let Expr::Block {
-        mut expressions,
-        span,
-    } = expr
-    else {
-        return expr;
-    };
-    expressions.retain_mut(|each| match each {
-        Expr::TypeClassDeclaration { name, .. } => *name != names.class,
-        Expr::InstanceDeclaration { class_name, .. } => **class_name != names.class,
-        Expr::ExtensionDeclaration { methods, .. } => {
-            methods.retain(|method| !needs_forms(method, names, view));
-            true
-        }
-        _ => !needs_forms(each, names, view),
-    });
-    Expr::Block { expressions, span }
 }
 
 /// Whether the program outside of the standard library turns values into JSON
@@ -220,6 +217,12 @@ fn is_used(expr: &Expr, functions: &HashSet<&str>, names: &Names, view: &UserSou
     ]);
     fn visit(expr: &Expr, wanted: &HashSet<&str>, view: &UserSourceView) -> bool {
         let known = match expr {
+            Expr::CompiledBinding { header, span, .. } => header
+                .inputs
+                .references
+                .iter()
+                .any(|n| wanted.contains(n.as_str()))
+                .then_some(*span),
             Expr::Identifier { name, span } => wanted.contains(name.as_str()).then_some(*span),
             Expr::FieldAccess { field, span, .. } => {
                 wanted.contains(field.as_str()).then_some(*span)
@@ -243,7 +246,11 @@ fn shapes<'a>(expressions: &'a [Expr], view: &UserSourceView) -> Vec<Shape<'a>> 
     let values: HashMap<Span, &str> = expressions
         .iter()
         .filter_map(|expression| match expression {
-            Expr::DefDecl { name, span, .. } if is_default_name(name) => Some((*span, name)),
+            Expr::DefDecl { name, span, .. } | Expr::CompiledBinding { name, span, .. }
+                if is_default_name(name) =>
+            {
+                Some((*span, name))
+            }
             _ => None,
         })
         .map(|(span, name)| (span, name.as_str()))
@@ -264,6 +271,7 @@ fn shapes<'a>(expressions: &'a [Expr], view: &UserSourceView) -> Vec<Shape<'a>> 
                 fields,
                 span,
             } => Some(Shape {
+                origin: *span,
                 name,
                 type_params,
                 is_record: true,
@@ -276,6 +284,7 @@ fn shapes<'a>(expressions: &'a [Expr], view: &UserSourceView) -> Vec<Shape<'a>> 
                 variants,
                 span,
             } => Some(Shape {
+                origin: *span,
                 name,
                 type_params,
                 is_record: false,

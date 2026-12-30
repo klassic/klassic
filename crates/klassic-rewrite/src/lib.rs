@@ -16,7 +16,15 @@ pub fn rewrite_expression(mut expr: Expr) -> Expr {
     if has_placeholder(&expr) {
         close(&mut expr);
     }
-    write_out_null_tests(&mut expr);
+    if let Expr::Block { expressions, .. } = &mut expr {
+        for item in expressions {
+            let base = item.span().start;
+            write_out_null_tests(item, base);
+        }
+    } else {
+        let base = expr.span().start;
+        write_out_null_tests(&mut expr, base);
+    }
     keep_tests_in_traces(&mut expr);
     expr
 }
@@ -49,7 +57,22 @@ fn keep_tests_in_traces(expr: &mut Expr) {
 
 /// `a ?? b` becomes `{ val v = a; if(v != null) v else b }`, and `a?.f`
 /// becomes `{ val v = a; if(v != null) v.f else null }`.
-fn write_out_null_tests(expr: &mut Expr) {
+fn write_out_null_tests(expr: &mut Expr, base: usize) {
+    // The parser records a placeholder for the left operand of each
+    // safe access. Move its name and the binding together, including
+    // when the loader has already relocated the operand's source span.
+    let temporary = |place: klassic_span::Span| {
+        present_name(klassic_span::Span::new(
+            place.start.saturating_sub(base),
+            place.end.saturating_sub(base),
+        ))
+    };
+    if let Expr::Identifier { name, span } = expr
+        && name.starts_with(klassic_syntax::PRESENT)
+    {
+        *name = temporary(*span);
+        return;
+    }
     if let Expr::Binary {
         lhs,
         op: op @ (BinaryOp::OrElse | BinaryOp::IfPresent),
@@ -59,7 +82,7 @@ fn write_out_null_tests(expr: &mut Expr) {
     {
         let span = *span;
         let place = lhs.span();
-        let name = present_name(place);
+        let name = temporary(place);
         let take = |expr: &mut Expr| std::mem::replace(expr, Expr::Unit { span });
         let value = take(lhs);
         let rest = take(rhs);
@@ -95,7 +118,7 @@ fn write_out_null_tests(expr: &mut Expr) {
             span,
         };
     }
-    expr.for_each_child_mut(&mut write_out_null_tests);
+    expr.for_each_child_mut(&mut |child| write_out_null_tests(child, base));
 }
 
 fn is_placeholder(expr: &Expr) -> bool {

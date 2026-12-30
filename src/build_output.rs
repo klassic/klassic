@@ -24,6 +24,32 @@ pub struct Inputs {
     pub modules: std::collections::HashMap<PathBuf, [u64; 3]>,
 }
 
+pub fn library(
+    output: PathBuf,
+    bytes: &[u8],
+    inputs: Inputs,
+    jobs: Option<usize>,
+) -> Result<(), u8> {
+    stage(output, bytes, false, &inputs, jobs)?.publish()
+}
+
+/// Validate all destinations against every input before publishing the
+/// first library. Dropping a staged file removes its temporary contents.
+pub fn libraries(
+    outputs: Vec<(PathBuf, Vec<u8>)>,
+    inputs: Inputs,
+    jobs: Option<usize>,
+) -> Result<(), u8> {
+    let staged = outputs
+        .into_iter()
+        .map(|(path, bytes)| stage(path, &bytes, false, &inputs, jobs))
+        .collect::<Result<Vec<_>, _>>()?;
+    for file in staged {
+        file.publish()?;
+    }
+    Ok(())
+}
+
 pub fn wasm(
     output: PathBuf,
     target: klassic_native::WasmTarget,
@@ -76,13 +102,13 @@ pub fn write(
     bytes: Vec<u8>,
     mut inputs: Inputs,
     jobs: Option<usize>,
-    relinked: Option<(&crate::cache::Cache, Vec<u8>)>,
+    relinked: Option<(&crate::cache::Cache, crate::cache::Relinked)>,
 ) -> Result<(), u8> {
-    // Only warning-free native images qualify for relinking. The cache and
-    // the installer can read the same bytes. Join before reporting timings
+    // Only warning-free native images qualify for relinking. The cache records a
+    // patch while the installer writes the complete image. Join before reporting timings
     // or returning an error. Decorating a windowed image consumes the bytes.
-    if let Some((cache, key)) = relinked {
-        let save = || cache.keep(&key, &bytes, "");
+    if let Some((cache, record)) = relinked {
+        let save = || record.save(cache);
         if matches!(kind, ProgramKind::Console) && jobs != Some(1) {
             return std::thread::scope(|scope| {
                 let workers = if std::thread::Builder::new()
@@ -216,7 +242,7 @@ fn prepare_destination(
     // The staged file is private and create_new. It cannot be renamed into
     // place unless *all* input identities have been checked successfully.
     let write = || write_temporary(output.to_owned(), bytes, executable);
-    if cfg!(windows) && paths.len() >= 16 && jobs != Some(1) {
+    if paths.len() >= 16 && jobs != Some(1) {
         return std::thread::scope(|scope| {
             if let Ok(writer) = std::thread::Builder::new().spawn_scoped(scope, write) {
                 let checked = validate(jobs.map(|n| n - 1));
@@ -373,6 +399,16 @@ fn write_temporary(destination: PathBuf, bytes: &[u8], executable: bool) -> Resu
         file.set_permissions(fs::Permissions::from_mode(0o755))
             .map_err(error)?;
     }
-    file.sync_all().map_err(error)?;
+    // A closed native image is runnable from the page cache on both
+    // Linux and Windows. Only the complete temporary file is renamed.
+    // Keep the disk barrier for published libraries, web assets and
+    // builds that explicitly request it, including release packaging.
+    if !executable
+        || !cfg!(any(windows, target_os = "linux"))
+        || std::env::var_os("KLASSIC_SYNC_OUTPUT").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        file.sync_all().map_err(error)?;
+    }
+    drop(file);
     Ok(staged)
 }
