@@ -35,6 +35,11 @@ jobs:
         run: |
           gh release download "$TAG" -p klassic-vscode.vsix -p SHA256SUMS -D "$RUNNER_TEMP"
           cd "$RUNNER_TEMP" && sha256sum --check --ignore-missing SHA256SUMS
+      # The signed v0.17.0 asset predates the packaging check. Change
+      # only the Marketplace copy, after verifying the release checksum.
+      - name: Prepare the v0.17.0 Marketplace copy
+        if: env.TAG == 'v0.17.0'
+        run: java tools/MarketplaceVsix.java "$RUNNER_TEMP/klassic-vscode.vsix"
       - name: Publish
         working-directory: editors/vscode
         run: |

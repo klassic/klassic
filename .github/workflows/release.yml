@@ -233,6 +233,7 @@ jobs:
           npm ci
           npm test
           npm run package -- --out klassic-vscode.vsix
+          java ../../tools/MarketplaceVsix.java klassic-vscode.vsix
 
       - uses: actions/upload-artifact@v7
         with:
