@@ -15,7 +15,10 @@ Klassic is a statically typed, object-functional language for Windows, macOS
 and Linux. Try an idea in the typed REPL, save it as a script, then give it
 a window and build an app your colleagues can open with a double-click.
 
-[Install Klassic](#install) · [Try the example](#start-with-a-script) · [Set up an AI assistant](#work-with-an-ai-assistant) · [Read the Book](https://klassic.github.io/klassic/)
+- [Install Klassic](#install)
+- [Try the example](#start-with-a-script)
+- [Set up an AI assistant](#work-with-an-ai-assistant)
+- [Read the Book](https://klassic.github.io/klassic/)
 
 ## For every software engineer who wants to be lazy.
 
