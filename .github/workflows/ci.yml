@@ -373,7 +373,16 @@ jobs:
           cache-dependency-path: editors/vscode/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: npm run package
+      - run: npm run package -- --out klassic-vscode.vsix
+      - name: Check the packaged Marketplace icon
+        run: |
+          java ../../tools/MarketplaceVsix.java klassic-vscode.vsix
+          unzip -p klassic-vscode.vsix extension/icon.png | node -e '
+            const icon = require("node:fs").readFileSync(0);
+            for (const pos of [16, 20]) {
+              const size = icon.readUInt32BE(pos);
+              if (!size || size > 1024) throw Error("Invalid Marketplace icon size");
+            }'
 
   test-macos:
     if: ${{ !inputs.gc_performance }}

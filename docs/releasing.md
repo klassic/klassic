@@ -73,6 +73,11 @@ which puts `klassic-vscode.vsix` of the release into the
 [Marketplace](https://marketplace.visualstudio.com/) of Visual Studio Code and
 into [Open VSX](https://open-vsx.org/), where VSCodium, Cursor and others look.
 
+The Ubuntu packaging job uses the installed JDK to fit oversized icons
+inside the Marketplace limit before checksumming the VSIX. For v0.17.0
+only, publication applies the same step to a verified local copy. The
+original GitHub release and its checksums remain unchanged.
+
 - Marketplace: set up. The publisher
   [`klassic`](https://marketplace.visualstudio.com/manage/publishers/klassic) has a
   policy in its tab Trusted Publishing for the repository `klassic/klassic` and
