@@ -11,6 +11,7 @@ use crate::packages::{FetchMode, NewOrigin};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BuildOptions {
+    pub emit_module: bool,
     pub jobs: Option<usize>,
     pub build: bool,
     pub wasm: Option<klassic_native::WasmTarget>,
@@ -23,6 +24,7 @@ pub struct BuildOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
     pub build_options: BuildOptions,
+    pub module_dirs: Vec<PathBuf>,
     pub deny_trust: bool,
     pub deny_warnings: bool,
     pub warn_trust: bool,
@@ -64,7 +66,9 @@ pub struct ExecutionConfig {
 impl ExecutionConfig {
     pub const fn new(deny_trust: bool, warn_trust: bool, native_target: NativeTarget) -> Self {
         Self {
+            module_dirs: Vec::new(),
             build_options: BuildOptions {
+                emit_module: false,
                 jobs: None,
                 build: false,
                 wasm: None,
@@ -118,6 +122,7 @@ pub struct TestOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunAction {
+    BuildModules(Vec<PathBuf>),
     BuildFile {
         input: PathBuf,
         output: PathBuf,
@@ -312,6 +317,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     let mut gc_live_limit = 0;
     let mut gc_young_rate_limit = 0;
     let mut gc_allocation_rate_limit = 0;
+    let mut module_dirs = Vec::new();
     let mut options = BuildOptions::default();
     let mut others = Vec::new();
     let mut script_args = Vec::new();
@@ -443,14 +449,22 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
                 }
                 index += 1;
             }
-            flag @ ("--no-cache" | "--timings" | "--explain-rebuild" | "--session") => {
+            flag @ ("--emit-module" | "--no-cache" | "--timings" | "--explain-rebuild"
+            | "--session") => {
                 match flag {
+                    "--emit-module" => options.emit_module = true,
                     "--no-cache" => options.no_cache = true,
                     "--session" => options.session = true,
                     "--timings" => options.timings = true,
                     _ => options.explain = true,
                 }
                 index += 1;
+            }
+            "--module-dir" => {
+                module_dirs.push(PathBuf::from(
+                    args.get(index + 1).ok_or(CommandLineError::Usage)?,
+                ));
+                index += 2;
             }
             "--jobs" => {
                 options.jobs = Some(
@@ -784,18 +798,30 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
             }
         }
         [command] if command == "run" => RunAction::RunProject,
+        [command, inputs @ ..]
+            if command == "build"
+                && options.emit_module
+                && inputs.len() > 1
+                && inputs
+                    .iter()
+                    .all(|arg| !arg.starts_with('-') && arg.ends_with(".kl")) =>
+        {
+            RunAction::BuildModules(inputs.iter().map(PathBuf::from).collect())
+        }
         [command, rest @ ..] if command == "build" => {
-            parse_build(rest, options.wasm).ok_or(CommandLineError::Usage)?
+            parse_build(rest, options.wasm, options.emit_module).ok_or(CommandLineError::Usage)?
         }
         [command, file_name] if command == "run" => {
             RunAction::EvaluateFile(PathBuf::from(file_name))
         }
         _ => return Err(CommandLineError::Usage),
     };
-    if options != BuildOptions::default()
+    if (options != BuildOptions::default() || !module_dirs.is_empty())
         && !matches!(
             action,
-            RunAction::BuildFile { .. } | RunAction::BuildProject { .. }
+            RunAction::BuildFile { .. }
+                | RunAction::BuildProject { .. }
+                | RunAction::BuildModules(_)
         )
     {
         return Err(CommandLineError::Usage);
@@ -807,8 +833,9 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
     }
     options.build = matches!(
         action,
-        RunAction::BuildFile { .. } | RunAction::BuildProject { .. }
+        RunAction::BuildFile { .. } | RunAction::BuildProject { .. } | RunAction::BuildModules(_)
     );
+    config.module_dirs = module_dirs;
     config.build_options = options;
     config.gc_generational = gc_mode.unwrap_or(
         action.compiles_natively() && (explicit_target || NativeTarget::host().is_some()),
@@ -826,6 +853,7 @@ pub fn parse_command_line(args: &[String]) -> Result<ParsedCommand, CommandLineE
 fn parse_build(
     arguments: &[String],
     wasm: Option<klassic_native::WasmTarget>,
+    emit_module: bool,
 ) -> Option<RunAction> {
     let mut input = None;
     let mut output = None;
@@ -853,9 +881,28 @@ fn parse_build(
     } else {
         ProgramKind::Console
     };
+    if emit_module && (input.is_none() || !matches!(kind, ProgramKind::Console)) {
+        return None;
+    }
     Some(match input {
         Some(input) => RunAction::BuildFile {
-            output: output.or_else(|| wasm.map(|_| input.with_extension("wasm")))?,
+            output: output
+                .or_else(|| {
+                    emit_module.then(|| {
+                        if input.components().count() == 1
+                            && input.to_str().is_some_and(|name| {
+                                name.starts_with("std.") && !name.ends_with(".kl")
+                            })
+                        {
+                            let mut output = input.clone().into_os_string();
+                            output.push(".klo");
+                            PathBuf::from(output)
+                        } else {
+                            input.with_extension("klo")
+                        }
+                    })
+                })
+                .or_else(|| wasm.map(|_| input.with_extension("wasm")))?,
             input,
             kind,
         },
@@ -901,7 +948,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         serve [file.kl] | clean | build [--session] [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
+         serve [file.kl] | clean | build --emit-module [--jobs N] <file.kl>... | build [--emit-module] [--module-dir <directory>] [--session] [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \

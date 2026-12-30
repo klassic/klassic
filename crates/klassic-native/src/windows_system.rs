@@ -31,13 +31,13 @@ pub(super) struct WindowsSystem {
 impl WindowsSystem {
     pub(super) fn new(asm: &mut Assembler) -> Self {
         Self {
-            open_directory: asm.create_text_label(),
-            directory_entries: asm.create_text_label(),
-            close_directory: asm.create_text_label(),
-            pipe: asm.create_text_label(),
-            start_program: asm.create_text_label(),
-            poll: asm.create_text_label(),
-            wait_process: asm.create_text_label(),
+            open_directory: asm.runtime_label("open_directory"),
+            directory_entries: asm.runtime_label("directory_entries"),
+            close_directory: asm.runtime_label("close_directory"),
+            pipe: asm.runtime_label("pipe"),
+            start_program: asm.runtime_label("start_program"),
+            poll: asm.runtime_label("poll"),
+            wait_process: asm.runtime_label("wait_process"),
             start_lock: asm.data_label_with_i64s(&[0]),
         }
     }

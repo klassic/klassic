@@ -137,6 +137,18 @@ impl Signature {
         arguments: Vec<Expr>,
         sources: &[Source],
         span: Span,
+        default: impl FnMut(usize) -> Expr,
+    ) -> (Vec<Expr>, Vec<Expr>) {
+        self.place_at(arguments, sources, span.end, default)
+    }
+
+    /// As in `place`, with the end measured from the declaration start.
+    /// Keep absolute spans on the expressions for diagnostics.
+    pub fn place_at(
+        &self,
+        arguments: Vec<Expr>,
+        sources: &[Source],
+        local_end: usize,
         mut default: impl FnMut(usize) -> Expr,
     ) -> (Vec<Expr>, Vec<Expr>) {
         let mut values: Vec<Option<Expr>> = arguments
@@ -154,7 +166,9 @@ impl Signature {
                     *slot = Some(value);
                     continue;
                 }
-                let name = format!("__argument_{}_{position}", span.end);
+                // Moving an earlier declaration must not rename the
+                // temporaries in a separately checked function.
+                let name = format!("__argument_${local_end}_{position}");
                 let span = value.span();
                 declarations.push(declare(&name, value));
                 *slot = Some(Expr::Identifier { name, span });

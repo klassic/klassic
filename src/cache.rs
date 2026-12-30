@@ -7,14 +7,12 @@
 //! imports, down to the last byte. Nothing has to be told that a file changed.
 
 use std::fs;
-use std::hash::Hasher;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use klassic_native::{NativeCompilerConfig, UserModuleSource, embedded_files};
-use klassic_span::collections::NameHasher;
 
 /// Names another directory for the entries, or is `off`.
 pub const CACHE_VARIABLE: &str = "KLASSIC_CACHE";
@@ -29,6 +27,7 @@ const EXTENSION: &str = "built";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted {
     Executable,
+    Module,
     /// Only whether it can be built.
     Problems,
 }
@@ -40,6 +39,36 @@ pub struct Built {
     pub executable: Vec<u8>,
     /// As they are shown.
     pub warnings: String,
+}
+
+/// A validated replacement can be cached without a second full image.
+pub struct Relinked {
+    key: Vec<u8>,
+    patch: Vec<u8>,
+}
+
+impl Relinked {
+    pub fn save(&self, cache: &Cache) {
+        cache.keep(&self.key, &self.patch, "");
+    }
+}
+
+/// The last relinkable image and the exact inputs used to produce it.
+/// This is only a read-ahead hint. The first part of the checked index
+/// is also the full key validated by find when loading the image.
+pub struct Previous {
+    index: Vec<u8>,
+    image: Option<Built>,
+}
+
+impl Previous {
+    pub fn take_if_matching(&mut self, input: &[u8]) -> Option<Built> {
+        let (key, _) = part(&self.index)?;
+        if key != input {
+            return None;
+        }
+        self.image.take()
+    }
 }
 
 pub struct Cache {
@@ -57,6 +86,7 @@ pub struct Units<'a> {
     cache: &'a Cache,
     archive: Vec<u8>,
     records: std::sync::Mutex<Records>,
+    graph: std::sync::Mutex<klassic_native::DependencyGraph>,
     objects_key: Vec<u8>,
     objects: std::sync::OnceLock<std::sync::Mutex<Records>>,
     standard: std::sync::OnceLock<std::sync::Mutex<Records>>,
@@ -66,9 +96,15 @@ impl<'a> Units<'a> {
     pub fn open(cache: &'a Cache, name: &str, config: NativeCompilerConfig) -> Self {
         let path = std::path::absolute(name).unwrap_or_else(|_| name.into());
         let archive = cache.module_key("archive-1", path.as_os_str().as_encoded_bytes());
+        let mut records = Self::load(cache, &archive);
+        let graph = records
+            .remove(&unit_key("dependencies-1", &[]))
+            .map(|(bytes, _)| klassic_native::DependencyGraph::load(&bytes))
+            .unwrap_or_default();
         Self {
             cache,
-            records: std::sync::Mutex::new(Self::load(cache, &archive)),
+            graph: std::sync::Mutex::new(graph),
+            records: std::sync::Mutex::new(records),
             objects_key: cache.objects_key(&archive, config),
             objects: std::sync::OnceLock::new(),
             archive,
@@ -79,7 +115,10 @@ impl<'a> Units<'a> {
     // Load the shared standard library only when a build actually imports
     // it. The full target, source, ABI and dependency keys still apply.
     fn records(&self, kind: &str) -> &std::sync::Mutex<Records> {
-        if kind.starts_with("native-text-") || kind.starts_with("wasm-object-") {
+        if kind.starts_with("native-text-")
+            || kind.starts_with("wasm-object-")
+            || kind.starts_with("wasm-init-")
+        {
             return self
                 .objects
                 .get_or_init(|| std::sync::Mutex::new(Self::load(self.cache, &self.objects_key)));
@@ -129,8 +168,13 @@ impl<'a> Units<'a> {
             data.extend_from_slice(input);
             data.extend_from_slice(&layout);
             if data.len() <= (self.cache.most_bytes / 5) as usize {
-                let _ = self.cache.write(&key, &encode(&key, &data, ""));
+                let _ = self.cache.write(&key, &data, "");
             }
+        }
+        if let Ok(graph) = self.graph.into_inner()
+            && let Some(bytes) = graph.save()
+        {
+            entries.insert(unit_key("dependencies-1", &[]), (bytes, true));
         }
         Self::save(self.cache, &self.archive, entries, false);
         if let Some(objects) = self.objects.into_inner()
@@ -162,7 +206,7 @@ impl<'a> Units<'a> {
             }
         }
         if !bytes.is_empty() {
-            let _ = cache.write(archive, &encode(archive, &bytes, ""));
+            let _ = cache.write(archive, &bytes, "");
         }
     }
 }
@@ -174,6 +218,18 @@ fn unit_key(kind: &str, key: &[u8]) -> Vec<u8> {
     [kind.as_bytes(), b"\0", key].concat()
 }
 impl klassic_native::ModuleStore for Units<'_> {
+    fn provide(&self, kind: &str, provider: &str, stamp: &[u8]) -> usize {
+        self.graph
+            .lock()
+            .map_or(0, |mut graph| graph.provide(kind, provider, stamp))
+    }
+
+    fn depends(&self, kind: &str, provider: &str, consumer: &str, stamp: &[u8]) -> bool {
+        self.graph
+            .lock()
+            .is_ok_and(|mut g| g.depends(kind, provider, consumer, stamp))
+    }
+
     fn read(&self, kind: &str, key: &[u8]) -> Option<Vec<u8>> {
         let key = unit_key(kind, key);
         let mut map = self.records(kind).lock().ok()?;
@@ -240,9 +296,15 @@ impl Cache {
         config: &NativeCompilerConfig,
     ) -> Vec<u8> {
         let options = format!("{wanted:?} {config:?}");
-        let mut key = Vec::new();
         let program = [self.compiler.as_str(), &options, name, text];
         let files = embedded_files(name, text, modules);
+        let size = program.iter().map(|s| s.len() + 8).sum::<usize>()
+            + modules
+                .iter()
+                .map(|m| m.path.len() + m.source.len() + 16)
+                .sum::<usize>()
+            + files.iter().map(|b| b.len() + 8).sum::<usize>();
+        let mut key = Vec::with_capacity(size);
         let modules = modules
             .iter()
             .flat_map(|module| [module.path.as_str(), &module.source]);
@@ -255,23 +317,57 @@ impl Cache {
         key
     }
 
-    pub fn relink(
+    pub fn previous(
         &self,
         name: &str,
+        config: NativeCompilerConfig,
+        eager: bool,
+    ) -> Option<Previous> {
+        let path = std::path::absolute(name).ok()?;
+        let archive = self.module_key("archive-1", path.as_os_str().as_encoded_bytes());
+        let objects = self.objects_key(&archive, config);
+        let index = self
+            .find(&self.module_key(klassic_native::NATIVE_LAYOUT, &objects))?
+            .executable;
+        let (key, _) = part(&index)?;
+        let image = if eager {
+            self.find(key).filter(|b| b.warnings.is_empty())
+        } else {
+            None
+        };
+        Some(Previous { index, image })
+    }
+
+    pub fn restore_relinked(
+        &self,
+        input: &[u8],
+        config: NativeCompilerConfig,
+        previous: Option<&mut Previous>,
+    ) -> Option<Built> {
+        let entry = self.find(&self.module_key("relinked-1", input))?;
+        let (key, patches) = klassic_native::NativePatch::decode_batch(&entry.executable, config)?;
+        let mut built = previous
+            .and_then(|p| p.take_if_matching(key))
+            .or_else(|| self.find(key).filter(|b| b.warnings.is_empty()))?;
+        for patch in patches {
+            patch.apply(&mut built.executable)?;
+        }
+        Some(built)
+    }
+
+    pub fn relink(
+        &self,
+        previous: Previous,
         input: &[u8],
         modules: &[UserModuleSource],
         config: NativeCompilerConfig,
         jobs: Option<usize>,
         explain: bool,
-    ) -> Option<Built> {
+    ) -> Option<(Built, Relinked)> {
         if config.wasm.is_some() || modules.is_empty() {
             return None;
         }
-        let path = std::path::absolute(name).ok()?;
-        let archive = self.module_key("archive-1", path.as_os_str().as_encoded_bytes());
-        let objects = self.objects_key(&archive, config);
-        let index = self.find(&self.module_key(klassic_native::NATIVE_LAYOUT, &objects))?;
-        let (key, layout) = part(&index.executable)?;
+        let (key, layout) = part(&previous.index)?;
         let (mut old, mut new) = (key, input);
         // Compiler, options, entry name and source must match byte for byte.
         for _ in 0..4 {
@@ -283,7 +379,7 @@ impl Cache {
             old = rest;
             new = next;
         }
-        let mut changed = None;
+        let mut changed = Vec::new();
         for module in modules {
             let (a, rest) = part(old)?;
             let (b, next) = part(new)?;
@@ -293,31 +389,41 @@ impl Cache {
             let (a, rest) = part(rest)?;
             let (b, next) = part(next)?;
             if a != b {
-                if changed.is_some() {
+                if module.source.contains("proof") || module.source.contains("macro") {
                     return None;
                 }
-                changed = Some((module, std::str::from_utf8(a).ok()?));
+                changed.push((module, std::str::from_utf8(a).ok()?));
             }
             old = rest;
             new = next;
         }
         // Keep source-dependent macros, proofs and external files on the
         // normal path, including newly added or removed embedded inputs.
-        let (module, previous) = changed?;
-        if !old.is_empty()
-            || !new.is_empty()
-            || module.source.contains("proof")
-            || module.source.contains("macro")
-        {
+        if changed.is_empty() || !old.is_empty() || !new.is_empty() {
             return None;
         }
         let load = || self.find(key).filter(|b| b.warnings.is_empty());
         let compile = || {
-            klassic_native::prepare_relink(layout, config, &module.path, previous, &module.source)
+            changed
+                .iter()
+                .map(|(module, previous)| {
+                    // Each replacement must prove it is closed, out of line
+                    // and preserves every relocation of the original image.
+                    klassic_native::prepare_relink(
+                        layout,
+                        config,
+                        &module.path,
+                        previous,
+                        &module.source,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()
         };
         // No patch can be published until both the old full image and the
         // new unit have been validated. Their work is independent.
-        let (patch, mut built) = if jobs == Some(1) {
+        let (patch, mut built) = if let Some(image) = previous.image {
+            (compile()?, image)
+        } else if jobs == Some(1) {
             (compile()?, load()?)
         } else {
             std::thread::scope(|scope| {
@@ -326,14 +432,22 @@ impl Cache {
                 Some((patch, reader.join().ok()??))
             })?
         };
-        patch.apply(&mut built.executable)?;
-        if explain {
-            eprintln!(
-                "recompile {}: implementation changed, reuse linked layout",
-                module.path
-            );
+        let record = Relinked {
+            key: self.module_key("relinked-1", input),
+            patch: klassic_native::NativePatch::encode_batch(key, &patch)?,
+        };
+        for unit in patch {
+            unit.apply(&mut built.executable)?;
         }
-        Some(built)
+        if explain {
+            for (module, _) in changed {
+                eprintln!(
+                    "recompile {}: implementation changed, reuse linked layout",
+                    module.path
+                );
+            }
+        }
+        Some((built, record))
     }
 
     fn file(&self, key: &[u8]) -> PathBuf {
@@ -348,28 +462,41 @@ impl Cache {
         if !metadata.is_file() || metadata.len() > MOST_BYTES / 4 {
             return None;
         }
-        let mut file = fs::File::options()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .or_else(|_| fs::File::open(&path))
-            .ok()?;
+        // The modification time is only an eviction hint. Coalesce
+        // repeated touches within a second and open recent entries
+        // read-only. Always compare the full key and checksum the data.
+        let recent = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() == 0);
+        let mut file = if recent {
+            fs::File::open(&path)
+        } else {
+            fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .or_else(|_| fs::File::open(&path))
+        }
+        .ok()?;
         let built = decode(&mut file, metadata.len(), key)?;
-        // The time says what was used last. It does not matter if this fails.
-        let _ = file.set_modified(SystemTime::now());
+        if !recent {
+            let _ = file.set_modified(SystemTime::now());
+        }
         Some(built)
     }
 
     /// Keep what was built. A cache that cannot be written is no error: the
     /// next run just builds again.
     pub fn keep(&self, key: &[u8], executable: &[u8], warnings: &str) {
-        let entry = encode(key, executable, warnings);
-        if entry.len() as u64 <= self.most_bytes / 4 && self.write(key, &entry).is_ok() {
+        let size = MAGIC.len() + 32 + key.len() + executable.len() + warnings.len();
+        if size as u64 <= self.most_bytes / 4 && self.write(key, executable, warnings).is_ok() {
             let _ = self.make_room();
         }
     }
 
-    fn write(&self, key: &[u8], entry: &[u8]) -> io::Result<()> {
+    fn write(&self, key: &[u8], executable: &[u8], warnings: &str) -> io::Result<()> {
         create_private_directory(&self.directory)?;
         let destination = self.file(key);
         match fs::symlink_metadata(&destination) {
@@ -385,7 +512,12 @@ impl Cache {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        publish(&temporary, &destination, entry)
+        let header = entry_header(key, executable, warnings);
+        publish(
+            &temporary,
+            &destination,
+            &[&header, key, warnings.as_bytes(), executable],
+        )
     }
 
     /// Remove what was not used for the longest time, once there is too much.
@@ -452,14 +584,14 @@ impl Cache {
     }
 }
 
-fn publish(temporary: &Path, destination: &Path, entry: &[u8]) -> io::Result<()> {
+fn publish(temporary: &Path, destination: &Path, parts: &[&[u8]]) -> io::Result<()> {
     // Never clean up a name we failed to create. Lock before writing the
     // signature, and hold the lock until the file has its final name.
     let mut file = fs::File::create_new(temporary)?;
     let written = file
         .try_lock()
         .map_err(io::Error::from)
-        .and_then(|()| file.write_all(entry))
+        .and_then(|()| parts.iter().try_for_each(|part| file.write_all(part)))
         .and_then(|()| fs::rename(temporary, destination));
     if written.is_err() {
         let _ = fs::remove_file(temporary);
@@ -509,8 +641,18 @@ fn is_entry(path: &Path, length: u64) -> bool {
         return false;
     }
     let mut key = vec![0; u64::from_le_bytes(lengths[0]) as usize];
-    file.read_exact(&mut key).is_ok()
-        && path.file_stem().and_then(|s| s.to_str()) == Some(&format!("{:016x}", hash(&key)))
+    if file.read_exact(&mut key).is_err() {
+        return false;
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str());
+    if stem == Some(&format!("{:016x}", hash(&key))) {
+        return true;
+    }
+    // Allow clean and eviction to recognize older compiler entries.
+    use std::hash::Hasher;
+    let mut old = klassic_span::collections::NameHasher::default();
+    old.write(&key);
+    stem == Some(&format!("{:016x}", old.finish()))
 }
 
 /// Where programs of this system keep what they can make again.
@@ -559,8 +701,9 @@ fn compiler_identity() -> Option<String> {
     let metadata = fs::metadata(&path).ok()?;
     let changed = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(format!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         env!("CARGO_PKG_VERSION"),
+        klassic_native::COMPILER_ABI,
         metadata.len(),
         changed.as_nanos(),
         path.display()
@@ -568,31 +711,36 @@ fn compiler_identity() -> Option<String> {
 }
 
 fn hash(bytes: &[u8]) -> u64 {
-    let mut hasher = NameHasher::default();
-    hasher.write(bytes);
-    hasher.finish()
+    xxhash_rust::xxh3::xxh3_64(bytes)
 }
 
 /// The lengths of the key, the warnings and the executable, a check sum, and
 /// then those three.
-fn encode(key: &[u8], executable: &[u8], warnings: &str) -> Vec<u8> {
+fn entry_header(key: &[u8], executable: &[u8], warnings: &str) -> Vec<u8> {
+    // Only the header is assembled in memory. The source key and machine
+    // image are already contiguous, and can go straight to the private file.
     let parts = [key, warnings.as_bytes(), executable];
-    let mut entry =
-        Vec::with_capacity(MAGIC.len() + 32 + key.len() + executable.len() + warnings.len());
-    entry.extend(MAGIC);
+    let mut header = Vec::with_capacity(MAGIC.len() + 32);
+    header.extend(MAGIC);
     for part in parts {
-        entry.extend((part.len() as u64).to_le_bytes());
+        header.extend((part.len() as u64).to_le_bytes());
     }
     let mut digest = xxhash_rust::xxh3::Xxh3::new();
-    digest.update(&entry);
+    digest.update(&header);
     for part in parts {
         digest.update(part);
     }
-    entry.extend(digest.digest().to_le_bytes());
-    for part in parts {
-        entry.extend(part);
-    }
-    entry
+    header.extend(digest.digest().to_le_bytes());
+    header
+}
+
+#[cfg(test)]
+fn encode(key: &[u8], executable: &[u8], warnings: &str) -> Vec<u8> {
+    let mut bytes = entry_header(key, executable, warnings);
+    bytes.extend(key);
+    bytes.extend(warnings.as_bytes());
+    bytes.extend(executable);
+    bytes
 }
 
 // Read directly into the final allocation. The checksum includes the lengths
@@ -616,6 +764,17 @@ fn decode(mut reader: impl Read, size: u64, wanted: &[u8]) -> Option<Built> {
     }
     let mut digest = xxhash_rust::xxh3::Xxh3::new();
     digest.update(&header[..header.len() - 8]);
+    // The key can include entire module archives. Compare in place instead
+    // of allocating a second owned copy before verifying the checksum.
+    let mut block = [0u8; 32768];
+    for expected in wanted.chunks(block.len()) {
+        let chunk = &mut block[..expected.len()];
+        reader.read_exact(chunk).ok()?;
+        if chunk != expected {
+            return None;
+        }
+    }
+    digest.update(wanted);
     let mut read = |length: usize| {
         let mut bytes = Vec::with_capacity(length);
         (&mut reader)
@@ -625,9 +784,6 @@ fn decode(mut reader: impl Read, size: u64, wanted: &[u8]) -> Option<Built> {
         digest.update(&bytes);
         (bytes.len() == length).then_some(bytes)
     };
-    if read(k)? != wanted {
-        return None;
-    }
     let warnings = String::from_utf8(read(w)?).ok()?;
     let executable = read(n)?;
     if digest.digest() != u64::from_le_bytes(*sum) || reader.read(&mut [0]).ok()? != 0 {
@@ -783,7 +939,7 @@ mod tests {
         writer.try_lock().unwrap();
         writer.write_all(MAGIC).unwrap();
         writer.write_all(&[3; 1100]).unwrap();
-        let result = publish(&temporary, &cache.file(b"other"), b"other");
+        let result = publish(&temporary, &cache.file(b"other"), &[b"other"]);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         cache.keep(b"key", &[7; 180], "");
         assert!(cache.find(b"key").is_some());

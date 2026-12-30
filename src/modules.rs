@@ -12,6 +12,7 @@ use crate::strip_shebang;
 
 /// A module and the file it was read from.
 pub struct FoundModule {
+    pub library: Option<klassic_native::CompiledModule>,
     pub file: PathBuf,
     #[cfg(windows)]
     pub id: Option<[u64; 3]>,
@@ -40,6 +41,7 @@ pub fn find_for_build(
     path: &Path,
     text: &str,
     jobs: Option<usize>,
+    module_dirs: &[PathBuf],
 ) -> Result<Vec<FoundModule>, String> {
     let paths = module_paths(text);
     let base = import_base(path, paths.header.as_deref());
@@ -74,6 +76,8 @@ pub fn find_for_build(
     .collect();
     let mut search = Search {
         base,
+        binaries: true,
+        module_dirs,
         changed: &|_| None,
         project: None,
         loading: Vec::new(),
@@ -105,6 +109,8 @@ pub fn find_modules_with(
     let base = import_base(path, paths.header.as_deref());
     let mut search = Search {
         base,
+        binaries: false,
+        module_dirs: &[],
         changed,
         project: None,
         loading: Vec::new(),
@@ -117,6 +123,8 @@ pub fn find_modules_with(
 }
 
 struct Search<'a> {
+    binaries: bool,
+    module_dirs: &'a [PathBuf],
     base: &'a Path,
     changed: &'a dyn Fn(&Path) -> Option<String>,
     /// Read when an import is not next to the program: most need no manifest.
@@ -141,13 +149,33 @@ impl Search<'_> {
     ) -> Result<(), String> {
         for (path, _) in paths.imports {
             let token = path.strip_suffix("._").unwrap_or(&path);
-            if token.starts_with("std.") || token == "std" {
+            let standard = token.starts_with("std.") || token == "std";
+            if standard && self.module_dirs.is_empty() {
                 continue;
             }
             let parent = token.rsplit_once('.').map(|(parent, _)| parent);
             for module_path in [Some(token), parent].into_iter().flatten() {
-                if let Some((file, owner)) = self.find(module_path, package)? {
+                if !standard && let Some((file, owner)) = self.find(module_path, package)? {
                     self.add(module_path, file, owner.as_ref())?;
+                    break;
+                }
+                // Only explicitly selected binary directories can provide
+                // std modules. Never let a local file shadow the host adapter.
+                let mut selected: Option<PathBuf> = None;
+                for directory in self.module_dirs {
+                    let nested = directory.join(format!("{}.klo", module_path.replace('.', "/")));
+                    let dotted = directory.join(format!("{module_path}.klo"));
+                    for candidate in [nested, dotted].into_iter().filter(|p| p.is_file()) {
+                        if let Some(other) = &selected
+                            && !same_file(other, &candidate)
+                        {
+                            return Err(ambiguous(module_path, other, &candidate));
+                        }
+                        selected = Some(candidate);
+                    }
+                }
+                if let Some(file) = selected {
+                    self.add(module_path, file, None)?;
                     break;
                 }
             }
@@ -181,7 +209,15 @@ impl Search<'_> {
             .filter(|item| item.file == file);
         #[cfg(windows)]
         let id = cached.as_ref().and_then(|item| item.id);
-        let (source, imports) = if let Some(item) = cached {
+        let mut library = None;
+        let (source, imports) = if file.extension().is_some_and(|s| s == "klo") {
+            let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let unit = klassic_native::CompiledModule::read_owned(bytes, module_path)
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+            let data = (unit.locations(), unit.paths());
+            library = Some(unit);
+            data
+        } else if let Some(item) = cached {
             (item.source, item.imports)
         } else {
             let source = match (self.changed)(&file) {
@@ -201,6 +237,7 @@ impl Search<'_> {
         self.positions
             .insert(module_path.to_owned(), self.found.len());
         self.found.push(FoundModule {
+            library,
             file,
             #[cfg(windows)]
             id,
@@ -211,6 +248,18 @@ impl Search<'_> {
             },
         });
         Ok(())
+    }
+
+    fn module_file(&self, directory: &Path, path: &str) -> Option<PathBuf> {
+        module_file(directory, path).or_else(|| {
+            if !self.binaries {
+                return None;
+            }
+            [path.replace('.', "/"), path.into()]
+                .into_iter()
+                .map(|name| directory.join(format!("{name}.klo")))
+                .find(|p| p.is_file())
+        })
     }
 
     /// The file of a module for a file of `package`, and the package that it
@@ -226,7 +275,7 @@ impl Search<'_> {
             return Ok(Some((item.file.clone(), None)));
         }
         let own = package.map_or(self.base, |package| &package.modules);
-        if let Some(file) = module_file(own, module_path) {
+        if let Some(file) = self.module_file(own, module_path) {
             return Ok(Some((file, package.cloned())));
         }
         if self.project.is_none() {
@@ -238,7 +287,7 @@ impl Search<'_> {
         let packages = match package {
             None => {
                 // A program in `examples/` or a test in `tests/`.
-                if let Some(file) = module_file(&project.modules(), module_path) {
+                if let Some(file) = self.module_file(&project.modules(), module_path) {
                     return Ok(Some((file, None)));
                 }
                 project.packages()?
@@ -247,7 +296,7 @@ impl Search<'_> {
         };
         let mut result: Option<(PathBuf, Option<Package>)> = None;
         for package in packages {
-            let Some(file) = module_file(&package.modules, module_path) else {
+            let Some(file) = self.module_file(&package.modules, module_path) else {
                 continue;
             };
             if let Some((other, _)) = &result

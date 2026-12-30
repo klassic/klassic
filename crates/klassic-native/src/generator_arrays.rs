@@ -68,6 +68,16 @@ pub(super) fn width(element: ValueType) -> Option<Width> {
 
 use klassic_syntax::is_repeatable;
 
+/// These operations have the same result for every element layout,
+/// including array elements that are themselves functions.
+pub(super) fn fixed_result(name: &str) -> Option<ValueType> {
+    match name {
+        "Array#size" => Some(ValueType::Int),
+        "Array#set" | "Array#push" => Some(ValueType::Unit),
+        _ => None,
+    }
+}
+
 impl<M: Machine> Emitter<M> {
     /// The type of an array's elements, `Never` if nothing says what they are.
     pub(super) fn array_element(&self, ty: ValueType) -> Option<ValueType> {
@@ -191,16 +201,12 @@ impl<M: Machine> Emitter<M> {
     /// x0 = the storage of the array in x3. Fails if it has less than x1 bytes, or
     /// none at all. Changes x3 and x8 besides.
     fn emit_byte_storage(&mut self) {
-        let bad = self.asm.new_label();
-        let good = self.asm.new_label();
         self.emit_gc_load_ptr(Reg::X3, STORAGE);
-        self.asm.branch(bad, BranchKind::CompareZero(Reg::X0));
+        self.asm.cmp_imm(Reg::X0, 0);
+        self.emit_call_error_unless(Cond::Ne, "got an array with less bytes");
         self.asm.ldr_imm(Reg::X3, Reg::X0, 0);
         self.asm.cmp_reg(Reg::X1, Reg::X3);
-        self.asm.branch(good, BranchKind::Conditional(Cond::Ls));
-        self.asm.bind(bad);
-        self.emit_call_error("got an array with less bytes");
-        self.asm.bind(good);
+        self.emit_call_error_unless(Cond::Ls, "got an array with less bytes");
     }
 
     pub(super) fn array_index(&mut self, at: &Expr) -> Result<(), Diagnostic> {
@@ -287,7 +293,7 @@ impl<M: Machine> Emitter<M> {
             ),
         };
         if self.retreat.is_some() || !is_repeatable(indexed) || !is_repeatable(at) {
-            self.emit_runtime_error(general);
+            self.emit_late_error(general);
             return Ok(());
         }
         let slots = self.reserve_locals(16);
@@ -312,7 +318,7 @@ impl<M: Machine> Emitter<M> {
         let (Some(ty), false, None, true) =
             (ty, message.is_empty(), self.retreat, is_repeatable(key))
         else {
-            self.emit_runtime_error(super::NO_SUCH_KEY);
+            self.emit_late_error(super::NO_SUCH_KEY);
             return Ok(());
         };
         let mark = self.open_temp_roots();
@@ -345,11 +351,8 @@ impl<M: Machine> Emitter<M> {
                 self.array_index(size)?;
                 let slots = self.reserve_locals(16);
                 self.store_slot(Reg::X0, slots);
-                let ok = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X0, 0);
-                self.asm.branch(ok, BranchKind::Conditional(Cond::Ge));
-                self.emit_call_error("got a negative size");
-                self.asm.bind(ok);
+                self.emit_call_error_unless(Cond::Ge, "got a negative size");
                 let given = self.expression(value)?;
                 let element = kept_as(given, kept);
                 if element != given && matches!(element, ValueType::Nullable(_)) {
@@ -501,12 +504,10 @@ impl<M: Machine> Emitter<M> {
                 let Some(element) = self.stored_element(ty) else {
                     return Err(unsupported(array.span(), "`pop` on this value"));
                 };
-                let some = self.asm.new_label();
                 self.asm.mov_reg(Reg::X3, Reg::X0);
                 self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
-                self.asm.branch(some, BranchKind::CompareNonZero(Reg::X4));
-                self.emit_call_error("got an empty array");
-                self.asm.bind(some);
+                self.asm.cmp_imm(Reg::X4, 0);
+                self.emit_call_error_unless(Cond::Ne, "got an empty array");
                 self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
                 self.asm.push(Reg::X4);
                 self.asm.push(Reg::X3);
@@ -603,15 +604,12 @@ impl<M: Machine> Emitter<M> {
                 self.expression(value)?;
                 self.asm.mov_reg(Reg::X2, Reg::X0);
                 self.asm.pop(Reg::X3);
-                let room = self.asm.new_label();
                 self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
                 self.emit_gc_load_ptr(Reg::X3, STORAGE);
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
                 self.asm.cmp_reg(Reg::X4, Reg::X1);
-                self.asm.branch(room, BranchKind::Conditional(Cond::Cc));
-                // Another thread filled it.
-                self.emit_runtime_error("an array was changed by two threads at once");
-                self.asm.bind(room);
+                // Another thread may have filled it.
+                self.emit_report_unless(Cond::Cc, "an array was changed by two threads at once");
                 self.emit_append(element);
                 self.asm.mov_imm64(Reg::X0, 0);
                 ValueType::Ptr
@@ -647,6 +645,9 @@ impl<M: Machine> Emitter<M> {
             .strip_prefix("__ext_Array_")
             .or_else(|| function.strip_prefix("klassicSizedExtArray__"))?;
         let method = method.rsplit_once("__at_").map_or(method, |(name, _)| name);
+        let method = method
+            .rsplit_once("__for_")
+            .map_or(method, |(name, _)| name);
         let builtin = match (method, arguments) {
             ("push", [_, _]) => "Array#push",
             ("pop", [_]) => "Array#pop",
@@ -659,7 +660,14 @@ impl<M: Machine> Emitter<M> {
         let as_it_is = element != ValueType::Never
             && arguments[1..]
                 .iter()
-                .all(|value| self.static_type_under(value, &mut Vec::new(), 0) == Some(element));
+                .all(|value| {
+                    // A lambda stored in a declared callback array has
+                    // the same representation. array_value registers it
+                    // with the array's dispatcher while checking the store.
+                    (matches!(value, Expr::Lambda { .. })
+                        && matches!(element,ValueType::Closure(set) if self.dispatcher_layout(set).is_some()))
+                        || self.static_type_under(value, &mut Vec::new(), 0) == Some(element)
+                });
         as_it_is.then_some(builtin)
     }
 
@@ -987,9 +995,10 @@ impl<M: Machine> Emitter<M> {
                 _ => {}
             }
         }
+        if let Some(result) = fixed_result(name) {
+            return Some(result);
+        }
         match name {
-            "Array#size" => Some(ValueType::Int),
-            "Array#set" | "Array#push" => Some(ValueType::Unit),
             "Array#get" | "Array#pop" => element,
             "Array#toList" => match element? {
                 ValueType::Never => Some(ValueType::EmptyList),

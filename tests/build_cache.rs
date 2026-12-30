@@ -447,6 +447,806 @@ fn wasm_objects_are_relocated_when_earlier_functions_change() {
 }
 
 #[test]
+fn empty_results_string_patterns_and_array_checks_keep_their_callers() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("empty-results-{target}"));
+        let source = r#"module corelib
+def initial(a: Int): Int = {
+    val nested: Array<Array<Int>> = Array#empty()
+    nested.size() + a
+}
+export def blank(): List<String> = {
+    mutable z = 0
+    EXTRA
+    []
+}
+export def describe(text: String): Int = {
+    mutable z = 0
+    EXTRA
+    text match { case "plain" => 1; case _ => 2 }
+}
+export def work(n: Int): Int = {
+    val xs: Array<String> = Array#new(1, "plain")
+    Array#push(xs, "hello")
+    val name = Array#pop(xs)
+    mutable z = n
+    EXTRA
+    while(z > 0) { z -= initial(1) }
+    z + size(blank()) + describe(name)
+}
+"#
+        .replace("EXTRA", &"z += 1\n".repeat(55));
+        p.write("corelib.kl", &source);
+        p.write("main.kl", "import corelib\nprintln(work(3))\n");
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        for symbol in ["blank", "describe", "work"] {
+            assert!(
+                log.contains(&format!("reuse native object __mod_corelib__{symbol}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(
+            clean == fs::read(p.root.join("app")).unwrap(),
+            "{target}: {log}"
+        );
+    }
+}
+
+#[test]
+fn native_collection_imports_survive_an_earlier_seed_and_different_call_order() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("map-import-{target}"));
+        let source = format!(
+            "module corelib\nexport def work(n: Int): Int = {{\nval entries = %[\"a\": n, \"b\": 4]\nmutable r = n\n{}size(entries) + r\n}}\n",
+            "r += 1\n".repeat(50)
+        );
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        let path = p.root.join("app.exe");
+        for lead in ["", "val extra = %[1: 2]\nprintln(size(extra))\n"] {
+            p.write("corelib.kl", &source);
+            p.write(
+                "main.kl",
+                &format!("import corelib\n{lead}println(work(3))\n"),
+            );
+            build(&app);
+            let clean = fs::read(&path).unwrap();
+            build(&["--emit-module", "corelib.kl"]);
+            fs::remove_file(p.root.join("corelib.kl")).unwrap();
+            let log = build(&app);
+            assert!(
+                log.contains("reuse native object __mod_corelib__work"),
+                "{target}: {log}"
+            );
+            assert!(clean == fs::read(&path).unwrap(), "{target}: {log}");
+            fs::remove_file(p.root.join("corelib.klo")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_native_caller_imports_specializations_by_argument_and_result_layout() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("generic-call-{target}"));
+        let source = format!(
+            "module corelib\nmutable seen = 1\ndef echo<a>(x: a): a = x\ndef remember<a>(x: a): a = {{ seen += 1\n x }}\nexport def work(n: Int): Int = {{\n mutable r = n\n{} echo(r) + echo(r + 1) + remember(r) + seen\n}}\n",
+            " r += 1\n".repeat(60)
+        );
+        p.write("corelib.kl", &source);
+        p.write(
+            "main.kl",
+            "import corelib\ndef other<a>(x: a): a = x\nprintln(other(true))\nprintln(work(3))\n",
+        );
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        for symbol in ["work", "echo#", "remember#"] {
+            assert!(
+                log.contains(&format!("reuse native object __mod_corelib__{symbol}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(
+            clean == fs::read(p.root.join("app")).unwrap(),
+            "{target}: {log}"
+        );
+    }
+}
+
+#[test]
+fn nested_callbacks_import_the_outer_capture_graph() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("nested-call-{target}"));
+        p.write(
+            "steps.kl",
+            &format!(
+                r#"module steps
+def twice(n: Int, f: (Int) => Int): Int = {{
+  mutable x = n
+{}  f(x) + f(n)
+}}
+def outer(k: Int, op: (Int) => Int): Int = {{
+  mutable y = k
+{}  twice(y, (a) => op(a + k))
+}}
+export def applyBoth(n: Int): Int = outer(n, (v) => v + n)
+"#,
+                "  x += 1\n".repeat(50),
+                "  y += 1\n".repeat(50)
+            ),
+        );
+        let build = |args: &[&str]| {
+            let flags = ["build", "--target", target, "--explain-rebuild"];
+            let (code, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        let file = p.root.join("app.exe");
+        for n in [1, 12] {
+            p.write(
+                "main.kl",
+                &format!("import steps\nprintln(applyBoth({n}))\n"),
+            );
+            let log = build(&app);
+            let image = fs::read(&file).unwrap();
+            build(&[&app[..], &["--no-cache"]].concat());
+            assert!(image == fs::read(&file).unwrap(), "{target}: {log}");
+            if n == 12 {
+                for name in ["outer", "twice"] {
+                    assert!(
+                        log.contains(&format!("reuse native object __mod_steps__{name}#")),
+                        "{target}: {log}"
+                    );
+                    assert!(
+                        !log.contains(&format!("compile native body __mod_steps__{name}#")),
+                        "{target}: {log}"
+                    );
+                }
+                if is_native_host(target) {
+                    let output = Command::new(&file).output().unwrap();
+                    assert!(output.status.success(), "{output:?}");
+                    assert_eq!(output.stdout, b"222\n");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_captured_lambda_specialization_survives_relocation_and_tracks_edits() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("lambda-object-{target}"));
+        p.write("main.kl", "import corelib\nprintln(work(3))\n");
+        let source = r#"module corelib
+def loop(n: Int, f: (Int) => Int): Int = {
+    mutable x = n
+    mutable a = 0
+    while(x > 0) {
+        a += f(x)
+        x -= 1
+    }
+    a
+}
+def inc(k: Int): Int = k + 1
+export def work(n: Int): Int = loop(n, (k) => inc(k + n))
+"#;
+        let build = |args: &[&str]| {
+            let common = ["build", "--target", target, "--explain-rebuild"];
+            let (status, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let file = p.root.join("app");
+        let mut previous = None;
+        for sign in ["+", "-"] {
+            p.write(
+                "corelib.kl",
+                &source.replace("k + n", &format!("k {sign} n")),
+            );
+            build(&["--no-cache", "main.kl", "-o", "app"]);
+            let clean = fs::read(&file).unwrap();
+            if let Some(old) = previous {
+                assert!(old != clean);
+            }
+            let log = build(&["--emit-module", "corelib.kl"]);
+            assert!(
+                log.contains("emit native object __mod_corelib__loop#"),
+                "{log}"
+            );
+            fs::remove_file(p.root.join("corelib.kl")).unwrap();
+            let log = build(&["--no-cache", "main.kl", "-o", "app"]);
+            assert!(
+                log.contains("reuse native object __mod_corelib__loop#"),
+                "{log}"
+            );
+            assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+            previous = Some(clean);
+            // The extra higher-order call takes the first specialization
+            // slot. Its capture and code differ from the published one.
+            p.write(
+                "early.kl",
+                &source
+                    .replace("corelib", "early")
+                    .replace("loop", "alt")
+                    .replace("work", "before")
+                    .replace("k + n", "k * n"),
+            );
+            p.write(
+                "main.kl",
+                "import early\nimport corelib\nprintln(work(3))\nprintln(before(7))\n",
+            );
+            let linked = build(&["--no-cache", "main.kl", "-o", "app"]);
+            assert!(
+                linked.contains("reuse native object __mod_corelib__loop#1")
+                    && linked.contains("reuse native object __mod_corelib__work"),
+                "{target}: {linked}"
+            );
+            let reordered = fs::read(&file).unwrap();
+            p.write(
+                "corelib.kl",
+                &source.replace("k + n", &format!("k {sign} n")),
+            );
+            build(&["--no-cache", "main.kl", "-o", "app"]);
+            assert!(reordered == fs::read(&file).unwrap(), "{target}");
+            p.write("main.kl", "import corelib\nprintln(work(3))\n");
+        }
+    }
+}
+
+#[test]
+fn a_nonreturning_import_cannot_hide_a_later_return_value() {
+    let p = Project::new("diverging");
+    p.write("main.kl", "import report\nprintln(run(2))\n");
+    let build = |args: &[&str]| {
+        let (status, _, log) = p.run(
+            &[
+                &["build", "--target", "linux-x86_64", "--explain-rebuild"][..],
+                args,
+            ]
+            .concat(),
+        );
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    let source = |value: &str| {
+        format!(
+            "module report\ndef ending(n:Int) = {value}\nexport def run(n:Int):Int = if(n > 0) n else ending(n)\n"
+        )
+    };
+    p.write("report.kl", &source("__fail(\"bad \" + n)"));
+    let app = ["main.kl", "-o", "app"];
+    build(&app);
+    let expected = fs::read(p.root.join("app")).unwrap();
+    build(&["--emit-module", "report.kl", "--no-cache"]);
+    fs::remove_file(p.root.join("report.kl")).unwrap();
+    let log = build(&[&["--no-cache"][..], &app].concat());
+    assert!(
+        log.contains("reuse native object __mod_report__run"),
+        "{log}"
+    );
+    assert!(expected == fs::read(p.root.join("app")).unwrap());
+    fs::remove_file(p.root.join("report.klo")).unwrap();
+    p.write("report.kl", &source("n + 1"));
+    let log = build(&app);
+    let updated = fs::read(p.root.join("app")).unwrap();
+    assert!(
+        !log.contains("reuse native object __mod_report__run"),
+        "{log}"
+    );
+    build(&[&["--no-cache"][..], &app].concat());
+    assert!(updated == fs::read(p.root.join("app")).unwrap());
+}
+
+#[test]
+fn string_routines_move_between_the_first_users_at_link_time() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("text-imports-{target}"));
+        let source = "module words\nexport def cut(text:String, n:Int):String = substring(text, n, length(text))\n";
+        let build = |args: &[&str]| {
+            let (status, _, log) = p.run(
+                &[
+                    &[
+                        "build",
+                        "--target",
+                        target,
+                        "--no-cache",
+                        "--explain-rebuild",
+                    ][..],
+                    args,
+                ]
+                .concat(),
+            );
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        for earlier in ["", "println(length(input))\n"] {
+            p.write("words.kl", source);
+            p.write(
+                "main.kl",
+                &format!(
+                    "import words\nval input = \"{}\"\n{earlier}println(cut(input, 69))\n",
+                    "ab".repeat(36)
+                ),
+            );
+            let app = ["main.kl", "-o", "app"];
+            build(&app);
+            let expected = fs::read(p.root.join("app")).unwrap();
+            build(&["--emit-module", "words.kl"]);
+            fs::remove_file(p.root.join("words.kl")).unwrap();
+            let log = build(&app);
+            assert!(
+                log.contains("reuse native object __mod_words__cut"),
+                "{target}: {log}"
+            );
+            assert!(
+                expected == fs::read(p.root.join("app")).unwrap(),
+                "{target}: {log}"
+            );
+            fs::remove_file(p.root.join("words.klo")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn binary_file_operations_preserve_errors_and_cleanup_after_relocation() {
+    let p = Project::new("file-reports");
+    p.write(
+        "storage.kl",
+        r#"module storage
+export def roundtrip(path: String, data: String): String = {
+    FileOutput#write(path, data)
+    FileOutput#append(path, "!")
+    FileInput#all(path)
+}
+export def missing(path: String): String = {
+     val message = __attempt(() => {
+        { FileInput#all(path) } finally { FileOutput#write("marker", "done") }
+        ()
+    })
+    message
+}
+"#,
+    );
+    p.write(
+        "main.kl",
+        "import storage\nprintln(roundtrip(\"note\", \"saved\"))\nprintln(missing(\"absent\"))\n",
+    );
+    let build = |args: &[&str]| {
+        let (status, _, log) =
+            p.run(&[&["build", "--no-cache", "--explain-rebuild"][..], args].concat());
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    let run = || {
+        let log = build(&["main.kl", "-o", "files.exe"]);
+        let path = p.root.join("files.exe");
+        let result = Command::new(&path).current_dir(&p.root).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(p.root.join("marker")).unwrap(), "done");
+        fs::remove_file(p.root.join("marker")).unwrap();
+        let output = String::from_utf8(result.stdout)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(
+            output.starts_with("saved!\n") && output.contains("failed to open file"),
+            "{output}"
+        );
+        (fs::read(path).unwrap(), log)
+    };
+    let expected = run().0;
+    build(&["--emit-module", "storage.kl"]);
+    fs::remove_file(p.root.join("storage.kl")).unwrap();
+    let (actual, log) = run();
+    assert!(expected == actual, "{log}");
+    for symbol in ["roundtrip", "missing"] {
+        assert!(
+            log.contains(&format!("reuse native object __mod_storage__{symbol}")),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn arithmetic_faults_keep_the_module_location_after_linking() {
+    let p = Project::new("relocated-errors");
+    p.write("extra.kl", "module extra\nexport def value(): Int = 0\n");
+    p.write(
+        "main.kl",
+        "import extra\nimport ratios\nprintln(ratio(15, value()))\n",
+    );
+    p.write("ratios.kl", "module ratios\nexport def ratio(n: Int, d: Int): Int = {\nmutable x = n\nwhile(x > 20) { x -= 1 }\nx / d\n}\n");
+    let run = || {
+        let args = [
+            "build",
+            "--no-cache",
+            "--explain-rebuild",
+            "main.kl",
+            "-o",
+            "fault.exe",
+        ];
+        let (code, _, log) = p.run(&args);
+        assert_eq!(code, Some(0), "{log}");
+        let result = std::process::Command::new(p.root.join("fault.exe"))
+            .current_dir(&p.root)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let trace = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            trace.contains("division by zero") && trace.contains("ratios:5:"),
+            "{trace}"
+        );
+        (trace, log)
+    };
+    let clean = run().0;
+    let (status, _, log) = p.run(&["build", "--no-cache", "--emit-module", "ratios.kl"]);
+    assert_eq!(status, Some(0), "{log}");
+    fs::remove_file(p.root.join("ratios.kl")).unwrap();
+    let (linked, log) = run();
+    assert_eq!(clean, linked);
+    assert!(
+        log.contains("reuse native object __mod_ratios__ratio"),
+        "{log}"
+    );
+}
+
+#[test]
+fn inlined_failures_relocate_the_message_and_call_chain() {
+    let p = Project::new("inline-failure");
+    p.write("extra.kl", "module extra\nexport def value(): Int = 0\n");
+    p.write(
+        "main.kl",
+        "import extra\nimport ratios\nprintln(ratio(15, value()))\n",
+    );
+    p.write("ratios.kl", "module ratios\ndef require(d: Int): Int = if(d == 0) __fail(\"zero denominator\") else d\nexport def ratio(n: Int, d: Int): Int = {\nmutable x = n\nwhile(x > 0) { x -= require(d) }\nx\n}\n");
+    let run = || {
+        let args = [
+            "build",
+            "--no-cache",
+            "--explain-rebuild",
+            "main.kl",
+            "-o",
+            "fault.exe",
+        ];
+        let (code, _, log) = p.run(&args);
+        assert_eq!(code, Some(0), "{log}");
+        let result = std::process::Command::new(p.root.join("fault.exe"))
+            .current_dir(&p.root)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let trace = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            trace.contains("zero denominator")
+                && trace.contains("ratios:2:")
+                && trace.contains("ratios:5:"),
+            "{trace}"
+        );
+        (trace, log)
+    };
+    let clean = run().0;
+    let (status, _, log) = p.run(&["build", "--no-cache", "--emit-module", "ratios.kl"]);
+    assert_eq!(status, Some(0), "{log}");
+    fs::remove_file(p.root.join("ratios.kl")).unwrap();
+    let (linked, log) = run();
+    assert_eq!(clean, linked);
+    assert!(
+        log.contains("reuse native object __mod_ratios__ratio"),
+        "{log}"
+    );
+}
+
+#[test]
+fn collection_loops_and_arithmetic_reports_link_without_sources() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("loop-objects-{target}"));
+        p.write(
+            "series.kl",
+            r#"module series
+export {
+    def steps(n: Int): List<Int> = [n, n + 1, n + 2]
+    def total(xs: List<Int>): Int = {
+        mutable sum = 0
+        foreach(x in xs) { sum += x }
+        sum
+    }
+    def quotient(n: Int, d: Int): Int = {
+        mutable acc = n
+        while(acc > 1000) { acc -= 100 }
+        (acc / d) + (acc % d) + (acc << d) + (-d)
+    }
+}
+"#,
+        );
+        p.write(
+            "main.kl",
+            "import series\nprintln(total(steps(4)) + quotient(14, 3))\n",
+        );
+        let run = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        run(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        run(&["--emit-module", "series.kl"]);
+        fs::remove_file(p.root.join("series.kl")).unwrap();
+        let log = run(&app);
+        assert!(
+            clean == fs::read(p.root.join("app")).unwrap(),
+            "{target}: {log}"
+        );
+        for name in ["steps", "total", "quotient"] {
+            assert!(
+                log.contains(&format!("reuse native object __mod_series__{name}")),
+                "{target}: {log}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parallel_image_loading_never_skips_the_current_dependency_graph() {
+    let p = Project::new("parallel-image");
+    let app = p.root.join("app");
+    let source = |value| {
+        format!(
+            "module steps\nexport def advance(n: Int): Int = {{\nmutable x = n\n{}x\n}}\n",
+            format!("x += {value}\n").repeat(60)
+        )
+    };
+    let build = |jobs: &str| {
+        p.run(&[
+            "build",
+            "--jobs",
+            jobs,
+            "--explain-rebuild",
+            "main.kl",
+            "-o",
+            "app",
+        ])
+    };
+    p.write("main.kl", "import steps\nprintln(advance(4))\n");
+    let mut first = None;
+    for value in [1, 2, 1] {
+        p.write("steps.kl", &source(value));
+        let (status, _, log) = build("4");
+        assert_eq!(status, Some(0), "{log}");
+        let installed = fs::read(&app).unwrap();
+        let (status, _, log) = p.run(&["build", "--no-cache", "main.kl", "-o", "fresh"]);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(installed == fs::read(p.root.join("fresh")).unwrap());
+        if let Some(original) = &first {
+            assert_eq!(*original == installed, value == 1);
+        } else {
+            first = Some(installed.clone());
+        }
+        for jobs in ["1", "4"] {
+            let (status, _, log) = build(jobs);
+            assert_eq!(status, Some(0), "{log}");
+            assert!(log.contains("whole-program cache hit"), "{log}");
+            assert!(installed == fs::read(&app).unwrap());
+        }
+    }
+    for bad in [
+        "module steps\nexport def advance(n: String): String = n\n",
+        "module steps\nimport missing\nexport def advance(n: Int): Int = missingStep(n)\n",
+    ] {
+        p.write("steps.kl", bad);
+        let serial = build("1");
+        let parallel = build("4");
+        assert_eq!(serial.0, Some(1));
+        assert_eq!(parallel.0, Some(1));
+        assert!(!parallel.2.contains("whole-program cache hit"));
+        assert_eq!(parallel.2.lines().last(), serial.2.lines().last());
+        assert!(first.as_ref().unwrap() == &fs::read(&app).unwrap());
+    }
+    fs::remove_file(p.root.join("steps.kl")).unwrap();
+    assert_eq!(build("4").0, Some(1));
+    assert!(first.unwrap() == fs::read(app).unwrap());
+}
+
+#[test]
+fn a_published_object_does_not_hide_a_matching_client_variant() {
+    let p = Project::new("client-variant");
+    p.write(
+        "search.kl",
+        "module search\nexport def matches(x: String): Bool = {\n\
+         mutable hit = false\nif (x == \"apple\") { hit = true }\nhit\n}\n",
+    );
+    // The caller needs null checks in string comparisons. The library
+    // and the caller agree on the signature but differ on that fact.
+    p.write(
+        "main.kl",
+        "import search\nprintln(matches(\"apple\"))\nprintln(null)\n",
+    );
+    let build = |args: &[&str]| {
+        let (status, _, log) = p.run(args);
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    build(&["build", "--no-cache", "main.kl", "-o", "fresh"]);
+    build(&[
+        "build",
+        "--no-cache",
+        "--emit-module",
+        "search.kl",
+        "-o",
+        "search.klo",
+    ]);
+    fs::remove_file(p.root.join("search.kl")).unwrap();
+    let expected = fs::read(p.root.join("fresh")).unwrap();
+    let link = || {
+        let log = build(&["build", "--explain-rebuild", "main.kl", "-o", "app"]);
+        assert!(!log.contains("whole-program cache hit"), "{log}");
+        assert!(fs::read(p.root.join("app")).unwrap() == expected);
+        log
+    };
+    link();
+    fs::remove_file(p.root.join("app")).unwrap();
+    let image = p
+        .entries()
+        .into_iter()
+        .find(|path| fs::read(path).unwrap().ends_with(&expected))
+        .unwrap();
+    fs::remove_file(image).unwrap();
+    let log = link();
+    assert!(
+        log.contains("reuse native object __mod_search__matches"),
+        "{log}"
+    );
+    assert!(!log.contains("plan native compile binary search "), "{log}");
+}
+
+#[test]
+fn relink_cache_requires_both_the_original_image_and_an_intact_patch() {
+    let p = Project::new("restore-relinked");
+    p.write("main.kl", "import steps\nprintln(advance(4))\n");
+    let source = |value| {
+        format!(
+            "module steps\nexport def advance(n: Int): Int = {{\nmutable x = n\n{}x\n}}\n",
+            format!("x += {value}\n").repeat(60)
+        )
+    };
+    let build = || {
+        let (status, _, log) = p.run(&["build", "--explain-rebuild", "main.kl", "-o", "app"]);
+        assert_eq!(status, Some(0), "{log}");
+        (fs::read(p.root.join("app")).unwrap(), log)
+    };
+    p.write("steps.kl", &source(1));
+    let base = build().0;
+    let old = p.entries();
+    let image = old
+        .iter()
+        .find(|path| fs::read(path).unwrap().ends_with(&base))
+        .unwrap();
+    p.write("steps.kl", &source(2));
+    let (updated, log) = build();
+    assert!(
+        updated != base && log.contains("reuse linked layout"),
+        "{log}"
+    );
+    let additions: Vec<_> = p
+        .entries()
+        .into_iter()
+        .filter(|file| !old.contains(file))
+        .collect();
+    assert_eq!(additions.len(), 1);
+    let patch = &additions[0];
+    let mut data = fs::read(patch).unwrap();
+    assert!(data.len() < updated.len());
+    let (restored, log) = build();
+    assert!(
+        updated == restored && log.contains("whole-program cache hit"),
+        "{log}"
+    );
+    *data.last_mut().unwrap() ^= 1;
+    fs::write(patch, data).unwrap();
+    let (rebuilt, log) = build();
+    assert!(
+        updated == rebuilt && log.contains("reuse linked layout"),
+        "{log}"
+    );
+    fs::remove_file(image).unwrap();
+    let (rebuilt, log) = build();
+    assert!(
+        updated == rebuilt && !log.contains("whole-program cache hit"),
+        "{log}"
+    );
+}
+
+#[test]
 fn native_objects_relocate_across_source_offsets_and_report_blocks() {
     for target in [
         "aarch64-apple-darwin",
@@ -495,10 +1295,23 @@ fn native_objects_relocate_across_source_offsets_and_report_blocks() {
             args.pop();
             assert!(incremental == fs::read(&path).unwrap(), "{target}");
         }
+        // Changes in separate modules can share the same link layout.
+        project.write("left.kl", &module("left", "5"));
+        project.write("right.kl", &module("right", "6"));
+        let (status, _, log) = project.run(&args);
+        assert_eq!(status, Some(0), "{target}: {log}");
+        assert_eq!(log.matches("reuse linked layout").count(), 2, "{log}");
+        let incremental = fs::read(&path).unwrap();
+        args.push("--no-cache");
+        assert_eq!(project.run(&args).0, Some(0));
+        args.pop();
+        assert!(incremental == fs::read(&path).unwrap(), "{target}");
+        // A diagnostic in one edit disqualifies the entire batch.
         project.write("left.kl", &module("left", "z"));
         let (status, _, log) = project.run(&args);
         assert_eq!(status, Some(1), "{target}: {log}");
         assert!(!log.contains("reuse linked layout"));
+        project.write("right.kl", &module("right", "2"));
         project.write("left.kl", &module("left", "100 - 12"));
         let (status, _, log) = project.run(&args);
         assert_eq!(status, Some(0), "{target}: {log}");
@@ -586,6 +1399,167 @@ fn parallel_wasm_units_link_and_report_in_source_independent_order() {
     let (parallel, parallel_log) = run("4");
     assert_eq!(single_log, parallel_log);
     assert!(serial == parallel);
+}
+
+#[test]
+fn signature_edges_distinguish_readers_before_and_after_shadowing() {
+    // Keep the builtin spelling as well as an ordinary module binding.
+    for name in ["at", "localPoint"] {
+        let p = Project::new(&format!("shadowed-reader-{name}"));
+        let source = "module places\ndef at(n: Int): Int = n + 1\ndef before(n: Int): Int = at(n)\nval at: Array<Int> = Array#new(2, 1)\nexport def after(n: Int): Int = before(n) + at[0]\n";
+        p.write("places.kl", &source.replace(" at", &format!(" {name}")));
+        p.write("main.kl", "import places\nprintln(after(3))\n");
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                "wasm32-wasip1",
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            p.run(&[&flags[..], args].concat())
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        assert_eq!(build(&app).0, Some(0));
+        let clean = fs::read(p.root.join("app.wasm")).unwrap();
+        let (status, _, log) = build(&["--emit-module", "places.kl"]);
+        assert_eq!(status, Some(0), "{log}");
+        fs::remove_file(p.root.join("places.kl")).unwrap();
+        let (status, _, log) = build(&app);
+        assert_eq!(status, Some(0), "{log}");
+        if name == "localPoint" {
+            assert!(
+                log.contains("reuse checked function __mod_places__localPoint"),
+                "{log}"
+            );
+        }
+        for reader in ["before", "after"] {
+            assert!(
+                log.contains(&format!("reuse checked function __mod_places__{reader}")),
+                "{log}"
+            );
+        }
+        assert!(clean == fs::read(p.root.join("app.wasm")).unwrap());
+    }
+}
+
+#[test]
+fn cached_function_replaces_an_earlier_variable_of_the_same_name() {
+    let p = Project::new("shadowed-variable");
+    p.write("keys.kl", "module keys\nmutable held = 1\ndef before(n: Int): Int = held + n\ndef held(n: Int): Boolean = n < 0\nexport def after(n: Int): Boolean = held(before(n))\n");
+    p.write("main.kl", "import keys\nprintln(after(3))\n");
+    let build = |args: &[&str]| {
+        let flags = [
+            "build",
+            "--target",
+            "wasm32-wasip1",
+            "--no-cache",
+            "--explain-rebuild",
+        ];
+        p.run(&[&flags[..], args].concat())
+    };
+    let app = ["main.kl", "-o", "app.wasm"];
+    let (status, _, log) = build(&app);
+    assert_eq!(status, Some(0), "{log}");
+    let clean = fs::read(p.root.join("app.wasm")).unwrap();
+    let (status, _, log) = build(&["--emit-module", "keys.kl"]);
+    assert_eq!(status, Some(0), "{log}");
+    fs::remove_file(p.root.join("keys.kl")).unwrap();
+    let (status, _, log) = build(&app);
+    assert_eq!(status, Some(0), "{log}");
+    for reader in ["before", "held", "after"] {
+        assert!(
+            log.contains(&format!("reuse checked function __mod_keys__{reader}")),
+            "{log}"
+        );
+    }
+    assert!(clean == fs::read(p.root.join("app.wasm")).unwrap());
+}
+
+#[test]
+fn signature_invalidation_stops_at_the_first_unchanged_interface() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("reverse-graph-{target}"));
+        p.write(
+            "main.kl",
+            "import last\nimport other\nprintln(last(3) + other(4))\n",
+        );
+        p.write(
+            "last.kl",
+            "module last\nimport middle\nexport def last(n: Int): Int = middle(n) + 1\n",
+        );
+        p.write(
+            "middle.kl",
+            "module middle\nimport base\nexport def middle(n: Int): Int = first(n) + 2\n",
+        );
+        p.write(
+            "other.kl",
+            "module other\nimport base\nexport def other(n: Int): Int = second(n) + 3\n",
+        );
+        let base = |signature: &str, body: &str| {
+            p.write("base.kl", &format!(
+            "module base\nexport def first({signature}): Int = {body}\nexport def second(n: Int): Int = n * 2\n"
+        ))
+        };
+        let build = |flag: &str| {
+            let (status, _, log) =
+                p.run(&["build", "--target", target, flag, "main.kl", "-o", "app"]);
+            assert_eq!(status, Some(0), "{log}");
+            (fs::read(p.root.join("app")).unwrap(), log)
+        };
+        base("n: Int", "n + 1");
+        build("--explain-rebuild");
+        base("n: Int", "n + 5");
+        let (image, log) = build("--explain-rebuild");
+        assert!(
+            log.contains("reuse checked function __mod_middle__middle"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("invalidate checked __mod_middle__middle"),
+            "{log}"
+        );
+        assert!(image == build("--no-cache").0);
+        base("n: Int, offset: Int = 9", "n + offset");
+        let (image, log) = build("--explain-rebuild");
+        assert!(
+            log.contains(
+                "invalidate checked __mod_middle__middle: signature __mod_base__first changed"
+            ),
+            "{log}"
+        );
+        assert!(
+            log.contains("signature __mod_base__first changed: 1 prior direct user"),
+            "{log}"
+        );
+        for name in ["__mod_last__last", "__mod_other__other"] {
+            assert!(
+                log.contains(&format!("reuse checked function {name}")),
+                "{log}"
+            );
+            assert!(
+                !log.contains(&format!("invalidate checked {name}")),
+                "{log}"
+            );
+        }
+        assert!(image == build("--no-cache").0);
+        p.write(
+            "middle.kl",
+            "module middle\nimport base\nexport def middle(n: Int): Int = second(n) + 2\n",
+        );
+        build("--explain-rebuild");
+        base("n: Int", "n + 42");
+        let (image, log) = build("--explain-rebuild");
+        assert!(
+            log.contains("reuse checked function __mod_middle__middle"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("invalidate checked __mod_middle__middle"),
+            "{log}"
+        );
+        assert!(image == build("--no-cache").0);
+    }
 }
 
 #[test]
@@ -711,6 +1685,78 @@ fn build_sessions_recheck_the_project_after_errors_and_recover() {
 }
 
 #[test]
+fn output_sync_preserves_the_image_and_failure_atomicity() {
+    let p = Project::new("sync-publication");
+    let args = ["build", "main.kl", "-o", "program"];
+    p.write("main.kl", "println(42)\n");
+    let build = |sync| {
+        Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(&p.root)
+            .env("KLASSIC_CACHE", &p.cache)
+            .env("KLASSIC_SYNC_OUTPUT", sync)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let path = p.root.join("program");
+    assert!(build("0").status.success());
+    let expected = fs::read(&path).unwrap();
+    for sync in ["1", "0"] {
+        fs::write(&path, b"damaged").unwrap();
+        p.write("main.kl", "println(42)\n");
+        assert!(build(sync).status.success());
+        assert!(expected == fs::read(&path).unwrap());
+        p.write("main.kl", "println(\n");
+        assert!(!build(sync).status.success());
+        assert!(expected == fs::read(&path).unwrap());
+    }
+}
+
+#[test]
+fn concurrent_builds_publish_whole_images_and_recover_from_abandoned_staging() {
+    let p = Project::new("concurrent-publish");
+    let build = |source: &str, output: &str, clean: bool| {
+        let mut args = vec!["build", source, "-o", output];
+        if clean {
+            args.push("--no-cache");
+        }
+        let (code, _, log) = p.run(&args);
+        assert_eq!(code, Some(0), "{log}");
+    };
+    let sources = ["left.kl", "right.kl"];
+    let expected = sources.map(|source| {
+        p.write(source, &format!("println(\"{}\")\n", source.repeat(2048)));
+        build(source, "app", true);
+        fs::read(p.root.join("app")).unwrap()
+    });
+    assert!(expected[0] != expected[1]);
+    let abandoned = p.root.join(".klassic-build-0-0-0");
+    fs::write(&abandoned, &expected[0][..256]).unwrap();
+    // Compilers compete for a previously missing destination and for the
+    // same cache entries. The winning image must be complete.
+    {
+        let ready = std::sync::Barrier::new(4);
+        let ready = &ready;
+        std::thread::scope(|threads| {
+            for i in 0..4 {
+                let build = &build;
+                threads.spawn(move || {
+                    ready.wait();
+                    build(sources[i % 2], "concurrent", false);
+                });
+            }
+        });
+    }
+    let published = fs::read(p.root.join("concurrent")).unwrap();
+    assert!(expected.contains(&published));
+    for (source, image) in sources.into_iter().zip(expected.iter()) {
+        build(source, "concurrent", false);
+        assert!(*image == fs::read(p.root.join("concurrent")).unwrap());
+    }
+    assert_eq!(fs::read(&abandoned).unwrap(), expected[0][..256]);
+}
+
+#[test]
 fn staged_output_cannot_replace_an_input_in_a_wide_build() {
     let project = Project::new("wide-alias");
     let mut main = String::new();
@@ -796,13 +1842,15 @@ fn independent_layout_changes_relocate_tags_and_reuse_typed_bodies() {
         "wasm32-unknown-unknown",
     ] {
         let project = Project::new(&format!("nominal-{target}"));
-        project.write("main.kl", "import early\nimport later\nprintln(read(make(2)) + pick(One(3)) + plus(1) + start(1))\n");
+        project.write("main.kl", "import early\nimport later\nprintln(read(make(2)) + pick(choose(-3)) + pick(choose(0)) + pick(wrap(2)) + plus(1) + start(1))\n");
         let later = format!(
             "module later\nexport {{
             record Zebra {{ amount: Int }}
-            enum Choice {{ case Zero; case One(n: Int) }}
+            enum Choice {{ case One(n: Int); case Zero }}
             def make(n: Int): Zebra = Zebra {{ amount = n }}
             def read(z: Zebra): Int = z.amount
+            def wrap(n: Int): Choice = if(n > 0) One(n) else Zero
+            def choose(n: Int): Choice = if(n < 0) choose(-n) else if(n > 0) One(n) else Zero
             def pick(c: Choice): Int = c match {{ case Zero => 0; case One(n) => n }}
             def plus(n: Int): Int = {{ mutable x = n\n{}if(x < 0) 1 else x + 4 }}
         }}\n",
@@ -819,15 +1867,24 @@ fn independent_layout_changes_relocate_tags_and_reuse_typed_bodies() {
             "export record Aardvark { other: Int; amount: Int }\n",
             "export enum Animal { case Ant; case Bat(id: Int) }\n",
         ] {
+            // Zero has tag 1. Use tag 0 in an earlier module so the
+            // startup cell for Zero moves while its own schema stays put.
+            let start = if declaration.contains("Animal") {
+                "val animal: Animal = if(n > 0) Ant else Bat(n)\nanimal match { case Ant => n + 1; case Bat(id) => id }"
+            } else {
+                "n + 1"
+            };
             project.write(
                 "early.kl",
-                &format!("module early\n{declaration}export def start(n: Int): Int = n + 1\n"),
+                &format!(
+                    "module early\n{declaration}export def start(n: Int): Int = {{ {start} }}\n"
+                ),
             );
             let (status, _, log) = build("--explain-rebuild");
             assert_eq!(status, Some(0), "{target}: {log}");
             let linked = fs::read(&file).unwrap();
             if let Some(old) = previous {
-                for name in ["make", "read", "pick", "plus"] {
+                for name in ["make", "read", "pick", "choose", "wrap", "plus"] {
                     assert!(
                         log.contains(&format!("reuse checked function __mod_later__{name}")),
                         "{target}: {log}"
@@ -843,7 +1900,8 @@ fn independent_layout_changes_relocate_tags_and_reuse_typed_bodies() {
                     assert!(old != linked, "expected different layout tables");
                 } else {
                     assert!(
-                        log.contains("reuse native object __mod_later__plus"),
+                        log.contains("reuse native object __mod_later__plus")
+                            && log.contains("reuse native object __mod_later__choose"),
                         "{target}: {log}"
                     );
                 }
@@ -988,6 +2046,412 @@ fn switching_targets_keeps_each_linkers_objects() {
     }
 }
 
+fn is_native_host(target: &str) -> bool {
+    (cfg!(all(target_os = "windows", target_arch = "x86_64")) && target == "x86_64-pc-windows-msvc")
+        || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && target == "aarch64-apple-darwin")
+        || (cfg!(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) && target == "linux-x86_64")
+        || (cfg!(all(
+            target_os = "linux",
+            target_arch = "aarch64",
+            target_env = "gnu"
+        )) && target == "aarch64-unknown-linux-gnu")
+}
+
+#[test]
+fn replayed_closures_supply_the_globals_of_their_callees() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("closure-globals-{target}"));
+        p.write(
+            "actions.kl",
+            &format!(
+                r#"module actions
+mutable total = 0
+val steps: Array<() => Unit> = Array#empty()
+def attach(f: () => Unit): Unit = steps.push(__handler(f))
+def add(n: Int): Unit = {{
+  mutable i = n
+{}  total += i
+}}
+export def left(n: Int): Unit = attach(() => add(n))
+export def right(n: Int): Unit = attach(() => add(n))
+export def runActions(): Int = {{
+  val first = steps[0]
+  val second = steps[1]
+  first()
+  second()
+  total
+}}
+"#,
+                "  i += 1\n".repeat(53)
+            ),
+        );
+        let build = |options: &[&str]| {
+            let args = [
+                "build",
+                "--target",
+                target,
+                "--explain-rebuild",
+                "main.kl",
+                "-o",
+                "app.exe",
+            ];
+            let (status, _, log) = p.run(&[&args[..], options].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        // Two callbacks with identical code at distinct sites share an object
+        // even on the first build. The next build loads it from disk.
+        for n in [1, 12] {
+            p.write(
+                "main.kl",
+                &format!("import actions\nleft({n})\nright(2)\nprintln(runActions())\n"),
+            );
+            let path = p.root.join("app.exe");
+            build(&["--no-cache"]);
+            let expected = fs::read(&path).unwrap();
+            let log = build(&[]);
+            assert!(
+                log.contains("reuse native object $closure"),
+                "{target}: {log}"
+            );
+            assert!(expected == fs::read(&path).unwrap(), "{target}: {log}");
+            if is_native_host(target) {
+                let output = Command::new(path).output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap().trim(),
+                    (108 + n).to_string()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn callback_arrays_link_through_the_clients_dispatcher() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("dispatch-{target}"));
+        p.write(
+            "registry.kl",
+            &format!(
+                r#"module registry
+val callbacks: Array<(Int) => Int> = Array#empty()
+def fallback(v: Int): Int = v + 1
+def fill(factor: Int): Unit = {{
+  mutable adjusted = factor
+  while(adjusted < 0) {{ adjusted += 1 }}
+  callbacks.push((v) => v * adjusted)
+  callbacks.push(fallback)
+}}
+export def runCallbacks(n:Int): Int = {{
+  mutable x = n
+  {}val action = callbacks[0]
+  val next = callbacks[1]
+  next(action(x))
+}}
+export def setup():Unit = fill(3)
+"#,
+                "x += 1\n".repeat(54)
+            ),
+        );
+        p.write("lead.kl","module lead\nval more: Array<(String) => String> = Array#empty()\nexport def earlier():Int = {more.push((s) => s)\nArray#size(more)}\n");
+        p.write(
+            "main.kl",
+            "import lead\nimport registry\nsetup()\nprintln(runCallbacks(earlier()))\n",
+        );
+        let run = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        let file = p.root.join("app.exe");
+        run(&app);
+        let clean = fs::read(&file).unwrap();
+        let publish = run(&["--emit-module", "registry.kl"]);
+        fs::remove_file(p.root.join("registry.kl")).unwrap();
+        let log = run(&app);
+        assert!(
+            log.contains("reuse native object __mod_registry__runCallbacks")
+                && log.contains("reuse native object $closure")
+                && log.contains("reuse native object $open")
+                && log.contains("reuse native object __mod_registry__fill"),
+            "{target}: {publish}\n{log}"
+        );
+        assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = Command::new(&file).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "166");
+        }
+    }
+}
+
+#[test]
+fn lasting_callback_slots_and_hidden_function_names_relocate() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("callbacks-{target}"));
+        p.write(
+            "events.kl",
+            r#"module events
+def ticks(n: Int): Int = n + 1
+export def nextTick(n: Int): Int = ticks(n) + remember(n)
+val ticks: Array<Int> = Array#empty()
+def remember(n: Int): Int = {
+  ticks.push(n)
+  ticks[0]
+}
+export def register(n: Int): Long = __lasting("i>i", (x: Int) => x * n)
+"#,
+        );
+        let run = |args: &[&str]| {
+            let flags = ["build", "--target", target, "--explain-rebuild"];
+            let (code, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let output = p.root.join("app.exe");
+        for i in [4, 123] {
+            p.write(
+                "main.kl",
+                &format!("import events\nprintln(nextTick({i}))\nprintln(register(5) != 0L)\n"),
+            );
+            let log = run(&["main.kl", "-o", "app.exe"]);
+            let image = fs::read(&output).unwrap();
+            run(&["--no-cache", "main.kl", "-o", "app.exe"]);
+            assert!(image == fs::read(&output).unwrap(), "{target}: {log}");
+            if i == 123 {
+                for name in [
+                    "__mod_events__register",
+                    "__mod_events__nextTick",
+                    "$passed",
+                    "$closure",
+                ] {
+                    assert!(
+                        log.contains(&format!("reuse native object {name}")),
+                        "{target} {name}: {log}"
+                    );
+                    assert!(
+                        !log.contains(&format!("compile native body {name}")),
+                        "{target} {name}: {log}"
+                    );
+                }
+                if is_native_host(target) {
+                    let result = Command::new(&output).output().unwrap();
+                    assert!(result.status.success(), "{result:?}");
+                    assert_eq!(result.stdout, b"247\ntrue\n");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn native_extern_imports_resolve_by_library_and_symbol_after_reordering() {
+    for (target, library) in [
+        ("linux-x86_64", "libc.so.6"),
+        ("aarch64-unknown-linux-gnu", "libc.so.6"),
+        ("aarch64-apple-darwin", "/usr/lib/libSystem.B.dylib"),
+        ("x86_64-pc-windows-msvc", "msvcrt.dll"),
+    ] {
+        let p = Project::new(&format!("extern-{target}"));
+        p.write("converter.kl",&format!("module converter\nextern \"{library}\" def magnitude(n:Int):Int = \"abs\"\nextern \"{library}\" def parseNumber(text:String):Int = \"atoi\"\nexport def convert(n:Int):Int = {{\nmutable x=n\n{}magnitude(x) + parseNumber(\"36\")\n}}\n","x += 1\n".repeat(54)));
+        p.write("main.kl",&format!("import converter\nextern \"{library}\" def upper(n:Int):Int = \"toupper\"\nprintln(upper(97))\nprintln(convert(-60))\n"));
+        let run = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        let file = p.root.join("app.exe");
+        run(&app);
+        let clean = fs::read(&file).unwrap();
+        run(&["--emit-module", "converter.kl"]);
+        fs::remove_file(p.root.join("converter.kl")).unwrap();
+        let log = run(&app);
+        assert!(
+            log.contains("reuse native object __mod_converter__convert"),
+            "{target}: {log}"
+        );
+        assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = std::process::Command::new(&file).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                ["65", "42"]
+            );
+        }
+    }
+}
+
+#[test]
+fn array_checks_link_specializations_and_relocate_error_locations() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("arrays-{target}"));
+        let source = format!(
+            "module storage\nexport def fetch(a: Array<Int>, n: Int): Int = {{\n mutable x = n\n{}val text = \"index #{{n}} of #{{a.size()}}\"\nArray#get(a, n) + Array#get(a, n) + x + String#byteLength(text)\n}}\n",
+            "x += 1\n".repeat(54)
+        );
+        p.write("storage.kl", &source);
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        let file = p.root.join("app.exe");
+        for first in ["", "println(Array#get(xs, 1))\n"] {
+            p.write("main.kl",&format!("import storage\nval xs = Array#new(4, 2)\n{first}println(fetch(xs, 2))\nprintln(fetch(xs, 4))\n"));
+            build(&app);
+            let clean = fs::read(&file).unwrap();
+            build(&["--emit-module", "storage.kl"]);
+            fs::remove_file(p.root.join("storage.kl")).unwrap();
+            let log = build(&app);
+            assert!(
+                log.contains("reuse native object __mod_storage__fetch"),
+                "{target}: {log}"
+            );
+            assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+            fs::remove_file(p.root.join("storage.klo")).unwrap();
+            p.write("storage.kl", &source);
+        }
+    }
+}
+
+#[test]
+fn nested_record_calls_relocate_hidden_values_and_local_types() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("nested-{target}"));
+        let repeat = "x += 1\n".repeat(55);
+        p.write(
+            "main.kl",
+            "import early\nimport later\nprintln(total(3) + start(1))\n",
+        );
+        for (step, fields) in [
+            "value: Int; size: Int",
+            "value: Int; size: Int",
+            "size: Int; value: Int",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let extra = if step == 0 {
+                ""
+            } else {
+                "export record Earlier { value: String }\n"
+            };
+            p.write(
+                "early.kl",
+                &format!("module early\n{extra}export def start(n:Int):Int = n + 2\n"),
+            );
+            p.write(
+                "later.kl",
+                &format!(
+                    r#"module later
+record Payload {{ {fields} }}
+record Envelope {{ inner: Payload }}
+val saved = Envelope {{ inner = Payload {{ value = 3; size = 4 }} }}
+mutable count: Int = 2
+def read(n:Int):Int = {{
+    val inner = saved.inner
+    mutable x = inner.value
+    count += 1
+    {repeat}x + count + n
+}}
+def boxed(v:Envelope, w:Envelope):Int = {{
+    mutable x = v.inner.value
+    {repeat}x + w.inner.size
+}}
+export def total(n:Int):Int = {{
+    mutable x = n
+    {repeat}read(x) + boxed(saved, saved)
+}}
+"#
+                ),
+            );
+            let run =
+                |flag: &str| p.run(&["build", "--target", target, flag, "main.kl", "-o", "app"]);
+            let (status, _, log) = run("--explain-rebuild");
+            assert_eq!(status, Some(0), "{target}: {log}");
+            let verb = if step == 1 { "reuse" } else { "emit" };
+            for name in ["read", "boxed", "total"] {
+                assert!(
+                    log.contains(&format!("{verb} native object __mod_later__{name}")),
+                    "{target} step {step}: {log}"
+                );
+                if step == 2 {
+                    assert!(
+                        !log.contains(&format!("reuse native object __mod_later__{name}")),
+                        "{target}: {log}"
+                    );
+                }
+            }
+            let file = p.root.join("app");
+            let linked = fs::read(&file).unwrap();
+            assert_eq!(run("--no-cache").0, Some(0));
+            assert!(
+                linked == fs::read(&file).unwrap(),
+                "{target} step {step}: {log}"
+            );
+        }
+    }
+}
+
 #[test]
 fn native_field_loads_follow_the_record_schema_and_runtime_symbols() {
     for target in [
@@ -1078,5 +2542,2489 @@ fn removing_and_moving_an_import_rechecks_the_graph() {
         let linked = fs::read(&output).unwrap();
         assert_eq!(build(&["--no-cache"]).0, Some(0));
         assert!(linked == fs::read(&output).unwrap());
+    }
+}
+
+#[test]
+fn parallel_publication_preserves_library_bytes_and_diagnostic_order() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "web",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+    ] {
+        let p = Project::new(&format!("publish-{target}"));
+        p.write(
+            "base.kl",
+            "module base\nexport def f(n: Int): Int = n + 1\n",
+        );
+        p.write(
+            "left.kl",
+            "module left\nimport base\nexport def left(n: Int): Int = f(n)\n",
+        );
+        p.write(
+            "right.kl",
+            "module right\nimport base\nexport def right(n: Int): Int = f(f(n))\n",
+        );
+        p.write(
+            "main.kl",
+            "import left\nimport right\nprintln(left(2) + right(3))\n",
+        );
+        let run = |args: &[&str]| {
+            let flags = ["build", "--no-cache", "--target", target];
+            p.run(&[&flags[..], args].concat())
+        };
+        let app = ["main.kl", "-o", "out.wasm"];
+        let read = |name| fs::read(p.root.join(name)).unwrap();
+        let clean = run(&app);
+        assert_eq!(clean.0, Some(0), "{clean:?}");
+        let image = read("out.wasm");
+        let publish = run(&["--emit-module", "base.kl"]);
+        assert_eq!(publish.0, Some(0), "{publish:?}");
+        fs::remove_file(p.root.join("base.kl")).unwrap();
+        let batch = |jobs| {
+            run(&[
+                "--jobs",
+                jobs,
+                "--explain-rebuild",
+                "--emit-module",
+                "right.kl",
+                "left.kl",
+            ])
+        };
+        let serial = batch("1");
+        assert_eq!(serial.0, Some(0), "{serial:?}");
+        let files = || [read("left.klo"), read("right.klo")];
+        let reference = files();
+        for file in ["left.klo", "right.klo"] {
+            fs::remove_file(p.root.join(file)).unwrap();
+        }
+        assert_eq!(serial, batch("4"));
+        assert!(reference == files(), "{target}");
+        let duplicate = run(&["--emit-module", "left.kl", "./left.kl"]);
+        assert_eq!(duplicate.0, Some(1), "{duplicate:?}");
+        assert!(duplicate.2.contains("duplicate module output"));
+        p.write(
+            "left.kl",
+            "module left\nexport def left(): Int = missingLeft\n",
+        );
+        p.write(
+            "right.kl",
+            "module right\nexport def right(): Int = missingRight\n",
+        );
+        let errors = batch("4");
+        assert_eq!(errors.0, Some(1), "{errors:?}");
+        assert_eq!(errors, batch("1"));
+        assert!(errors.2.find("missingRight").unwrap() < errors.2.find("missingLeft").unwrap());
+        p.write(
+            "right.kl",
+            "module right\nexport def right(n: Int): Int = 9\n",
+        );
+        assert_eq!(batch("4").0, Some(1));
+        assert!(reference == files(), "{target}");
+        for file in ["left.kl", "right.kl"] {
+            fs::remove_file(p.root.join(file)).unwrap();
+        }
+        let linked = run(&app);
+        assert_eq!(linked.0, Some(0), "{linked:?}");
+        assert!(image == read("out.wasm"), "{target}");
+    }
+}
+
+#[test]
+fn a_binary_diamond_initializes_once_and_rechecks_missing_and_cyclic_edges() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("diamond-{target}"));
+        p.write(
+            "base.kl",
+            "module base\nexport val initial: Int = { println(11)\n 21 }\n",
+        );
+        p.write(
+            "left.kl",
+            "module left\nimport base\nexport val first: Int = { println(12)\n initial + 2 }\n",
+        );
+        p.write(
+            "right.kl",
+            "module right\nimport base\nexport val second: Int = { println(13)\n initial - 2 }\n",
+        );
+        p.write(
+            "main.kl",
+            "import left\nimport right\nprintln(first + second)\n",
+        );
+        let run = |args: &[&str]| {
+            let flags = ["build", "--target", target];
+            p.run(&[&flags[..], args].concat())
+        };
+        let file = if target == "web" || target.starts_with("wasm") {
+            "app.wasm"
+        } else {
+            "app.exe"
+        };
+        let app = ["main.kl", "-o", file];
+        let output = p.root.join(file);
+        let clean = run(&[&app[..], &["--no-cache"]].concat());
+        assert_eq!(clean.0, Some(0), "{target}: {clean:?}");
+        let bytes = fs::read(&output).unwrap();
+        for source in ["base.kl", "left.kl", "right.kl"] {
+            let result = run(&["--emit-module", source]);
+            assert_eq!(result.0, Some(0), "{target}: {result:?}");
+            fs::remove_file(p.root.join(source)).unwrap();
+        }
+        fs::remove_file(&output).unwrap();
+        let binary = run(&app);
+        assert_eq!(binary.0, Some(0), "{target}: {binary:?}");
+        assert!(bytes == fs::read(&output).unwrap(), "{target}");
+        if is_native_host(target) {
+            let result = Command::new(&output).output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(result.stdout, b"11\n12\n13\n42\n");
+        }
+        let moved = p.root.join("relocated");
+        fs::create_dir(&moved).unwrap();
+        fs::rename(p.root.join("base.klo"), moved.join("base.klo")).unwrap();
+        let failed = |message: &str| {
+            let error = run(&app);
+            assert_eq!(error.0, Some(1), "{target}: {error:?}");
+            assert!(error.2.contains(message), "{target}: {error:?}");
+            assert_eq!(error, run(&[&app[..], &["--no-cache"]].concat()));
+            assert!(bytes == fs::read(&output).unwrap());
+        };
+        failed("unknown module");
+        let linked = run(&[&app[..], &["--module-dir", "relocated"]].concat());
+        assert_eq!(linked.0, Some(0), "{target}: {linked:?}");
+        assert!(bytes == fs::read(&output).unwrap(), "{target}");
+        p.write(
+            "base.kl",
+            "module base\nimport left\nexport val initial: Int = 21\n",
+        );
+        failed("import cycle");
+    }
+}
+
+#[test]
+fn compiled_modules_link_in_new_processes_without_sources_or_cache() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let project = Project::new(&format!("separate-{target}"));
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = project.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        project.write("lib/corelib.kl", &format!(
+            "module lib.corelib\n// sentinel-private-source\nexport def scale(n: Int): Int = {{\nmutable x = n\n{}x\n}}\n",
+            "x += 1\n".repeat(58)
+        ));
+        project.write("extra.kl", "module extra\nimport lib.corelib.{scale}\nexport def wrap(n: Int): Int = scale(n) + 1\n");
+        project.write("main.kl", "import extra\nprintln(wrap(3))\n");
+        let app = ["main.kl", "-o", "app.wasm"];
+        build(&app);
+        let output = project.root.join("app.wasm");
+        let clean = fs::read(&output).unwrap();
+        build(&["--emit-module", "lib/corelib.kl"]);
+        let library = fs::read(project.root.join("lib/corelib.klo")).unwrap();
+        assert!(!String::from_utf8_lossy(&library).contains("sentinel-private-source"));
+        fs::remove_file(project.root.join("lib/corelib.kl")).unwrap();
+        let producer = build(&["--emit-module", "extra.kl"]);
+        fs::remove_file(project.root.join("extra.kl")).unwrap();
+        fs::remove_file(&output).unwrap();
+        let consumer = build(&app);
+        let object = if target.starts_with("wasm") || target == "web" {
+            "Wasm"
+        } else {
+            "native"
+        };
+        for log in [&producer, &consumer] {
+            assert!(log.contains("load module lib.corelib"), "{log}");
+            assert!(
+                log.contains("reuse checked function __mod_lib_corelib__scale"),
+                "{log}"
+            );
+            assert!(
+                log.contains(&format!("reuse {object} object __mod_lib_corelib__scale")),
+                "{log}"
+            );
+            assert!(
+                !log.contains(&format!("emit {object} object __mod_lib_corelib__scale")),
+                "{log}"
+            );
+        }
+        assert!(
+            consumer.contains("reuse checked function __mod_extra__wrap"),
+            "{consumer}"
+        );
+        assert!(clean == fs::read(&output).unwrap(), "{target}");
+        assert!(project.entries().is_empty());
+    }
+}
+
+#[test]
+fn runtime_services_relocate_after_a_different_first_caller() {
+    for (target, call, service) in [
+        ("aarch64-unknown-linux-gnu", "Dir#current()", "String"),
+        ("aarch64-unknown-linux-gnu", "Time#nanos()", "Long"),
+        ("x86_64-pc-windows-msvc", "Dir#list(\".\")", "List<String>"),
+    ] {
+        let p = Project::new(&format!("runtime-service-{target}"));
+        let run = |args: &[&str]| {
+            let (code, _, log) = p.run(
+                &[
+                    &[
+                        "build",
+                        "--no-cache",
+                        "--target",
+                        target,
+                        "--explain-rebuild",
+                    ][..],
+                    args,
+                ]
+                .concat(),
+            );
+            assert_eq!(code, Some(0), "{target} {log}");
+            log
+        };
+        // Keep a direct call even with the small-function inliner on.
+        let work = "n += 1\n".repeat(55);
+        let library = format!(
+            "module service\nexport def query(): {service} = {{ mutable n=0\n{work}{call} }}\n"
+        );
+        p.write("service.kl", &library);
+        let published = run(&["--emit-module", "service.kl"]);
+        assert!(
+            published.contains("emit native object __mod_service__query"),
+            "{published}"
+        );
+        for first in ["println(0)".to_string(), format!("println({call})")] {
+            p.write(
+                "main.kl",
+                &format!("import service\n{first}\nprintln(query())\n"),
+            );
+            let app = ["main.kl", "-o", "image"];
+            run(&app);
+            let expected = fs::read(p.root.join("image")).unwrap();
+            fs::remove_file(p.root.join("service.kl")).unwrap();
+            let linked = run(&app);
+            assert!(
+                linked.contains("reuse native object __mod_service__query"),
+                "{linked}"
+            );
+            assert!(
+                expected == fs::read(p.root.join("image")).unwrap(),
+                "{target} {call}"
+            );
+            p.write("service.kl", &library);
+        }
+    }
+}
+
+#[test]
+fn binary_type_identity_is_independent_of_later_declarations() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("binary-owner-{target}"));
+        let run = |args: &[&str]| {
+            let (code, _, log) = p.run(
+                &[
+                    &[
+                        "build",
+                        "--target",
+                        target,
+                        "--no-cache",
+                        "--explain-rebuild",
+                    ][..],
+                    args,
+                ]
+                .concat(),
+            );
+            assert_eq!(code, Some(0), "{target} {log}");
+            log
+        };
+        p.write("first.kl","module first\nexport record Item { n: Int }\nexport def firstItem(): Item = Item { n = 41 }\nexport def read(p: Item): Int = p.n\n");
+        run(&["--emit-module", "first.kl"]);
+        p.write("second.kl","module second\nexport record Item { value: String }\nexport def secondItem(): Item = Item { value = \"ok\" }\n");
+        run(&["--emit-module", "second.kl"]);
+        p.write("main.kl","import first\nimport second\nprintln(read(firstItem()) + 1)\nprintln(secondItem().value)\n");
+        let args = ["main.kl", "-o", "out.wasm"];
+        run(&args);
+        let expected = fs::read(p.root.join("out.wasm")).unwrap();
+        for file in ["first.kl", "second.kl", "out.wasm"] {
+            fs::remove_file(p.root.join(file)).unwrap();
+        }
+        let log = run(&args);
+        assert!(log.contains("load module first") && log.contains("load module second"));
+        assert!(
+            expected == fs::read(p.root.join("out.wasm")).unwrap(),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn a_binary_client_requires_only_the_signatures_it_used() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("binary-contract-{target}"));
+        let build = |args: &[&str]| {
+            p.run(
+                &[
+                    &[
+                        "build",
+                        "--no-cache",
+                        "--target",
+                        target,
+                        "--explain-rebuild",
+                    ][..],
+                    args,
+                ]
+                .concat(),
+            )
+        };
+        let publish = |source: &str| {
+            p.write("alpha.kl", source);
+            let (code, _, log) = build(&["--emit-module", "alpha.kl"]);
+            assert_eq!(code, Some(0), "{target} {log}");
+            fs::remove_file(p.root.join("alpha.kl")).unwrap();
+        };
+        publish("module alpha\nexport def answer(): Int = 1\nexport def other(): Int = 3\n");
+        p.write(
+            "beta.kl",
+            "module beta\nimport alpha\nexport def result(): Int = answer() + 1\n",
+        );
+        let (code, _, log) = build(&["--emit-module", "beta.kl"]);
+        assert_eq!(code, Some(0), "{target} {log}");
+        fs::remove_file(p.root.join("beta.kl")).unwrap();
+        let published = fs::read(p.root.join("beta.klo")).unwrap();
+        p.write("main.kl", "import beta\nprintln(result())\n");
+        let app = ["main.kl", "-o", "app.wasm"];
+        publish(
+            "module alpha\ndef hidden(): Int = 41\nexport def answer(): Int = hidden()\nexport def other(): Boolean = true\n",
+        );
+        let (code, _, log) = build(&app);
+        assert_eq!(code, Some(0), "{target} {log}");
+        assert!(
+            log.contains("reuse checked function __mod_beta__result"),
+            "{log}"
+        );
+        let good = fs::read(p.root.join("app.wasm")).unwrap();
+        publish(
+            "module alpha\nexport def answer(): Boolean = false\nexport def other(): Int = 3\n",
+        );
+        let (code, _, log) = build(&app);
+        assert_ne!(code, Some(0), "{target} {log}");
+        assert!(
+            log.contains("incompatible compiled dependency") && log.contains("answer"),
+            "{target} {log}"
+        );
+        assert!(good == fs::read(p.root.join("app.wasm")).unwrap());
+        assert!(published == fs::read(p.root.join("beta.klo")).unwrap());
+    }
+}
+
+#[test]
+fn binary_dispatch_depends_on_the_selected_instance_and_method() {
+    let p = Project::new("dispatch-contract");
+    let build = |args: &[&str]| p.run(&[&["build", "--no-cache"][..], args].concat());
+    let publish = |name: &str, source: &str| {
+        p.write(name, source);
+        let (code, _, log) = build(&["--emit-module", name]);
+        assert_eq!(code, Some(0), "{log}");
+        fs::remove_file(p.root.join(name)).unwrap();
+    };
+    let provider = |instances: &str, method: &str| {
+        format!(
+            "module alpha\nexport {{\nrecord Item {{ n: Int }}\ntypeclass Score<a> where {{ score: (a) => Int }}\n{instances}\nextension (this: Item) {{ {method} }}\n}}\n"
+        )
+    };
+    let original = "instance Score<Int> where { def score(n: Int): Int = n }";
+    let method = "def twice(): Int = this.n * 2";
+    publish("alpha.kl", &provider(original, method));
+    publish(
+        "beta.kl",
+        "module beta\nimport alpha\nexport def result(): Int = score(3) + Item { n = 4 }.twice()\n",
+    );
+    p.write("main.kl", "import beta\nprintln(result())\n");
+    let app = ["main.kl", "-o", "app.exe"];
+    let other = "instance Score<String> where { def score(s: String): Int = 4 }";
+    publish(
+        "alpha.kl",
+        &provider(
+            &format!("{other}\n{original}"),
+            "def twice(): Int = this.n + this.n",
+        ),
+    );
+    let (code, _, log) = build(&app);
+    assert_eq!(code, Some(0), "{log}");
+    let good = fs::read(p.root.join("app.exe")).unwrap();
+    for (instances, extension, reason) in [
+        (other, method, "incompatible compiled instance"),
+        (
+            original,
+            "def twice(): Boolean = true",
+            "incompatible compiled member",
+        ),
+    ] {
+        publish("alpha.kl", &provider(instances, extension));
+        let (code, _, log) = build(&app);
+        assert_ne!(code, Some(0), "{log}");
+        assert!(log.contains(reason), "{log}");
+        assert!(good == fs::read(p.root.join("app.exe")).unwrap());
+    }
+}
+
+#[test]
+fn metadata_is_readable_without_the_implementation_or_object_sections() {
+    use klassic_native::{CompiledModule, ModuleDeclaration, ModuleMetadata};
+    let p = Project::new("standalone-interface");
+    p.write(
+        "facts.kl",
+        r#"module facts
+def helper(): Int = 42
+export {
+    record Boxed { n: Int }
+    enum Shape { case Empty; case Filled(value: Int) }
+    typeclass Score<a> where { score: (a) => Int }
+    instance Score<Shape> where { def score(s: Shape): Int = helper() }
+    extension (this: Boxed) { def twice(): Int = this.n * 2 }
+    type Count = Int
+    val limit: Int = 5
+    def identity<a>(x: a): a = x
+    def decrease<a>(x: a, y: a): a where Num<a> = x - y
+    def answer(): Int = helper()
+}
+"#,
+    );
+    let (code, _, log) = p.run(&["build", "--emit-module", "facts.kl"]);
+    assert_eq!(code, Some(0), "{log}");
+    let bytes = fs::read(p.root.join("facts.klo")).unwrap();
+    let mut remainder = bytes.as_slice();
+    let metadata = ModuleMetadata::read(&mut remainder).unwrap();
+    assert!(!remainder.is_empty());
+    let prefix = &bytes[..bytes.len() - remainder.len()];
+    assert_eq!(
+        ModuleMetadata::read(prefix).unwrap().interface,
+        metadata.interface
+    );
+    assert!(CompiledModule::read(prefix, "facts").is_err());
+    // A type consumer can be given a physically truncated file. Only the
+    // public prefix is accessible, even if the producer's cache is gone.
+    let contract = ModuleMetadata::read(prefix).unwrap().types;
+    let client = |expr: &str| {
+        let file = klassic_span::SourceFile::new("client", format!("import facts\n{expr}"));
+        let tree = klassic_syntax::parse_source(&file).unwrap();
+        klassic_types::ModuleTypes::check_client(&tree, &[&contract])
+    };
+    for expr in [
+        "identity(limit)",
+        "decrease(answer(), 1)",
+        "score(Filled(3))",
+        "def read(x: Boxed): Int = x.twice()\nlimit",
+    ] {
+        assert_eq!(
+            client(expr).unwrap_or_else(|e| panic!("{expr} {e:?}")),
+            "Int"
+        );
+    }
+    for expr in [
+        "helper()",
+        "identity(1) + true",
+        "decrease(true, false)",
+        "score(1)",
+    ] {
+        assert!(client(expr).is_err(), "{expr}");
+    }
+    assert!(ModuleMetadata::read(&prefix[..prefix.len() - 1]).is_err());
+    let mut damaged = prefix.to_vec();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert!(ModuleMetadata::read(damaged.as_slice()).is_err());
+    assert_eq!(metadata.interface.path, "facts");
+    assert!(!metadata.interface.members.iter().any(|s| s == "helper"));
+    let exports = &metadata.interface.exports;
+    assert!(exports.iter().any(|d| matches!(d,
+        ModuleDeclaration::Alias(name, vars, ty)
+        if name == "Count" && vars.is_empty() && ty == "Int"
+    )));
+    assert!(exports.iter().any(|d| matches!(d,
+        ModuleDeclaration::Value(name, false, Some(ty)) if name == "limit" && ty == "Int"
+    )));
+    assert!(exports.iter().any(|d| matches!(d,
+        ModuleDeclaration::Function(name, vars, bounds, params, Some(result), _)
+        if name == "decrease" && vars == &["a"] && result == "a"
+            && matches!(bounds.as_slice(), [(class, args)] if class == "Num" && args == vars)
+            && params.len() == 2 && params.iter().all(|(_, ty)| ty.as_deref() == Some("a"))
+    )));
+    assert!(
+        exports
+            .iter()
+            .any(|d| matches!(d, ModuleDeclaration::Record(name, _, fields)
+        if name == "Boxed" && fields[0].1 == "Int"))
+    );
+    assert!(
+        exports
+            .iter()
+            .any(|d| matches!(d, ModuleDeclaration::Enum(..)))
+    );
+    assert!(
+        exports
+            .iter()
+            .any(|d| matches!(d, ModuleDeclaration::Class(..)))
+    );
+    assert!(
+        exports
+            .iter()
+            .any(|d| matches!(d, ModuleDeclaration::Instance(..)))
+    );
+    assert!(
+        exports
+            .iter()
+            .any(|d| matches!(d, ModuleDeclaration::Extension(..)))
+    );
+    assert!(exports.iter().any(
+        |d| matches!(d, ModuleDeclaration::Function(name, vars, _, _, _, _)
+        if name == "identity" && vars.len() == 1)
+    ));
+}
+
+#[test]
+fn explicit_artifacts_are_checked_inputs_and_survive_cache_eviction() {
+    let p = Project::new("binary-input");
+    p.write("main.kl", "import facts\nprintln(answer())\n");
+    let compile = |n| {
+        p.write(
+            "facts.kl",
+            &format!("module facts\nexport def answer(): Int = {n}\n"),
+        );
+        let result = p.run(&["build", "--emit-module", "facts.kl"]);
+        assert_eq!(result.0, Some(0), "{}", result.2);
+        fs::remove_file(p.root.join("facts.kl")).unwrap();
+    };
+    let run = || p.run(&["build", "--explain-rebuild", "main.kl", "-o", "app"]);
+    let file = p.root.join("facts.klo");
+    let app = p.root.join("app");
+    compile(41);
+    let first = fs::read(&file).unwrap();
+    assert_eq!(run().0, Some(0));
+    assert!(run().2.contains("whole-program cache hit"));
+    let original = fs::read(&app).unwrap();
+    compile(42);
+    assert_eq!(run().0, Some(0));
+    let current = fs::read(&app).unwrap();
+    assert!(original != current);
+    assert_eq!(p.run(&["clean"]).0, Some(0));
+    assert_eq!(run().0, Some(0));
+    let result = p.run(&["build", "--target", "wasm32-wasip1", "main.kl", "-o", "app"]);
+    assert_eq!(result.0, Some(1));
+    assert!(result.2.contains("different target"), "{}", result.2);
+    let mut corrupted = first.clone();
+    *corrupted.last_mut().unwrap() ^= 1;
+    for bad in [&first[..6], &first[..first.len() / 2], &corrupted] {
+        fs::write(&file, bad).unwrap();
+        let result = run();
+        assert_eq!(result.0, Some(1));
+        assert!(result.2.contains("facts.klo"), "{}", result.2);
+        assert!(current == fs::read(&app).unwrap());
+    }
+    fs::write(&file, &first).unwrap();
+    let result = p.run(&["build", "main.kl", "-o", "facts.klo"]);
+    assert_eq!(result.0, Some(1));
+    assert!(first == fs::read(file).unwrap());
+}
+
+#[test]
+fn precompiled_dispatch_closures_and_recursion_survive_module_relocation() {
+    let library = r#"module corelib
+export {
+ record Boxed { n: Int }
+ enum Shape { case Empty; case Filled(value: Int) }
+ typeclass Score<a> where { score: (a) => Int }
+ instance Score<Shape> where { def score(s: Shape): Int = s match { case Empty => 0; case Filled(v) => v } }
+ extension (this: Boxed) { def twice(): Int = this.n * 2 }
+ def identity<a>(x: a): a = x
+ def recsum(n: Int): Int = if(n <= 0) 0 else n + recsum(n - 1)
+ def addBy(n: Int): (Int) => Int = (m) => m + n
+ def work(n: Int): Int = {
+    val f = addBy(4)
+    val b = Boxed { n = identity(n) }
+    f(recsum(b.twice())) + score(Filled(n))
+ }
+}
+"#;
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("dispatch-{target}"));
+        p.write("corelib.kl", library);
+        p.write("main.kl", "import corelib\nprintln(work(3))\n");
+        let run = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        run(&app);
+        let file = p.root.join("app.wasm");
+        let clean = fs::read(&file).unwrap();
+        run(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = run(&app);
+        assert!(clean == fs::read(&file).unwrap(), "{target}");
+        assert_eq!(log.matches("reuse checked methods ").count(), 2, "{log}");
+        for name in ["identity", "recsum", "addBy", "work"] {
+            assert!(
+                log.contains(&format!("reuse checked function __mod_corelib__{name}")),
+                "{log}"
+            );
+        }
+        if target.starts_with("wasm") || target == "web" {
+            for name in [
+                "__mod_corelib__work",
+                "__mod_corelib__recsum",
+                "__ext_Boxed__in_corelib_twice",
+                "klassicSizedInstance__score__in_corelib__for_",
+            ] {
+                assert!(log.contains(&format!("reuse Wasm object {name}")), "{log}");
+            }
+        } else {
+            for name in ["recsum", "identity#0", "work"] {
+                assert!(
+                    log.contains(&format!("reuse native object __mod_corelib__{name}")),
+                    "{log}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn precompiled_tail_calls_keep_hidden_arguments_and_embedded_inputs() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("binary-tail-{target}"));
+        p.write(
+            "corelib.kl",
+            r#"module corelib
+val counter = 6
+export {
+ def sum(n: Int, acc: Int): Int = if(n <= 0) acc + counter else sum(n-1,acc+n)
+ def note(): String = FileInput#embedded("note.txt")
+}
+"#,
+        );
+        p.write("note.txt", "first");
+        p.write(
+            "main.kl",
+            "import corelib\nprintln(sum(10, 0))\nprintln(note())\n",
+        );
+        let run = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        let file = p.root.join("app.wasm");
+        run(&app);
+        let clean = fs::read(&file).unwrap();
+        run(&["--emit-module", "corelib.kl"]);
+        for path in ["corelib.kl", "note.txt"] {
+            fs::remove_file(p.root.join(path)).unwrap();
+        }
+        let log = run(&app);
+        assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+        assert!(
+            log.contains("reuse checked function __mod_corelib__sum"),
+            "{log}"
+        );
+        if !target.starts_with("wasm") && target != "web" {
+            assert!(
+                log.contains("reuse native object __mod_corelib__sum"),
+                "{log}"
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_library_directories_resolve_standard_modules_and_reject_duplicates() {
+    let math = concat!(env!("CARGO_MANIFEST_DIR"), "/stdlib/std/math.kl");
+    for target in ["linux-x86_64", "wasm32-wasip1"] {
+        let p = Project::new(&format!("binary-math-{target}"));
+        p.write("main.kl", "import std.math\nprintln(sign(23))\n");
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            p.run(&[&flags[..], args].concat())
+        };
+        let app = ["main.kl", "-o", "result"];
+        let (status, _, log) = build(&app);
+        assert_eq!(status, Some(0), "{log}");
+        let file = p.root.join("result");
+        let clean = fs::read(&file).unwrap();
+        for dir in ["a/std", "b/std"] {
+            fs::create_dir_all(p.root.join(dir)).unwrap();
+        }
+        let (status, _, log) = build(&["--emit-module", math, "-o", "a/std/math.klo"]);
+        assert_eq!(status, Some(0), "{log}");
+        let (status, _, log) = build(&["--module-dir", "a", "main.kl", "-o", "result"]);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(log.contains("load module std.math"), "{log}");
+        assert!(clean == fs::read(&file).unwrap(), "{target}");
+        fs::copy(p.root.join("a/std/math.klo"), p.root.join("b/std/math.klo")).unwrap();
+        let (status, _, log) = build(&[
+            "--module-dir",
+            "a",
+            "--module-dir",
+            "b",
+            "main.kl",
+            "-o",
+            "result",
+        ]);
+        assert_ne!(status, Some(0), "{log}");
+        assert!(
+            log.contains("std.math") && log.contains("a/std") && log.contains("b/std"),
+            "{log}"
+        );
+        assert!(clean == fs::read(&file).unwrap());
+    }
+}
+
+#[test]
+fn emitting_again_copies_reused_definitions_into_the_published_library() {
+    let p = Project::new("emit-again");
+    let emit = |args: &[&str]| {
+        let common = [
+            "build",
+            "--emit-module",
+            "--target",
+            "linux-x86_64",
+            "--explain-rebuild",
+            "corelib.kl",
+        ];
+        let (status, _, log) = p.run(&[&common[..], args].concat());
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    let source = "module corelib\nexport def sum(n: Int): Int = if(n <= 0) 0 else n + sum(n-1)\nexport def value(): Int = 3\n";
+    p.write("corelib.kl", source);
+    emit(&[]);
+    assert!(emit(&[]).contains("compiled module cache hit"));
+    p.write("corelib.kl", &source.replace("= 3", "= 4"));
+    let log = emit(&[]);
+    assert!(
+        log.contains("reuse checked function __mod_corelib__sum"),
+        "{log}"
+    );
+    assert!(
+        log.contains("reuse native object __mod_corelib__sum"),
+        "{log}"
+    );
+    emit(&["--no-cache", "-o", "clean.klo"]);
+    assert!(
+        fs::read(p.root.join("clean.klo")).unwrap()
+            == fs::read(p.root.join("corelib.klo")).unwrap()
+    );
+    fs::remove_file(p.root.join("corelib.kl")).unwrap();
+    p.write("main.kl", "import corelib\nprintln(sum(value()))\n");
+    let (status, _, log) = p.run(&[
+        "build",
+        "--target",
+        "linux-x86_64",
+        "--no-cache",
+        "--explain-rebuild",
+        "main.kl",
+        "-o",
+        "app",
+    ]);
+    assert_eq!(status, Some(0), "{log}");
+    assert!(
+        log.contains("reuse native object __mod_corelib__sum"),
+        "{log}"
+    );
+}
+
+#[test]
+fn run_the_two_project_example_from_the_book() {
+    let p = Project::new("book-library");
+    let chapter = include_str!("../docs/book/src/native/building.md").replace("\r\n", "\n");
+    let (_, section) = chapter.split_once("## Building a library").unwrap();
+    let mut programs = section
+        .split("```klassic,norun\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0);
+    p.write("metrics.kl", programs.next().unwrap());
+    p.write("main.kl", programs.next().unwrap());
+    fs::create_dir(p.root.join("binary")).unwrap();
+    let (status, _, log) = p.run(&[
+        "build",
+        "--emit-module",
+        "metrics.kl",
+        "-o",
+        "binary/metrics.klo",
+    ]);
+    assert_eq!(status, Some(0), "{log}");
+    fs::remove_file(p.root.join("metrics.kl")).unwrap();
+    let app = if cfg!(windows) { "app.exe" } else { "app" };
+    let (status, _, log) = p.run(&["build", "--module-dir", "binary", "main.kl", "-o", app]);
+    assert_eq!(status, Some(0), "{log}");
+    let result = Command::new(p.root.join(app))
+        .current_dir(&p.root)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "55");
+}
+
+#[test]
+fn native_callers_link_by_symbol_and_revalidate_inlined_bodies() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("caller-{target}"));
+        let repeat = "x += 1\n".repeat(58);
+        let provider = |small, large| {
+            format!(
+                "module provider\nexport def plus(n: Int): Int = n + {small}\nexport def big(n: Int): Int = {{\nmutable x = n + {large}\n{repeat}x\n}}\n"
+            )
+        };
+        let caller = format!(
+            "module caller\nimport provider\nexport def total(n: Int): Int = {{\nmutable x = plus(n) + big(n)\n{repeat}x\n}}\n"
+        );
+        let app = ["main.kl", "-o", "app"];
+        let file = p.root.join("app");
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        p.write("main.kl", "import caller\nprintln(total(3))\n");
+        p.write("provider.kl", &provider(1, 2));
+        p.write("caller.kl", &caller);
+        build(&["--emit-module", "provider.kl"]);
+        fs::remove_file(p.root.join("provider.kl")).unwrap();
+        build(&["--emit-module", "caller.kl"]);
+        fs::remove_file(p.root.join("caller.kl")).unwrap();
+        for (small, large, hit) in [(1, 2, true), (1, 300, true), (7, 300, false)] {
+            p.write("provider.kl", &provider(small, large));
+            p.write("caller.kl", &caller);
+            build(&app);
+            let clean = fs::read(&file).unwrap();
+            fs::remove_file(p.root.join("caller.kl")).unwrap();
+            build(&["--emit-module", "provider.kl"]);
+            fs::remove_file(p.root.join("provider.kl")).unwrap();
+            let log = build(&app);
+            assert!(
+                log.contains("reuse checked function __mod_caller__total"),
+                "{log}"
+            );
+            assert_eq!(
+                log.contains("reuse native object __mod_caller__total"),
+                hit,
+                "{target}: {log}"
+            );
+            assert!(
+                log.contains("reuse native object __mod_provider__big"),
+                "{log}"
+            );
+            assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+        }
+    }
+}
+
+#[test]
+fn matching_precompiled_enums_relocates_gc_roots_and_reports() {
+    let repeat = "x += 1\n".repeat(58);
+    let library = format!(
+        "module corelib
+export {{
+ enum Shape {{ case Empty; case Filled(value: Int) }}
+ def score(s: Shape): Int = s match {{
+    case Empty => 0
+    case Filled(v) => {{
+       mutable x = v
+       {repeat}x
+    }}
+ }}
+ def work(n: Int): Int = score(Filled(n))
+}}
+"
+    );
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("enum-binary-{target}"));
+        p.write("corelib.kl", &library);
+        p.write(
+            "main.kl",
+            "import corelib\nval prefix = [4,5,6]\nprintln(prefix)\nprintln(work(4))\n",
+        );
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            log.contains("reuse native object __mod_corelib__score"),
+            "{target}: {log}"
+        );
+        assert!(clean == fs::read(p.root.join("app")).unwrap(), "{target}");
+    }
+}
+
+#[test]
+fn imported_generic_methods_keep_their_inferred_parameter_and_result_types() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("method-scheme-{target}"));
+        p.write(
+            "series.kl",
+            r#"module series
+export extension <a>(this: List<a>) {
+  def frontOr(other) = if(isEmpty(this)) other else head(this)
+  def difference(other) = head(this) - other
+  def useFront(other) = this.frontOr(other)
+}
+"#,
+        );
+        p.write(
+            "earlier.kl",
+            "module earlier\nexport def pick<a>(x: a): a = x\n",
+        );
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--no-cache",
+                "--target",
+                target,
+                "--explain-rebuild",
+            ];
+            p.run(&[&flags[..], args].concat())
+        };
+        let (code, _, log) = build(&["--emit-module", "series.kl"]);
+        assert_eq!(code, Some(0), "{target}: {log}");
+        let entry = "import earlier\nimport series\nprintln([pick(9)].difference(4))\nprintln([\"a\"].frontOr(\"b\"))\nprintln([2].frontOr(0))\nprintln([2].useFront(0))\n";
+        p.write("main.kl", entry);
+        let args = ["main.kl", "-o", "app"];
+        let (code, _, log) = build(&args);
+        assert_eq!(code, Some(0), "{target}: {log}");
+        let clean = fs::read(p.root.join("app")).unwrap();
+        p.write("main.kl", &format!("{entry}println([\"a\"].frontOr(3))\n"));
+        let (code, _, error) = build(&args);
+        assert_eq!(code, Some(1), "{target}: {error}");
+        fs::remove_file(p.root.join("series.kl")).unwrap();
+        let (code, _, linked_error) = build(&args);
+        assert_eq!(code, Some(1), "{target}: {linked_error}");
+        let diagnostic = |text: &str| {
+            text.lines()
+                .filter(|s| s.contains("main.kl:"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(!diagnostic(&error).is_empty(), "{error}");
+        assert_eq!(diagnostic(&linked_error), diagnostic(&error));
+        p.write("main.kl", entry);
+        let (code, _, log) = build(&args);
+        assert_eq!(code, Some(0), "{target}: {log}");
+        assert!(log.contains("reuse checked methods"), "{target}: {log}");
+        assert!(
+            clean == fs::read(p.root.join("app")).unwrap(),
+            "{target}: {log}"
+        );
+    }
+}
+
+#[test]
+fn process_inputs_relocate_to_the_executables_startup_cells() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("process-inputs-{target}"));
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--no-cache",
+                "--target",
+                target,
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        p.write(
+            "inputs.kl",
+            r#"module inputs
+export def setting(key: String): String = if(hasEnv(key)) getEnv(key) else "absent"
+export def firstArgument(): String = {
+  val words = CommandLine#args()
+  if(isEmpty(words)) "absent" else head(words)
+}
+"#,
+        );
+        build(&["--emit-module", "inputs.kl"]);
+        p.write(
+            "main.kl",
+            "import inputs\nprintln(setting(\"KLASSIC_TEST_INPUT\"))\nprintln(firstArgument())\n",
+        );
+        let app = ["main.kl", "-o", "app.exe"];
+        let path = p.root.join("app.exe");
+        build(&app);
+        let clean = fs::read(&path).unwrap();
+        fs::remove_file(p.root.join("inputs.kl")).unwrap();
+        let log = build(&app);
+        assert!(clean == fs::read(&path).unwrap(), "{target}: {log}");
+        for name in ["setting", "firstArgument"] {
+            assert!(
+                log.contains(&format!("reuse native object __mod_inputs__{name}")),
+                "{target}: {log}"
+            );
+        }
+        if is_native_host(target) {
+            let output = Command::new(&path)
+                .current_dir(&p.root)
+                .env("KLASSIC_TEST_INPUT", "client")
+                .arg("sample")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            let lines = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(lines.lines().next(), Some("client"));
+            assert_eq!(lines.lines().nth(1), Some("sample"));
+        }
+    }
+}
+
+#[test]
+fn cached_safe_access_keeps_its_operand_after_an_earlier_module_grows() {
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("relocate-null-{target}"));
+        p.write(
+            "main.kl",
+            "import early\nimport later\nprintln(plus(width(\"Hi\")))\nprintln(width(null))\n",
+        );
+        p.write(
+            "later.kl",
+            "module later\nexport def width(text: String?): Int = text?.length() ?? 0\n",
+        );
+        let build = |extra: &[&str]| {
+            let base = [
+                "build",
+                "--target",
+                target,
+                "--explain-rebuild",
+                "main.kl",
+                "-o",
+                "app",
+            ];
+            let (status, _, log) = p.run(&[&base[..], extra].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            (log, fs::read(p.root.join("app")).unwrap())
+        };
+        p.write(
+            "early.kl",
+            "module early\nexport def plus(n: Int): Int = n + 1\n",
+        );
+        build(&[]);
+        p.write("early.kl","module early\ndef helper(n: Int): Int = n + 2\nexport def plus(n: Int): Int = helper(n)\n");
+        let (log, linked) = build(&[]);
+        for reuse in [
+            "reuse syntax later",
+            "reuse checked function __mod_later__width",
+        ] {
+            assert!(log.contains(reuse), "{target}: {log}");
+        }
+        let backend = if target == "linux-x86_64" {
+            "native"
+        } else {
+            "Wasm"
+        };
+        assert!(
+            log.contains(&format!("reuse {backend} object __mod_later__width")),
+            "{target}: {log}"
+        );
+        assert!(linked == build(&["--no-cache"]).1, "{target}: {log}");
+    }
+}
+
+#[test]
+fn receiver_and_argument_temporaries_are_local_to_their_definition() {
+    let p = Project::new("temporary-names");
+    let code = r#"module later
+record Pair { a: Int; b: Int }
+def next(n: Int): Int = n + 1
+def subtract(a: Int, b: Int): Int = a - b
+export def update(n: Int): Int = {
+  val pair = Pair { a = 1; b = n }
+  pair.copy(b = next(n)).b
+}
+export def ordered(n: Int): Int = subtract(b = next(n), a = next(next(n)))
+export def fallback(text: String?): Int = text?.length() ?? 0
+"#;
+    let build = |args: &[&str]| {
+        let opts = [
+            "build",
+            "--explain-rebuild",
+            "--no-cache",
+            "--target",
+            "linux-x86_64",
+        ];
+        let (status, _, log) = p.run(&[&opts[..], args].concat());
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    p.write("later.kl", code);
+    build(&["--emit-module", "later.kl"]);
+    p.write(
+        "early.kl",
+        "module early\nexport def before(n: Int): Int = n + 2\n",
+    );
+    p.write(
+        "main.kl",
+        "import early\nimport later\nprintln(before(update(3)))\nprintln(ordered(4))\nprintln(fallback(\"hello\"))\nprintln(fallback(null))\n",
+    );
+    let app = ["main.kl", "-o", "app"];
+    build(&app);
+    let clean = fs::read(p.root.join("app")).unwrap();
+    fs::remove_file(p.root.join("later.kl")).unwrap();
+    let log = build(&app);
+    for name in ["update", "ordered", "fallback"] {
+        assert!(
+            log.contains(&format!("reuse checked function __mod_later__{name}")),
+            "{log}"
+        );
+    }
+    assert!(clean == fs::read(p.root.join("app")).unwrap(), "{log}");
+}
+
+#[test]
+fn pruned_writes_change_only_the_objects_that_consulted_the_name() {
+    let p = Project::new("binding-query");
+    p.write(
+        "metrics.kl",
+        r#"module metrics
+export def fits(row: Int, data: Array<Int>): Boolean = {
+  mutable pos = 0
+  while(pos < row && pos < data.size()) { pos += 1 }
+  row < data.size() && pos == row
+}
+export def independent(value: Int): Int = {
+  mutable result = value
+  while(result < 10) { result += 1 }
+  result
+}
+export def walk(n: Int): Int = {
+  mutable row = 0
+  while(row < n) { row += 1 }
+  row
+}
+"#,
+    );
+    p.write(
+        "main.kl",
+        "import metrics\nprintln(fits(3, Array#new(5, 0)))\nprintln(independent(6))\n",
+    );
+    let build = |args: &[&str]| {
+        let common = [
+            "build",
+            "--target",
+            "linux-x86_64",
+            "--no-cache",
+            "--explain-rebuild",
+        ];
+        let (code, _, log) = p.run(&[&common[..], args].concat());
+        assert_eq!(code, Some(0), "{log}");
+        log
+    };
+    let args = ["main.kl", "-o", "app"];
+    build(&args);
+    let clean = fs::read(p.root.join("app")).unwrap();
+    build(&["--emit-module", "metrics.kl"]);
+    fs::remove_file(p.root.join("metrics.kl")).unwrap();
+    let log = build(&args);
+    assert!(
+        log.contains("reuse native object __mod_metrics__independent")
+            && log.contains("emit native object __mod_metrics__fits"),
+        "{log}"
+    );
+    assert!(clean == fs::read(p.root.join("app")).unwrap(), "{log}");
+}
+
+#[test]
+fn windows_threaded_objects_relocate_the_mutator_tls_index() {
+    let p = Project::new("tls-index");
+    p.write(
+        "totals.kl",
+        r#"module totals
+export def collect(n: Int): Int = {
+  val items: Array<Int> = Array#empty()
+  mutable at = 0
+  while(at < n) { items.push(at)
+    at += 1 }
+  items[n - 1]
+}
+"#,
+    );
+    p.write(
+        "main.kl",
+        "import totals\nthread(() => println(9))\nprintln(collect(10))\n",
+    );
+    let run = |args: &[&str]| {
+        let flags = [
+            "build",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "--no-cache",
+            "--explain-rebuild",
+        ];
+        let (status, _, log) = p.run(&[&flags[..], args].concat());
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    let app = ["main.kl", "-o", "app.exe"];
+    run(&app);
+    let output = p.root.join("app.exe");
+    let clean = fs::read(&output).unwrap();
+    run(&["--emit-module", "totals.kl"]);
+    fs::remove_file(p.root.join("totals.kl")).unwrap();
+    let log = run(&app);
+    assert!(
+        log.contains("reuse native object __mod_totals__collect"),
+        "{log}"
+    );
+    assert!(
+        !log.contains("compile native body __mod_totals__collect"),
+        "{log}"
+    );
+    assert!(clean == fs::read(&output).unwrap());
+    if cfg!(windows) {
+        let result = Command::new(output).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, b"9\n9\n");
+    }
+}
+
+#[test]
+fn collector_conventions_survive_pruning_and_new_thread_users() {
+    let p = Project::new("collector-conventions");
+    let build = |args: &[&str]| {
+        let flags = [
+            "build",
+            "--target",
+            "linux-x86_64",
+            "--no-cache",
+            "--explain-rebuild",
+        ];
+        let (status, _, log) = p.run(&[&flags[..], args].concat());
+        assert_eq!(status, Some(0), "{log}");
+        log
+    };
+    let app = ["main.kl", "-o", "app"];
+    fs::create_dir_all(p.root.join("libs")).unwrap();
+    let mut code = String::from(
+        "module calc\nexport def total(n: Int): Int = {\n mutable sum = 0\n mutable i = 0\n while(i < n){ sum += i\n i += 1 }\n sum\n}\n",
+    );
+    for publisher_has_thread in [false, true] {
+        if publisher_has_thread {
+            code.push_str("def spawn(): Unit = { thread(() => println(45))\n println(0) }\nexport def start(): Unit = spawn()\n");
+        }
+        p.write("calc.kl", &code);
+        p.write(
+            "main.kl",
+            if publisher_has_thread {
+                "import calc\nprintln(total(10))\n"
+            } else {
+                "import calc\nthread(() => println(3))\nprintln(total(10))\n"
+            },
+        );
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "calc.kl", "-o", "libs/calc.klo"]);
+        fs::remove_file(p.root.join("calc.kl")).unwrap();
+        let log = build(&["--module-dir", "libs", "main.kl", "-o", "app"]);
+        assert!(
+            log.contains("reuse native object __mod_calc__total"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("emit native object __mod_calc__total"),
+            "{log}"
+        );
+        assert!(clean == fs::read(p.root.join("app")).unwrap(), "{log}");
+    }
+}
+
+#[test]
+fn precompiled_json_links_the_parser_and_renderer_without_reemission() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("std-json-{target}"));
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        fs::create_dir_all(p.root.join("binary/std")).unwrap();
+        build(&["--emit-module", "std.json", "-o", "binary/std/json.klo"]);
+        p.write("main.kl","import std.json\nval parsed = parse(\"[1.25,true]\")\nprintln(parsed match { case Ok(j) => stringify(j) case Err(msg) => msg })\n");
+        build(&["main.kl", "-o", "app.exe"]);
+        let path = p.root.join("app.exe");
+        let clean = fs::read(&path).unwrap();
+        let log = build(&["--module-dir", "binary", "main.kl", "-o", "app.exe"]);
+        assert!(clean == fs::read(&path).unwrap(), "{target}: {log}");
+        for name in ["parse", "jsonRender", "jsonValue", "jsonString"] {
+            assert!(
+                log.contains(&format!("reuse native object __mod_std_json__{name}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(
+            !log.contains("compile native body __mod_std_json__")
+                && !log.contains("emit native object __mod_std_json__"),
+            "{target}: {log}"
+        );
+        if is_native_host(target) {
+            let output = Command::new(&path).current_dir(&p.root).output().unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                "[1.25,true]"
+            );
+        }
+    }
+}
+
+#[test]
+fn imported_stop_handlers_link_against_the_clients_storage() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("handler-relocation-{target}"));
+        p.write(
+            "main.kl",
+            "import std.signal\nval s = stopSignal()\nprintln(s.isRequested())\n",
+        );
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        build(&app);
+        let file = p.root.join("app.exe");
+        let expected = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir_all(p.root.join("lib/std")).unwrap();
+        let log = build(&["--emit-module", "std.signal", "-o", "lib/std/signal.klo"]);
+        assert!(
+            !log.contains("compile native body __mod_std_signal__stopSignal:"),
+            "{target}: {log}"
+        );
+        let log = build(&["--module-dir", "lib", "main.kl", "-o", "app.exe"]);
+        assert!(log.contains("load module std.signal"), "{target}: {log}");
+        assert!(
+            log.contains("reuse checked function __mod_std_signal__stopSignal"),
+            "{target}: {log}"
+        );
+        assert!(
+            !log.contains("emit native object __mod_std_signal__stopSignal"),
+            "{target}: {log}"
+        );
+        assert!(expected == fs::read(&file).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = Command::new(&file).current_dir(&p.root).output().unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "false");
+        }
+        // The small std.signal wrapper may disappear into the caller.
+        // Make the same operation reachable through a recursive symbol
+        // and require a real object relocation with its source removed.
+        p.write("signals.kl", "module signals\nexport def acquire(n: Int): Long = if(n <= 0) __stopCell() else acquire(n-1)\n");
+        p.write("main.kl", "import signals\nprintln(acquire(3) == 0L)\n");
+        build(&app);
+        let expected = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        build(&["--emit-module", "signals.kl", "-o", "lib/signals.klo"]);
+        fs::remove_file(p.root.join("signals.kl")).unwrap();
+        let log = build(&["--module-dir", "lib", "main.kl", "-o", "app.exe"]);
+        assert!(
+            log.contains("reuse native object __mod_signals__acquire"),
+            "{target}: {log}"
+        );
+        assert!(expected == fs::read(&file).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = Command::new(&file).current_dir(&p.root).output().unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "false");
+        }
+    }
+}
+
+#[test]
+fn a_relocated_thread_keeps_its_parent_frame_and_entry_point() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("spawn-object-{target}"));
+        p.write(
+            "spawn.kl",
+            r#"module spawn
+export def launch(text: String): Unit = {
+  val message = "thread " + text
+  thread(() => println(message))
+}
+"#,
+        );
+        p.write("main.kl", "import spawn\nlaunch(\"ready\")\n");
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.exe"];
+        build(&app);
+        let file = p.root.join("app.exe");
+        let expected = fs::read(&file).unwrap();
+        build(&["--emit-module", "spawn.kl"]);
+        fs::remove_file(p.root.join("spawn.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            log.contains("reuse native object __mod_spawn__launch"),
+            "{target}: {log}"
+        );
+        assert!(expected == fs::read(&file).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = Command::new(&file).current_dir(&p.root).output().unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                "thread ready"
+            );
+        }
+    }
+}
+
+#[test]
+fn intermediate_pair_layouts_relocate_when_importing_a_map_iteration() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("map-pairs-{target}"));
+        let build = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        p.write(
+            "stats.kl",
+            r#"module stats
+export def tally(entries: Map<String, Int>): Int = {
+  mutable n = 0
+  foreach((name, count) in entries) {
+    if(name != "") n = n + count
+  }
+  n
+}
+"#,
+        );
+        p.write(
+            "main.kl",
+            r#"import stats
+val pair = (3, "other")
+println(pair)
+println(tally(%["a": 17, "b": 25]))
+"#,
+        );
+        let app = ["main.kl", "-o", "app.exe"];
+        build(&app);
+        let path = p.root.join("app.exe");
+        let expected = fs::read(&path).unwrap();
+        build(&["--emit-module", "stats.kl"]);
+        fs::remove_file(p.root.join("stats.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            log.contains("reuse native object __mod_stats__tally"),
+            "{target}: {log}"
+        );
+        assert!(expected == fs::read(&path).unwrap(), "{target}: {log}");
+        if is_native_host(target) {
+            let output = Command::new(&path).current_dir(&p.root).output().unwrap();
+            assert!(output.status.success(), "{target}: {output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().lines().last(),
+                Some("42")
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_deferred_operators_and_forward_bindings_keep_their_constraints() {
+    let p = Project::new("delayed-comparison");
+    p.write(
+        "ranks.kl",
+        r#"module ranks
+export record Rank { x: Int }
+export extension (this: Rank) {
+  def compare(o: Rank): Int = this.x - o.x
+  def extract(): Int = identity(this.x)
+}
+def identity(x: 'a): 'a = x
+export def smaller(x: 'a, y: 'a): 'a = if(x < y) x else y
+export def read(): (Rank) => Int = (r) => r.x
+"#,
+    );
+    let source = "import ranks\nval result = smaller(Rank { x = 2 }, Rank { x = 1 })\nprintln(read()(result))\n";
+    let build = |cached: bool| {
+        let mut args = vec!["build", "--target", "linux-x86_64", "--explain-rebuild"];
+        if !cached {
+            args.push("--no-cache");
+        }
+        p.run(&[&args[..], &["main.kl", "-o", "app"]].concat())
+    };
+    p.write("main.kl", source);
+    let (code, _, log) = build(true);
+    assert_eq!(code, Some(0), "{log}");
+    p.write("main.kl", &format!("{source}println(result.extract())\n"));
+    let (code, _, log) = build(true);
+    assert_eq!(code, Some(0), "{log}");
+    for name in ["smaller", "read", "identity"] {
+        assert!(
+            log.contains(&format!("reuse checked function __mod_ranks__{name}")),
+            "{log}"
+        );
+    }
+    let bytes = fs::read(p.root.join("app")).unwrap();
+    let (code, _, log) = build(false);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(bytes == fs::read(p.root.join("app")).unwrap());
+    // The bound on smaller must still be checked when the actual operands
+    // select another type's comparison method.
+    p.write("main.kl", &format!("{source}record Bad {{ n: Int }}\nextension (this: Bad) {{ def compare(x: Bad): String = \"bad\" }}\nprintln(smaller(Bad {{ n = 1 }}, Bad {{ n = 2 }}).n)\n"));
+    let (status, _, error) = build(true);
+    let (fresh, _, diagnostic) = build(false);
+    assert_ne!(status, Some(0), "{error}");
+    assert_eq!(status, fresh);
+    assert_eq!(error.lines().last(), diagnostic.lines().last());
+}
+
+#[test]
+fn checked_operators_follow_the_receiver_not_unrelated_overloads() {
+    for target in ["linux-x86_64", "wasm32-unknown-unknown", "wasm32-wasip1"] {
+        let p = Project::new(&format!("operator-edges-{target}"));
+        p.write(
+            "numbers.kl",
+            "module numbers\nexport def triple(n: Int): Int = n + n + n\n",
+        );
+        p.write("vectors.kl", "module vectors\nexport record V { x: Int }\nexport extension (this: V) { def plus(o: V): V = V { x = this.x + o.x } }\nexport def combine(a: Int, b: Int): Int = {\nval c = V { x = a } + V { x = b }\nc.x\n}\n");
+        p.write(
+            "main.kl",
+            "import numbers\nimport vectors\nimport labels\nprintln(combine(triple(3), label()))\n",
+        );
+        let run = |cached: bool| {
+            let mut args = vec!["build", "--target", target, "--explain-rebuild"];
+            if !cached {
+                args.push("--no-cache");
+            }
+            let (code, _, log) = p.run(&[&args[..], &["main.kl", "-o", "app"]].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            (log, fs::read(p.root.join("app")).unwrap())
+        };
+        p.write("labels.kl", "module labels\nexport def label(): Int = 3\n");
+        run(true);
+        p.write(
+            "labels.kl",
+            "module labels\nexport def label(n: Int = 4): Int = n\n",
+        );
+        let (log, rebuilt) = run(true);
+        for name in ["__mod_numbers__triple", "__mod_vectors__combine"] {
+            assert!(
+                log.contains(&format!("reuse checked function {name}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(rebuilt == run(false).1, "{target}: {log}");
+
+        // Changing the selected method must invalidate the unchanged sum.
+        let source = fs::read_to_string(p.root.join("vectors.kl")).unwrap();
+        p.write(
+            "vectors.kl",
+            &source
+                .replace("plus(o: V)", "plus(o: Int)")
+                .replace("this.x + o.x", "this.x + o"),
+        );
+        let (code, _, error) = p.run(&["build", "--target", target, "main.kl", "-o", "app"]);
+        assert_ne!(code, Some(0), "{target}");
+        let fresh = p.run(&[
+            "build",
+            "--target",
+            target,
+            "--no-cache",
+            "main.kl",
+            "-o",
+            "app",
+        ]);
+        assert_eq!((code, error), (fresh.0, fresh.2), "{target}");
+        assert!(rebuilt == fs::read(p.root.join("app")).unwrap());
+    }
+}
+
+#[test]
+fn predicted_callbacks_and_structural_results_survive_an_unrelated_edit() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("predicted-closures-{target}"));
+        p.write(
+            "main.kl",
+            r#"import std.concurrent
+import std.time
+import labels
+
+val guard = lock()
+val entries = Array#new(2, 4)
+println(guard.hold(() => entries[0] + 4))
+println(guard.hold(() => entries[1] + 5))
+println(formatIso(0L))
+println(caption())
+"#,
+        );
+        let build = |mode: &str| {
+            let (code, _, log) =
+                p.run(&["build", "--target", target, mode, "main.kl", "-o", "app"]);
+            assert_eq!(code, Some(0), "{target}: {log}");
+            (log, fs::read(p.root.join("app")).unwrap())
+        };
+        p.write(
+            "labels.kl",
+            "module labels\nexport def caption(): Int = 1\n",
+        );
+        build("--explain-rebuild");
+        p.write(
+            "labels.kl",
+            "module labels\nexport def caption(n: Int = 2): Int = n\n",
+        );
+        let (log, bytes) = build("--explain-rebuild");
+        for name in [
+            "__method_hold",
+            "__mod_std_time__timeDecompose",
+            "__mod_std_time__formatIso",
+        ] {
+            assert!(
+                log.contains(&format!("reuse native object {name}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(bytes == build("--no-cache").1, "{target}: {log}");
+    }
+}
+
+#[test]
+fn list_operators_import_their_implicit_specializations() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("list-operators-{target}"));
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        p.write("selection.kl", "module selection\nexport def pick(xs: List<Int>, ys: List<Int>, i: Int): Int = {\n  val both = xs + ys\n  both[i]\n}\n");
+        p.write("main.kl", "import selection\nval words = [\"a\"] + [\"b\"]\nprintln(words[1])\nprintln(pick([5, 6], [7, 8], 2))\n");
+        build(&["main.kl", "-o", "app"]);
+        let expected = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "selection.kl"]);
+        fs::remove_file(p.root.join("selection.kl")).unwrap();
+        let log = build(&["main.kl", "-o", "app"]);
+        assert!(
+            log.contains("reuse native object __mod_selection__pick"),
+            "{target}: {log}"
+        );
+        assert!(
+            expected == fs::read(p.root.join("app")).unwrap(),
+            "{target}: {log}"
+        );
+    }
+}
+
+#[test]
+fn standard_list_operations_reuse_native_objects_after_pruning_unused_exports() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("std-list-{target}"));
+        let run = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        fs::create_dir_all(p.root.join("binary/std")).unwrap();
+        run(&["--emit-module", "std.list", "-o", "binary/std/list.klo"]);
+        for suffix in ["", "val optional: Int? = null\nprintln(optional)\n"] {
+            p.write("main.kl", &format!("import std.list\nprintln(sum([3,4,5]))\nprintln(product([6,7]))\nprintln(range(1,5))\nprintln(rangeInclusive(1,5))\n{suffix}"));
+            run(&["main.kl", "-o", "app"]);
+            let clean = fs::read(p.root.join("app")).unwrap();
+            let log = run(&["--module-dir", "binary", "main.kl", "-o", "app"]);
+            assert!(
+                clean == fs::read(p.root.join("app")).unwrap(),
+                "{target}: {log}"
+            );
+            for name in ["sum", "product", "rangeOnto", "rangeInclusive"] {
+                assert!(
+                    log.contains(&format!("reuse native object __mod_std_list__{name}")),
+                    "{target}: {log}"
+                );
+                assert!(
+                    !log.contains(&format!("emit native object __mod_std_list__{name}")),
+                    "{target}: {log}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bundled_modules_select_the_target_and_resolve_only_reachable_host_calls() {
+    for target in ["wasm32-wasip1", "wasm32-unknown-unknown", "web"] {
+        let p = Project::new(&format!("host-relocs-{target}"));
+        fs::create_dir_all(p.root.join("lib/std")).unwrap();
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            p.run(&[&common[..], args].concat())
+        };
+        for module in ["bytes", "concurrent", "image"] {
+            let (status, _, log) = build(&[
+                "--emit-module",
+                &format!("std.{module}"),
+                "-o",
+                &format!("lib/std/{module}.klo"),
+            ]);
+            assert_eq!(status, Some(0), "{log}");
+        }
+        p.write(
+            "main.kl",
+            "import std.bytes\nprintln(bytesOf(\"Klassic\").toList())\n",
+        );
+        let (status, _, log) = build(&["main.kl", "-o", "app.wasm"]);
+        assert_eq!(status, Some(0), "{log}");
+        let path = p.root.join("app.wasm");
+        let clean = fs::read(&path).unwrap();
+        let client = ["--module-dir", "lib", "main.kl", "-o", "app.wasm"];
+        let (status, _, log) = build(&client);
+        assert_eq!(status, Some(0), "{log}");
+        assert!(
+            log.contains("reuse Wasm object __mod_std_bytes__bytesOf"),
+            "{log}"
+        );
+        assert!(clean == fs::read(&path).unwrap());
+        p.write(
+            "main.kl",
+            "import std.bytes\nappendBytes(\"log\",bytesOf(\"x\"))\n",
+        );
+        let (status, _, log) = build(&client);
+        assert_ne!(status, Some(0), "{log}");
+        assert!(
+            log.contains("WebAssembly does not support call to 'FileOutput#append'"),
+            "{log}"
+        );
+        assert!(clean == fs::read(&path).unwrap());
+    }
+}
+
+#[test]
+fn module_values_and_read_only_data_survive_a_different_link_layout() {
+    let repeat = "x += 1\n".repeat(55);
+    let library = format!(
+        r#"module corelib
+val base: Int = 17
+mutable counter: Int = 2
+export {{
+ def greet(n:Int): String = {{
+    mutable x=n
+    {repeat}if(x>0) "Hi!" else "Bonjour"
+ }}
+ def work(n:Int):Int = {{
+    counter += 1
+    (greet(n)).length()+base+counter
+ }}
+}}
+"#
+    );
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("strings-{target}"));
+        p.write("corelib.kl", &library);
+        p.write(
+            "main.kl",
+            "import corelib\nprintln(\"offset\")\nprintln(work(4))\nprintln(work(-100))\n",
+        );
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        build(&app);
+        let clean = fs::read(p.root.join("app.wasm")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            clean == fs::read(p.root.join("app.wasm")).unwrap(),
+            "{target}"
+        );
+        for name in ["base", "counter"] {
+            if target.starts_with("wasm") || target == "web" {
+                assert!(
+                    log.contains(&format!("reuse Wasm initializer __mod_corelib__{name}")),
+                    "{target}: {log}"
+                );
+            }
+            assert!(
+                log.contains(&format!("reuse checked binding __mod_corelib__{name}")),
+                "{target}: {log}"
+            );
+        }
+        let backend = if target.starts_with("wasm") || target == "web" {
+            "Wasm"
+        } else {
+            "native"
+        };
+        assert!(
+            log.contains(&format!("reuse {backend} object __mod_corelib__greet")),
+            "{target}: {log}"
+        );
+    }
+}
+
+#[test]
+fn checked_assignments_require_a_mutable_binding_and_a_compatible_type() {
+    for target in ["linux-x86_64", "wasm32-wasip1"] {
+        let p = Project::new(&format!("binding-{target}"));
+        p.write("main.kl", "import counter\nprintln(next(8))\n");
+        let module = |declaration: &str| {
+            format!(
+                "module counter\n{declaration}\nexport def next(n: Int): Int = {{ state = n\nn }}\n"
+            )
+        };
+        p.write("counter.kl", &module("mutable state: Int = 0"));
+        let args = ["build", "main.kl", "--target", target, "-o", "app"];
+        let (code, _, log) = p.run(&args);
+        assert_eq!(code, Some(0), "{target}: {log}");
+        let good = fs::read(p.root.join("app")).unwrap();
+        for bad in ["val state: Int = 0", "mutable state: String = \"\""] {
+            p.write("counter.kl", &module(bad));
+            let from_cache = p.run(&args);
+            let clean = p.run(&[&args[..], &["--no-cache"]].concat());
+            assert_ne!(clean.0, Some(0));
+            assert_eq!(from_cache, clean, "{target}: {bad}");
+            assert!(good == fs::read(p.root.join("app")).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_library_exports_uncalled_methods_and_default_arguments() {
+    let repeat = "x += 1\n".repeat(55);
+    let source = format!(
+        "module corelib
+export {{
+ record Boxed {{ n: Int }}
+ typeclass Score<a> where {{ score: (a) => Int }}
+ instance Score<Boxed> where {{
+   def score(b: Boxed): Int = {{ mutable x=b.n\n{repeat}x }}
+ }}
+ extension (this: Boxed) {{
+   def twice(): Int = {{ mutable x=this.n\n{repeat}x*2 }}
+ }}
+ def extra(n: Int = 42): Int = n
+}}
+"
+    );
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("uncalled-{target}"));
+        p.write("corelib.kl", &source);
+        // This instance precedes corelib only in the consuming process.
+        p.write(
+            "ahead.kl",
+            "module ahead\nexport {\ntypeclass Tag<a> where { tag: (a) => Int }\ninstance Tag<Int> where { def tag(x: Int): Int = x }\n}\n",
+        );
+        p.write(
+            "main.kl",
+            "import ahead\nimport corelib\nprintln(tag(7))\nval b=Boxed { n=2 }\nprintln(b.twice()+score(b)+extra())\n",
+        );
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        build(&app);
+        let clean = fs::read(p.root.join("app.wasm")).unwrap();
+        let publish = build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            clean == fs::read(p.root.join("app.wasm")).unwrap(),
+            "{target}"
+        );
+        let wasm = target.starts_with("wasm") || target == "web";
+        let backend = if wasm { "Wasm" } else { "native" };
+        for name in [
+            "__ext_Boxed__in_corelib_twice",
+            "klassicSizedInstance__score__in_corelib__for_",
+            "__mod_corelib__extra__default_0",
+        ] {
+            assert!(
+                publish.contains(&format!("emit {backend} object {name}")),
+                "{target}: {publish}"
+            );
+            if wasm || !name.ends_with("default_0") {
+                assert!(
+                    log.contains(&format!("reuse {backend} object {name}")),
+                    "{target}: {log}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_checked_reader_preserves_the_element_type_shared_with_a_module_value() {
+    let source = "module shelf\nval items: Array<a> = Array#empty()\ndef add(x: a): Unit = items.push(x)\nexport def store(n: Int): Unit = add(n)\nexport def first(): Int = items[0]\n";
+    for target in ["linux-x86_64", "wasm32-wasip1", "wasm32-unknown-unknown"] {
+        let p = Project::new(&format!("shared-inference-{target}"));
+        p.write("shelf.kl", source);
+        p.write("main.kl", "import shelf\nstore(3)\nprintln(first())\n");
+        let run = |args: &[&str]| p.run(&[&["build", "--target", target][..], args].concat());
+        let app = ["--explain-rebuild", "main.kl", "-o", "app"];
+        let (status, _, log) = run(&app);
+        assert_eq!(status, Some(0), "{log}");
+        let expected = fs::read(p.root.join("app")).unwrap();
+        let (status, _, log) = run(&["--no-cache", "--emit-module", "shelf.kl"]);
+        assert_eq!(status, Some(0), "{log}");
+        fs::remove_file(p.root.join("shelf.kl")).unwrap();
+        let (status, _, log) = run(&[&["--no-cache"][..], &app].concat());
+        assert_eq!(status, Some(0), "{log}");
+        for name in ["add", "store", "first"] {
+            assert!(
+                log.contains(&format!("reuse checked function __mod_shelf__{name}")),
+                "{log}"
+            );
+        }
+        assert!(expected == fs::read(p.root.join("app")).unwrap(), "{log}");
+        fs::remove_file(p.root.join("shelf.klo")).unwrap();
+        p.write(
+            "shelf.kl",
+            &source.replace("first(): Int", "first(): String"),
+        );
+        let cached = run(&["main.kl", "-o", "app"]);
+        let fresh = run(&["--no-cache", "main.kl", "-o", "app"]);
+        assert_ne!(fresh.0, Some(0));
+        assert_eq!(cached, fresh);
+    }
+}
+
+#[test]
+fn inferred_self_calls_reuse_a_fresh_signature_without_coupling_clients() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-apple-darwin",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("local-recursion-{target}"));
+        p.write(
+            "walk.kl",
+            r#"module walk
+def finish(xs) = if(isEmpty(tail(xs))) head(xs) else finish(tail(xs))
+export def lastNumber(xs: List<Int>): Int = finish(xs)
+export def lastText(xs: List<String>): String = finish(xs)
+"#,
+        );
+        p.write("lead.kl", "module lead\nexport def wrap<a>(x: a): a = x\n");
+        p.write("main.kl","import lead\nimport walk\nprintln(lastNumber([wrap(2) 7]))\nprintln(lastText([wrap(\"one\") \"two\"]))\n");
+        let run = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "out.wasm"];
+        run(&app);
+        let clean = fs::read(p.root.join("out.wasm")).unwrap();
+        run(&["--emit-module", "walk.kl"]);
+        fs::remove_file(p.root.join("walk.kl")).unwrap();
+        let log = run(&app);
+        assert!(
+            log.contains("reuse checked function __mod_walk__finish"),
+            "{target}: {log}"
+        );
+        assert!(
+            clean == fs::read(p.root.join("out.wasm")).unwrap(),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn checked_local_types_are_fresh_across_generic_calls_and_defaults() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("fresh-{target}"));
+        p.write(
+            "selecting.kl",
+            r#"module selecting
+export {
+ def finalValue(xs: List<'a>): 'a = if(isEmpty(tail(xs))) head(xs) else finalValue(tail(xs))
+ def absolute(x:Int):Int = {
+    def invert(n:Int):Int = 0 - n
+    if(x < 0) return invert(x)
+    x
+ }
+ def defaulted(n:Int, offset:Int = 10):Int = {
+    if(n < 0) __fail("negative")
+    n + offset
+ }
+}
+"#,
+        );
+        p.write(
+            "other.kl",
+            "module other\nexport def identity<a>(v:a):a = v\n",
+        );
+        p.write("main.kl","import other\nimport selecting\nprintln(finalValue([identity(1) 2]))\nprintln(finalValue([true false]))\nprintln(defaulted(absolute(-4)))\n");
+        let run = |args: &[&str]| {
+            let flags = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (status, _, log) = p.run(&[&flags[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        run(&app);
+        let file = p.root.join("app.wasm");
+        let clean = fs::read(&file).unwrap();
+        run(&["--emit-module", "selecting.kl"]);
+        fs::remove_file(p.root.join("selecting.kl")).unwrap();
+        let log = run(&app);
+        for f in [
+            "absolute",
+            "defaulted",
+            "defaulted__default_1",
+            "finalValue",
+        ] {
+            assert!(
+                log.lines()
+                    .any(|line| line == format!("reuse checked function __mod_selecting__{f}")),
+                "{target}: {log}"
+            );
+        }
+        assert!(clean == fs::read(&file).unwrap(), "{target}: {log}");
+    }
+}
+
+#[test]
+fn open_rows_rebind_after_loading_an_unrelated_generic() {
+    for target in ["linux-x86_64", "wasm32-wasip1"] {
+        let p = Project::new(&format!("rows-{target}"));
+        p.write(
+            "corelib.kl",
+            "module corelib\nexport def readX(r: record { x: Int, ... }): Int = r.x\n",
+        );
+        p.write(
+            "lead.kl",
+            "module lead\nexport def identity<a>(t: a): a = t\n",
+        );
+        let client = |field: &str| {
+            format!(
+                "import lead\nimport corelib\nprintln(readX(record {{ x: {field}, y: identity(true) }}))\n"
+            )
+        };
+        p.write("main.kl", &client("42"));
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            log.contains("reuse checked function __mod_corelib__readX"),
+            "{log}"
+        );
+        assert!(clean == fs::read(p.root.join("app")).unwrap(), "{target}");
+        if target.starts_with("wasm") {
+            assert!(
+                log.contains("reuse Wasm object __mod_corelib__readX"),
+                "{log}"
+            );
+        }
+        p.write("main.kl", &client("false"));
+        let (code, _, log) = p.run(&[
+            "build",
+            "--target",
+            target,
+            "--no-cache",
+            "main.kl",
+            "-o",
+            "app",
+        ]);
+        assert_ne!(code, Some(0), "{log}");
+        assert!(log.contains("Boolean") && log.contains("Int"), "{log}");
+    }
+}
+
+#[test]
+fn linked_record_allocations_share_gc_helpers_with_other_modules() {
+    let repeat = "x += 1\n".repeat(55);
+    let source = format!(
+        "module corelib
+export {{
+ record Packet {{ code:Int; label:String }}
+ def packet(n:Int):Packet = {{
+    mutable x=n
+    {repeat} Packet {{ code=x; label=\"done\" }}
+ }}
+}}
+"
+    );
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let p = Project::new(&format!("record-alloc-{target}"));
+        p.write("corelib.kl", &source);
+        p.write("main.kl","import corelib\nval prefix=[\"before\", \"more\"]\nprintln(prefix)\nval item=packet(5)\nprintln(item.label)\nprintln(item.code)\n");
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--explain-rebuild",
+            ];
+            let (code, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(code, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app"];
+        build(&app);
+        let clean = fs::read(p.root.join("app")).unwrap();
+        build(&["--emit-module", "corelib.kl"]);
+        fs::remove_file(p.root.join("corelib.kl")).unwrap();
+        let log = build(&app);
+        assert!(
+            log.contains("reuse native object __mod_corelib__packet"),
+            "{target}: {log}"
+        );
+        assert!(clean == fs::read(p.root.join("app")).unwrap(), "{target}");
+    }
+}
+
+#[test]
+fn closure_sets_and_specialized_runtime_calls_relocate_as_a_unit() {
+    for target in [
+        "linux-x86_64",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        for (case, source, expected_symbol) in [
+            (
+                "arrays",
+                include_str!("native-programs/arrays_of_functions.kl"),
+                "klassicArrayPush",
+            ),
+            (
+                "records",
+                include_str!("native-programs/records_of_functions.kl"),
+                "__mod_corpus__call#",
+            ),
+            (
+                "workers",
+                include_str!("native-programs/thread_mutables.kl"),
+                "__mod_corpus__named",
+            ),
+        ] {
+            let p = Project::new(&format!("callbacks-{case}-{target}"));
+            p.write(
+                "corpus.kl",
+                &format!("module corpus\n{}\nexport def smoke(): Int = 9\n", source),
+            );
+            p.write("main.kl", "import corpus\nprintln(smoke())\n");
+            let build = |args: &[&str]| {
+                let flags = [
+                    "build",
+                    "--jobs",
+                    "1",
+                    "--target",
+                    target,
+                    "--no-cache",
+                    "--explain-rebuild",
+                ];
+                let (code, _, log) = p.run(&[&flags[..], args].concat());
+                assert_eq!(code, Some(0), "{case} {target}: {log}");
+                log
+            };
+            let app = ["main.kl", "-o", "app"];
+            build(&app);
+            let expected = fs::read(p.root.join("app")).unwrap();
+            build(&["--emit-module", "corpus.kl"]);
+            fs::remove_file(p.root.join("corpus.kl")).unwrap();
+            fs::remove_file(p.root.join("app")).unwrap();
+            let log = build(&app);
+            assert!(
+                log.contains(&format!("reuse native object {expected_symbol}")),
+                "{case} {target}: {log}"
+            );
+            assert!(
+                log.contains(if case == "workers" {
+                    "reuse native object __mod_corpus__until"
+                } else {
+                    "reuse native object $closure"
+                }),
+                "{case} {target}: {log}"
+            );
+            assert!(
+                !log.contains("plan native compile ")
+                    && !log.contains("compile native body ")
+                    && !log.contains("emit native object "),
+                "{case} {target}: {log}"
+            );
+            assert!(
+                expected == fs::read(p.root.join("app")).unwrap(),
+                "{target}"
+            );
+        }
     }
 }

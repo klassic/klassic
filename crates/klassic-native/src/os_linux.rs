@@ -13,6 +13,7 @@
 //!   Threads, mutexes and condition variables are made of `clone` and `futex`.
 
 use super::Assembler;
+use crate::machine::LinuxRoutine;
 use crate::machine::*;
 use crate::macho::ImportSymbol;
 
@@ -95,7 +96,7 @@ fn number_of(call: OsCall) -> u64 {
 /// called.
 #[derive(Default)]
 pub(super) struct Library {
-    routines: Vec<(ImportSymbol, Label)>,
+    pub(super) routines: Vec<(LinuxRoutine, Label)>,
 }
 
 impl Assembler {
@@ -236,12 +237,31 @@ impl Assembler {
 
     /// Call the routine that stands for a library function.
     pub(super) fn linux_call_library(&mut self, symbol: ImportSymbol) {
-        let routine = self.linux_library_routine(symbol);
+        let routine = self.linux_library_routine(match symbol {
+            ImportSymbol::ClockGettime => LinuxRoutine::ClockGettime,
+            ImportSymbol::SchedYield => LinuxRoutine::SchedYield,
+            ImportSymbol::Getcwd => LinuxRoutine::Getcwd,
+            ImportSymbol::Usleep => LinuxRoutine::Usleep,
+            ImportSymbol::SysctlByName => LinuxRoutine::SysctlByName,
+            ImportSymbol::PthreadCreate => LinuxRoutine::PthreadCreate,
+            ImportSymbol::PthreadMutexLock => LinuxRoutine::PthreadMutexLock,
+            ImportSymbol::PthreadMutexUnlock => LinuxRoutine::PthreadMutexUnlock,
+            ImportSymbol::PthreadCondWait => LinuxRoutine::PthreadCondWait,
+            ImportSymbol::PthreadCondBroadcast => LinuxRoutine::PthreadCondBroadcast,
+            ImportSymbol::PthreadDetach => LinuxRoutine::PthreadDetach,
+            ImportSymbol::PthreadAttrInit => LinuxRoutine::PthreadAttrInit,
+            ImportSymbol::PthreadAttrSetStackSize => LinuxRoutine::PthreadAttrSetStackSize,
+            ImportSymbol::PthreadMutexInit => LinuxRoutine::PthreadMutexInit,
+            ImportSymbol::PthreadMutexDestroy => LinuxRoutine::PthreadMutexDestroy,
+            ImportSymbol::PthreadCondInit => LinuxRoutine::PthreadCondInit,
+            ImportSymbol::PthreadCondDestroy => LinuxRoutine::PthreadCondDestroy,
+            other => unreachable!("no program calls {} on Linux", other.name()),
+        });
         self.branch(routine, BranchKind::Link);
         self.bt_pending = false;
     }
 
-    fn linux_library_routine(&mut self, symbol: ImportSymbol) -> Label {
+    pub(super) fn linux_library_routine(&mut self, symbol: LinuxRoutine) -> Label {
         let routines = &self.linux_library.routines;
         if let Some(&(_, label)) = routines.iter().find(|(known, _)| *known == symbol) {
             return label;
@@ -263,38 +283,37 @@ impl Assembler {
 
     /// One routine with the C library's signature: arguments in x0.., result
     /// in x0, and only x0-x17 and the flags changed.
-    fn linux_emit_routine(&mut self, symbol: ImportSymbol) {
+    fn linux_emit_routine(&mut self, symbol: LinuxRoutine) {
         match symbol {
-            ImportSymbol::ClockGettime => {
+            LinuxRoutine::ClockGettime => {
                 self.linux_call(number::CLOCK_GETTIME);
                 self.ret();
             }
-            ImportSymbol::SchedYield => {
+            LinuxRoutine::SchedYield => {
                 self.linux_call(number::SCHED_YIELD);
                 self.ret();
             }
-            ImportSymbol::Getcwd => self.linux_emit_getcwd(),
-            ImportSymbol::Usleep => self.linux_emit_usleep(),
-            ImportSymbol::SysctlByName => self.linux_emit_processor_count(),
-            ImportSymbol::PthreadCreate => self.linux_emit_thread_create(),
-            ImportSymbol::PthreadMutexLock => self.linux_emit_lock(),
-            ImportSymbol::PthreadMutexUnlock => self.linux_emit_unlock(),
-            ImportSymbol::PthreadCondWait => self.linux_emit_wait(),
-            ImportSymbol::PthreadCondBroadcast => self.linux_emit_broadcast(),
+            LinuxRoutine::Getcwd => self.linux_emit_getcwd(),
+            LinuxRoutine::Usleep => self.linux_emit_usleep(),
+            LinuxRoutine::SysctlByName => self.linux_emit_processor_count(),
+            LinuxRoutine::PthreadCreate => self.linux_emit_thread_create(),
+            LinuxRoutine::PthreadMutexLock => self.linux_emit_lock(),
+            LinuxRoutine::PthreadMutexUnlock => self.linux_emit_unlock(),
+            LinuxRoutine::PthreadCondWait => self.linux_emit_wait(),
+            LinuxRoutine::PthreadCondBroadcast => self.linux_emit_broadcast(),
             // A thread gives its own memory back, its stack always has the
             // size asked for, and a mutex or condition of zeros is ready to
             // use.
-            ImportSymbol::PthreadDetach
-            | ImportSymbol::PthreadAttrInit
-            | ImportSymbol::PthreadAttrSetStackSize
-            | ImportSymbol::PthreadMutexInit
-            | ImportSymbol::PthreadMutexDestroy
-            | ImportSymbol::PthreadCondInit
-            | ImportSymbol::PthreadCondDestroy => {
+            LinuxRoutine::PthreadDetach
+            | LinuxRoutine::PthreadAttrInit
+            | LinuxRoutine::PthreadAttrSetStackSize
+            | LinuxRoutine::PthreadMutexInit
+            | LinuxRoutine::PthreadMutexDestroy
+            | LinuxRoutine::PthreadCondInit
+            | LinuxRoutine::PthreadCondDestroy => {
                 self.mov_imm64(Reg::X0, 0);
                 self.ret();
             }
-            other => unreachable!("no program calls {} on Linux", other.name()),
         }
     }
 
@@ -485,8 +504,8 @@ impl Assembler {
     /// (condition, mutex). May return without a broadcast, like any
     /// condition variable.
     fn linux_emit_wait(&mut self) {
-        let lock = self.linux_library_routine(ImportSymbol::PthreadMutexLock);
-        let unlock = self.linux_library_routine(ImportSymbol::PthreadMutexUnlock);
+        let lock = self.linux_library_routine(LinuxRoutine::PthreadMutexLock);
+        let unlock = self.linux_library_routine(LinuxRoutine::PthreadMutexUnlock);
         self.push_frame_record();
         self.ldr_imm32(Reg::X2, Reg::X0, 0);
         for reg in [Reg::X1, Reg::X0, Reg::X2] {

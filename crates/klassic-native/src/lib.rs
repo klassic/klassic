@@ -119,7 +119,7 @@ pub enum GcLargePages {
     Required,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum NativeTarget {
     #[default]
     LinuxX86_64,
@@ -626,6 +626,14 @@ pub fn compile_source_to_elf(
 }
 
 mod artifacts;
+mod dependency_graph;
+pub use dependency_graph::DependencyGraph;
+mod library;
+/// Build-time identity of the compiler sources, runtime and bundled library.
+/// Shared by published modules and the disposable project cache.
+pub const COMPILER_ABI: &str = env!("KLASSIC_ABI");
+pub use interface::{Declaration as ModuleDeclaration, Interface as ModuleInterface};
+pub use library::{CompiledModule, LibraryStore, ModuleMetadata};
 mod interface;
 pub use artifacts::{BuildSession, ModuleStore};
 mod arguments;
@@ -773,23 +781,50 @@ pub fn compile_source_with_prelude_for_target(
 }
 
 /// The program, its modules, and what they import from the standard library.
-fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec<&'a str> {
+fn texts_of_program<'a>(
+    program: ProgramTexts<'a>,
+    taken: &[TakenModule],
+    target: NativeTarget,
+    wasm: Option<WasmTarget>,
+) -> Vec<&'a str> {
+    // Discover helpers in exactly the implementation that gets compiled.
+    // In particular the browser GUI does not use native drawing routines.
+    let implementation = |path: &str| target_library_text(path, target, wasm, None).ok();
     let mut texts = vec![program.user];
     texts.extend(program.modules.iter().map(|module| module.source.as_str()));
     texts.extend(
         taken
             .iter()
-            .filter_map(|taken| stdlib_module_source(taken.module)),
+            .filter(|taken| {
+                program
+                    .session
+                    .store
+                    .is_none_or(|s| s.module_ir(taken.module).is_none())
+            })
+            .filter_map(|taken| implementation(taken.module)),
     );
     let mut seen = HashSet::default();
     let mut next = 0;
+    let mut imports = program
+        .session
+        .store
+        .map_or(&[][..], ModuleStore::library_imports);
     while next < texts.len() {
-        for (path, _) in klassic_syntax::module_paths(texts[next]).imports {
+        let source = klassic_syntax::module_paths(texts[next]);
+        for module in source
+            .imports
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .chain(imports.iter().map(String::as_str))
+        {
             // `std.math.sin` names a member of `std.math`.
-            let module = path.as_str();
             let outer = module.rsplit_once('.').map_or("", |(outer, _)| outer);
             for path in [module, outer] {
-                if let Some(source) = stdlib_module_source(path)
+                if program
+                    .session
+                    .store
+                    .is_none_or(|s| s.module_ir(path).is_none())
+                    && let Some(source) = implementation(path)
                     && !seen.contains(path)
                 {
                     seen.insert(path.to_owned());
@@ -797,6 +832,7 @@ fn texts_of_program<'a>(program: ProgramTexts<'a>, taken: &[TakenModule]) -> Vec
                 }
             }
         }
+        imports = &[];
         next += 1;
     }
     texts
@@ -813,7 +849,12 @@ struct ProgramTexts<'a> {
 }
 
 /// The text the compiler works on, and where the user's program is in it.
-fn bundle(program: ProgramTexts<'_>, taken: &[TakenModule]) -> (SourceFile, UserSourceView) {
+fn bundle(
+    program: ProgramTexts<'_>,
+    taken: &[TakenModule],
+    target: NativeTarget,
+    wasm: Option<WasmTarget>,
+) -> (SourceFile, UserSourceView) {
     let ProgramTexts {
         name,
         prelude: prelude_text,
@@ -831,11 +872,15 @@ fn bundle(program: ProgramTexts<'_>, taken: &[TakenModule]) -> (SourceFile, User
     }
     // Builtins with no hand-emitted lowering, written in Klassic instead.
     bundled.push_str(builtin_helpers::HELPERS);
-    let texts = texts_of_program(program, taken);
-    if texts.iter().any(|text| builtin_helpers::uses_math(text)) {
+    let texts = texts_of_program(program, taken, target, wasm);
+    let helpers = program
+        .session
+        .store
+        .map_or((false, false), ModuleStore::library_helpers);
+    if helpers.0 || texts.iter().any(|text| builtin_helpers::uses_math(text)) {
         bundled.push_str(builtin_helpers::MATH_HELPERS);
     }
-    if texts.iter().any(|text| builtin_helpers::uses_matches(text)) {
+    if helpers.1 || texts.iter().any(|text| builtin_helpers::uses_matches(text)) {
         bundled.push_str(builtin_helpers::MATCHES_HELPER);
     }
     if !prelude_text.ends_with('\n') {
@@ -1292,10 +1337,10 @@ fn resolve_names(
             module.parsed = Err(error);
         }
     }
-    local_types::lift_local_types(&mut expr);
+    local_types::lift_local_types(&mut expr, 0);
     for module in &mut modules {
         if let Ok(parsed) = &mut module.parsed {
-            local_types::lift_local_types(parsed);
+            local_types::lift_local_types(parsed, module.base);
         }
     }
     let expr = rewrite_expression(expr);
@@ -1346,7 +1391,7 @@ fn compile_internal(
     let mut skims = true;
     let mut parsed = None;
     loop {
-        let (source, view) = bundle(program, &taken);
+        let (source, view) = bundle(program, &taken, config.target, config.wasm);
         let mut found = Vec::new();
         let mut attempt = Attempt {
             session: BuildSession {
@@ -1499,16 +1544,100 @@ fn compile_new_program(
     } else {
         expr
     };
-    let checked =
-        CheckedProgram::check_written_in(expr, attempt.session.store, attempt.session.explain)
-            .map_err(|failed| {
-                NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1)
-            })?;
+    let mut published_methods = Vec::new();
+    let mut roots = Vec::new();
+    if let Some(store) = attempt.session.store
+        && let Some(output) = store.publishing()
+        && let Expr::Block { expressions, .. } = &expr
+    {
+        roots.extend_from_slice(store.roots());
+        for item in expressions {
+            let Some((source, _)) = user_view.origin(item.span().start) else {
+                continue;
+            };
+            let file = source.name();
+            if file != output
+                && file
+                    .strip_prefix("<stdlib ")
+                    .and_then(|n| n.strip_suffix('>'))
+                    != Some(output)
+            {
+                continue;
+            }
+            match item {
+                Expr::ExtensionDeclaration {
+                    private_to: None,
+                    methods,
+                    ..
+                }
+                | Expr::InstanceDeclaration {
+                    private_to: None,
+                    methods,
+                    ..
+                } => {
+                    published_methods.extend(methods.iter().map(Expr::span));
+                }
+                Expr::DefDecl { name, .. } if klassic_syntax::is_default_name(name) => {
+                    roots.push(name.clone())
+                }
+                _ => {}
+            }
+            if matches!(
+                item,
+                Expr::InstanceDeclaration { .. } | Expr::ExtensionDeclaration { .. }
+            ) {
+                store.own_symbol(file, &format!("methods@{}", item.span().start));
+            }
+        }
+    }
+    let publication = attempt.session.publication;
+    let owner_offset = |span: klassic_span::Span| {
+        let (source, offset) = user_view.origin(span.start)?;
+        let name = source.name();
+        let name = name
+            .strip_prefix("<stdlib ")
+            .and_then(|n| n.strip_suffix('>'))
+            .unwrap_or(name);
+        publication.filter(|p| p.path == name).map(|p| (p, offset))
+    };
+    let owned = |span| owner_offset(span).is_some();
+    let visible = |span| owner_offset(span).is_some_and(|(p, offset)| p.visible.contains(&offset));
+    let mut imported = Vec::new();
+    let mut own_base = 0;
+    for (path, base) in user_view.module_bases() {
+        if publication.is_some_and(|p| p.path == path) {
+            own_base = base;
+        } else if let Some(bytes) = attempt.session.store.and_then(|s| s.checked_unit(path)) {
+            imported.push((path, base, bytes));
+        }
+    }
+    let publish = |types, body| {
+        if let Some(p) = publication {
+            *p.types.lock().unwrap() = Some((types, own_base, body));
+        }
+    };
+    let output = publication.map(|p| klassic_types::PublicTypes {
+        path: &p.path,
+        prefix: &p.prefix,
+        owned: &owned,
+        visible: &visible,
+        publish: &publish,
+    });
+    let checked = CheckedProgram::check_unit(
+        expr,
+        attempt.session.store,
+        attempt.session.explain,
+        output,
+        imported,
+    )
+    .map_err(|failed| NativeCompileError::with_view(source.clone(), user_view.clone(), failed.1))?;
     let phase = attempt.session.measure("type check", phase);
     attempt.skimmed = false;
     let expr = lower_checked(
         checked,
         prelude_offset,
+        &roots,
+        &published_methods,
         ProofConfig {
             deny_trust: config.deny_trust,
             warn_trust: config.warn_trust,
@@ -1517,6 +1646,19 @@ fn compile_new_program(
     .map_err(|diagnostic| {
         NativeCompileError::with_view(source.clone(), user_view.clone(), diagnostic)
     })?;
+    // Lowering assigns extension and type-class methods their own symbols.
+    // Their source origin determines which module owns the generated code.
+    if let Some(store) = attempt.session.store
+        && let Expr::Block { expressions, .. } = &expr
+    {
+        for item in expressions {
+            if let Expr::DefDecl { name, body, .. } = item
+                && let Some((file, _)) = user_view.origin(body.span().start)
+            {
+                store.own_symbol(file.name(), name);
+            }
+        }
+    }
     let program = ProgramSource {
         source: source.clone(),
         user_view: Some(user_view.clone()),
@@ -1544,12 +1686,14 @@ fn compile_new_program(
 fn lower_checked(
     mut checked: CheckedProgram,
     prelude_offset: usize,
+    roots: &[String],
+    published_methods: &[Span],
     proofs: ProofConfig,
 ) -> Result<Expr, Diagnostic> {
-    reachable::keep_reachable(&mut checked, prelude_offset);
+    reachable::keep_reachable(&mut checked, prelude_offset, roots, published_methods);
     // What it cannot say in other words is left to the generator to refuse.
     if let Some(shared) = late_bindings::share_late(checked.expr())
-        && let Ok(again) = CheckedProgram::check_written(shared)
+        && let Ok(again) = checked.lowering_inputs().check(shared)
     {
         checked = again;
     }
@@ -1557,7 +1701,7 @@ fn lower_checked(
     // the backends cannot expand them at each call site. The sized numeric
     // types are then expressed through `Int` and `Double`, which is all the
     // backends know.
-    let expr = monomorphize::specialize_and_lower_numerics(checked)?;
+    let expr = monomorphize::specialize_and_lower_numerics(checked, published_methods)?;
     let expr = builtin_helpers::lower_builtin_helpers(expr);
     let expr = desugar_extensions(expr);
     analyze_proofs(&expr, proofs)?;
@@ -1596,10 +1740,86 @@ fn emit_native(
 /// method declared on multiple types) are left to native's existing
 /// method dispatch, which will emit a `not supported yet` diagnostic
 /// for cases the static analyser can't reduce on its own.
-/// Whether a `std.*` module can be inlined into a native build. The
-/// ADT-based modules (`std.option` / `std.result`) lean on generic
-/// enums, which native codegen does not support, so their imports keep
-/// the existing rejection instead of being inlined.
+/// Select the same composed implementation for a standalone library and a
+/// source import. In particular the host need not be the compilation target.
+pub fn standard_module(path: &str, config: NativeCompilerConfig) -> Result<String, &'static str> {
+    target_library(path, config.target, config.wasm, None)
+}
+
+fn target_library(
+    path: &str,
+    target: NativeTarget,
+    wasm: Option<WasmTarget>,
+    binary: Option<&str>,
+) -> Result<String, &'static str> {
+    /// The library that `std.sqlite` names. Windows and macOS have the same
+    /// one by names of their own.
+    const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
+    let source = target_library_text(path, target, wasm, binary)?;
+    Ok(match (path, target) {
+        ("std.sqlite", NativeTarget::WindowsX86_64) => {
+            source.replace(SQLITE_ON_LINUX, "winsqlite3.dll")
+        }
+        ("std.sqlite", NativeTarget::MacosAarch64) => {
+            source.replace(SQLITE_ON_LINUX, "/usr/lib/libsqlite3.dylib")
+        }
+        _ => source.to_string(),
+    })
+}
+fn target_library_text<'a>(
+    path: &str,
+    target: NativeTarget,
+    wasm: Option<WasmTarget>,
+    binary: Option<&'a str>,
+) -> Result<&'a str, &'static str> {
+    // Select the target's implementation, including when cross-compiling.
+    let source = match (path, target) {
+        ("std.concurrent", _) if binary.is_none() && wasm.is_some() => {
+            include_str!("../../../stdlib/std/concurrent/wasm.kl")
+        }
+        ("std.gui", _)
+            if binary.is_none() && matches!(wasm, Some(WasmTarget::Core | WasmTarget::Web)) =>
+        {
+            include_str!("../../../stdlib/std/gui/browser.kl")
+        }
+        ("std.gui", _) if wasm == Some(WasmTarget::Wasi) => {
+            return Err("std.gui requires a browser or native window system");
+        }
+        ("std.browser", _) if !matches!(wasm, Some(WasmTarget::Core | WasmTarget::Web)) => {
+            return Err(NEEDS_BROWSER);
+        }
+        _ if binary.is_some() => binary.unwrap(),
+        ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => STD_GUI_GTK_SOURCE,
+        ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
+        ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
+        ("std.dns", NativeTarget::WindowsX86_64) => STD_DNS_WINDOWS_SOURCE,
+        ("std.dns", _) => STD_DNS_UNIX_SOURCE,
+        ("std.parallel", NativeTarget::WindowsX86_64) => STD_PARALLEL_WINDOWS_SOURCE,
+        ("std.parallel", NativeTarget::MacosAarch64) => STD_PARALLEL_MACOS_SOURCE,
+        ("std.parallel", _) => STD_PARALLEL_LINUX_SOURCE,
+        ("std.file", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
+            STD_FILE_LINUX_SOURCE
+        }
+        ("std.file", NativeTarget::WindowsX86_64) => STD_FILE_WINDOWS_SOURCE,
+        ("std.file", NativeTarget::MacosAarch64) => STD_FILE_MACOS_SOURCE,
+        ("std.font", NativeTarget::WindowsX86_64) => STD_FONT_WIN32_SOURCE,
+        ("std.font", NativeTarget::MacosAarch64) => STD_FONT_MACOS_SOURCE,
+        ("std.font", _) => STD_FONT_LINUX_SOURCE,
+        ("std.windows", NativeTarget::WindowsX86_64) => STD_WINDOWS_WIN32_SOURCE,
+        ("std.windows", _) => STD_WINDOWS_UNIX_SOURCE,
+        ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => STD_NET_LINUX_SOURCE,
+        ("std.net", NativeTarget::WindowsX86_64) => STD_NET_WINDOWS_SOURCE,
+        ("std.net", NativeTarget::MacosAarch64) => STD_NET_MACOS_SOURCE,
+        ("std.terminal", NativeTarget::WindowsX86_64) => STD_TERMINAL_WINDOWS_SOURCE,
+        ("std.terminal", NativeTarget::MacosAarch64) => STD_TERMINAL_MACOS_SOURCE,
+        ("std.terminal", _) => STD_TERMINAL_LINUX_SOURCE,
+        ("std.tls", NativeTarget::WindowsX86_64) => STD_TLS_WINDOWS_SOURCE,
+        ("std.tls", _) => STD_TLS_UNIX_SOURCE,
+        _ => stdlib_module_source(path).ok_or("unknown standard module")?,
+    };
+    Ok(source)
+}
+
 fn stdlib_module_is_inlinable(path: &str) -> bool {
     STDLIB_MODULES.iter().any(|module| module.path == path)
 }
@@ -1685,7 +1905,7 @@ fn module_own_names(parsed: &Expr) -> Vec<String> {
         single => std::slice::from_ref(single),
     };
     names.extend(items.iter().filter_map(|item| match item {
-        Expr::VarDecl { name, .. } => Some(name.clone()),
+        Expr::VarDecl { name, .. } | Expr::CompiledBinding { name, .. } => Some(name.clone()),
         _ => None,
     }));
     names
@@ -1751,7 +1971,9 @@ fn module_free_def_names(parsed: &Expr) -> Vec<String> {
 fn module_member_names(path: &str, parsed: &Expr) -> Vec<String> {
     fn collect(expr: &Expr, out: &mut Vec<String>) {
         match expr {
-            Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => out.push(name.clone()),
+            Expr::DefDecl { name, .. }
+            | Expr::VarDecl { name, .. }
+            | Expr::CompiledBinding { name, .. } => out.push(name.clone()),
             Expr::AxiomDeclaration { name, .. } | Expr::TheoremDeclaration { name, .. } => {
                 out.push(name.to_string())
             }
@@ -2147,6 +2369,11 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
                 span,
             }
         }
+        Expr::CompiledBinding { name, header, span } => Expr::CompiledBinding {
+            name: scope.own.get(&name).cloned().unwrap_or(name),
+            header,
+            span,
+        },
         Expr::DefDecl {
             name,
             details,
@@ -2154,6 +2381,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated: _,
                 test,
                 type_params,
@@ -2175,6 +2403,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             Expr::DefDecl {
                 name: mangled,
                 details: Box::new(DefDetails {
+                    evidence_owner,
                     deprecated: None,
                     test,
                     type_params,
@@ -2438,6 +2667,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
 /// method's params are local to the body.
 fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_name: &str) -> Expr {
     match method {
+        Expr::CompiledBinding { .. } => method,
         Expr::DefDecl {
             name,
             details,
@@ -2445,6 +2675,7 @@ fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_na
             span,
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated: _,
                 test,
                 type_params,
@@ -2463,6 +2694,7 @@ fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_na
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    evidence_owner,
                     deprecated: None,
                     test,
                     type_params,
@@ -2668,69 +2900,9 @@ fn inline_module_imports(
                 .min_by_key(|span| span.start)
                 .unwrap_or_else(|| expr.span())
         };
-        /// The library that `std.sqlite` names. Windows and macOS have the same
-        /// one by names of their own.
-        const SQLITE_ON_LINUX: &str = "libsqlite3.so.0";
-        // Select the target's implementation, including when cross-compiling.
-        let source = match (path.as_str(), target) {
-            ("std.concurrent", _) if session.wasm.is_some() => {
-                include_str!("../../../stdlib/std/concurrent/wasm.kl")
-            }
-            ("std.gui", _) if matches!(session.wasm, Some(WasmTarget::Core | WasmTarget::Web)) => {
-                include_str!("../../../stdlib/std/gui/browser.kl")
-            }
-            ("std.gui", _) if session.wasm == Some(WasmTarget::Wasi) => {
-                return Err(Diagnostic::compile(
-                    import_span(),
-                    "std.gui requires a browser or native window system",
-                ));
-            }
-            ("std.browser", _)
-                if !matches!(session.wasm, Some(WasmTarget::Core | WasmTarget::Web)) =>
-            {
-                return Err(Diagnostic::compile(import_span(), NEEDS_BROWSER));
-            }
-            ("std.gui", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
-                STD_GUI_GTK_SOURCE
-            }
-            ("std.gui", NativeTarget::WindowsX86_64) => STD_GUI_WIN32_SOURCE,
-            ("std.gui", NativeTarget::MacosAarch64) => STD_GUI_APPKIT_SOURCE,
-            ("std.dns", NativeTarget::WindowsX86_64) => STD_DNS_WINDOWS_SOURCE,
-            ("std.dns", _) => STD_DNS_UNIX_SOURCE,
-            ("std.parallel", NativeTarget::WindowsX86_64) => STD_PARALLEL_WINDOWS_SOURCE,
-            ("std.parallel", NativeTarget::MacosAarch64) => STD_PARALLEL_MACOS_SOURCE,
-            ("std.parallel", _) => STD_PARALLEL_LINUX_SOURCE,
-            ("std.file", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
-                STD_FILE_LINUX_SOURCE
-            }
-            ("std.file", NativeTarget::WindowsX86_64) => STD_FILE_WINDOWS_SOURCE,
-            ("std.file", NativeTarget::MacosAarch64) => STD_FILE_MACOS_SOURCE,
-            ("std.font", NativeTarget::WindowsX86_64) => STD_FONT_WIN32_SOURCE,
-            ("std.font", NativeTarget::MacosAarch64) => STD_FONT_MACOS_SOURCE,
-            ("std.font", _) => STD_FONT_LINUX_SOURCE,
-            ("std.windows", NativeTarget::WindowsX86_64) => STD_WINDOWS_WIN32_SOURCE,
-            ("std.windows", _) => STD_WINDOWS_UNIX_SOURCE,
-            ("std.net", NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64) => {
-                STD_NET_LINUX_SOURCE
-            }
-            ("std.net", NativeTarget::WindowsX86_64) => STD_NET_WINDOWS_SOURCE,
-            ("std.net", NativeTarget::MacosAarch64) => STD_NET_MACOS_SOURCE,
-            ("std.terminal", NativeTarget::WindowsX86_64) => STD_TERMINAL_WINDOWS_SOURCE,
-            ("std.terminal", NativeTarget::MacosAarch64) => STD_TERMINAL_MACOS_SOURCE,
-            ("std.terminal", _) => STD_TERMINAL_LINUX_SOURCE,
-            ("std.tls", NativeTarget::WindowsX86_64) => STD_TLS_WINDOWS_SOURCE,
-            ("std.tls", _) => STD_TLS_UNIX_SOURCE,
-            _ => stdlib_module_source(&path).expect("inlinable module has a source"),
-        };
-        let source = match (path.as_str(), target) {
-            ("std.sqlite", NativeTarget::WindowsX86_64) => {
-                source.replace(SQLITE_ON_LINUX, "winsqlite3.dll")
-            }
-            ("std.sqlite", NativeTarget::MacosAarch64) => {
-                source.replace(SQLITE_ON_LINUX, "/usr/lib/libsqlite3.dylib")
-            }
-            _ => source.to_string(),
-        };
+        let binary = session.store.and_then(|s| s.library_locations(&path));
+        let source = target_library(&path, target, session.wasm, binary)
+            .map_err(|message| Diagnostic::compile(import_span(), message))?;
         let file = SourceFile::new(format!("<stdlib {path}>"), source);
         // Spans of a module follow those of everything before it.
         let base = view.add_module(file.clone());
@@ -2738,7 +2910,7 @@ fn inline_module_imports(
         if let Some(api) = api {
             interfaces.insert(path.clone(), api);
         }
-        session.report(file.name(), hit);
+        session.report(if binary.is_some() { &path } else { file.name() }, hit);
         let parsed = prepare(tree?, base, view)?;
         let mut own = Vec::new();
         collect_inlinable_imports(&parsed, &user_paths, &mut own);
@@ -2845,8 +3017,13 @@ fn inline_module_imports(
         // Above a variable, and in its own value, its name still means what is
         // imported or built in.
         let mut variables = HashMap::default();
+        let functions: HashSet<_> = declarations
+            .iter()
+            .filter_map(|e| e.function_header().map(|(name, _)| name))
+            .collect();
         for decl in &declarations {
             if let Expr::VarDecl { name, .. } = decl
+                && !functions.contains(name)
                 && (scope.imported.contains_key(name) || builtins.contains(name))
                 && let Some(mangled) = scope.own.remove(name)
             {
@@ -3199,6 +3376,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated,
                 test,
                 type_params,
@@ -3210,6 +3388,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    evidence_owner,
                     deprecated,
                     test,
                     type_params,
@@ -3424,6 +3603,7 @@ fn desugar_extension_method(
         return None;
     };
     let DefDetails {
+        evidence_owner,
         deprecated: _,
         test: _,
         type_params,
@@ -3442,6 +3622,7 @@ fn desugar_extension_method(
     Some(Expr::DefDecl {
         name: mangled,
         details: Box::new(DefDetails {
+            evidence_owner,
             deprecated: None,
             test: false,
             type_params,
@@ -3635,6 +3816,7 @@ fn expr_references_any_name_with_shadowing(
         | Expr::String { .. }
         | Expr::Null { .. }
         | Expr::Unit { .. }
+        | Expr::CompiledBinding { .. }
         | Expr::ModuleHeader { .. }
         | Expr::Import { .. }
         | Expr::RecordDeclaration { .. }

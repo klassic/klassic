@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+[build-dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
 [dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 serde = {version="1", features=["derive"]}
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 klassic-wasm = { path = "../klassic-wasm" }
@@ -13,6 +17,7 @@ klassic-syntax = { path = "../klassic-syntax" }
 klassic-rewrite = { path = "../klassic-rewrite" }
 klassic-types = { path = "../klassic-types" }
 klassic-runtime = { path = "../klassic-runtime" }
+lz4_flex = { version = "1.0.1", default-features = false, features = ["std"] }
 
 [lib]
 path = "src/lib.rs"

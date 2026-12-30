@@ -85,7 +85,7 @@ def klassicBuiltinReplaceDigits(s: String, to: String): String = {
     val byte = String#byteAt(c, 0)
     parts.push(if (48 <= byte && byte <= 57) to else c)
   }
-  join(parts.toList(), "")
+  join(Array#toList(parts), "")
 }
 
 def klassicBuiltinReplaceEmpty(s: String, to: String): String =
@@ -575,6 +575,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             span,
         } => {
             let DefDetails {
+                evidence_owner,
                 deprecated,
                 test,
                 type_params,
@@ -587,6 +588,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    evidence_owner,
                     deprecated,
                     test,
                     type_params,

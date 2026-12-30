@@ -85,6 +85,8 @@ impl TypeChecker {
             substitutions: self.substitutions,
             records_behind_rows: self.records_behind_rows,
             reached_operators: self.reached_operators,
+            imported_open: self.imported_open,
+            operator_sites: self.operator_sites,
             receivers: self.receivers,
             numeric: self.numeric,
             earlier: Some(Box::new(earlier)),

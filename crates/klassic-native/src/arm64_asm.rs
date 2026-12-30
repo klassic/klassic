@@ -276,15 +276,18 @@ impl Assembler {
         }
     }
 
-    fn call_slot(&mut self, symbol: macho::Import) {
-        let slot = self
-            .imports
+    fn import_slot(&mut self, symbol: macho::Import) -> usize {
+        self.imports
             .iter()
             .position(|s| *s == symbol)
             .unwrap_or_else(|| {
                 self.imports.push(symbol);
                 self.imports.len() - 1
-            });
+            })
+    }
+
+    fn call_slot(&mut self, symbol: macho::Import) {
+        let slot = self.import_slot(symbol);
         let adrp_offset = self.code.len();
         self.word(0x9000_0010); // adrp x16, GOT page
         let add_offset = self.code.len();
@@ -2012,10 +2015,78 @@ impl Machine for Assembler {
     fn flow(&mut self) -> &mut FlowLog {
         &mut self.flow
     }
-    fn object_position(&mut self) -> crate::machine::ObjectPosition {
+    fn mov_closure_id(&mut self, id: u32) {
+        self.movz(Reg::X0, id as u16, 0);
+        self.movk(Reg::X0, (id >> 16) as u16, 1);
+    }
+    fn patch_closure_id(code: &mut [u8], id: u32) -> Option<()> {
+        // MOVZ X0, low, followed by MOVK X0, high, LSL #16.
+        let pair = code.get_mut(..8)?;
+        let opcode = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap()) & !(0xffff << 5);
+        if opcode(&pair[..4]) != 0xd280_0000 || opcode(&pair[4..]) != 0xf2a0_0000 {
+            return None;
+        }
+        pair[..4].copy_from_slice(&(0xd280_0000 | ((id & 0xffff) << 5)).to_le_bytes());
+        pair[4..].copy_from_slice(&(0xf2a0_0000 | ((id >> 16) << 5)).to_le_bytes());
+        Some(())
+    }
+    fn cell_symbol(cell: crate::machine::Address<Self>) -> usize {
+        let PortDataAddr::Bss(label) = cell else {
+            unreachable!("reserve_cells returns writable storage")
+        };
+        label.0
+    }
+    fn runtime_edges(&self, first: usize) -> Vec<(crate::machine::RuntimeRoutine, Label)> {
+        let mut used = Vec::new();
+        if !self.linux_library.routines.is_empty() {
+            for b in &self.branches[first..] {
+                if let Some(&(symbol, label)) = self
+                    .linux_library
+                    .routines
+                    .iter()
+                    .find(|(_, label)| *label == b.label)
+                    && !used.iter().any(|(_, found)| *found == label)
+                {
+                    used.push((crate::machine::RuntimeRoutine::Linux(symbol), label));
+                }
+            }
+        }
+        used
+    }
+    fn provides_routine(&self, routine: &crate::machine::RuntimeRoutine) -> bool {
+        self.linux && matches!(routine, crate::machine::RuntimeRoutine::Linux(_))
+    }
+    fn resolve_routine(&mut self, routine: &crate::machine::RuntimeRoutine) -> (Label, bool) {
+        let crate::machine::RuntimeRoutine::Linux(symbol) = routine else {
+            unreachable!()
+        };
+        let count = self.labels.len();
+        let label = self.linux_library_routine(*symbol);
+        (label, self.labels.len() != count)
+    }
+    fn object_position(
+        &mut self,
+        runtime: Option<crate::machine::Address<Self>>,
+        main_cell: Option<crate::machine::Address<Self>>,
+    ) -> crate::machine::ObjectPosition<'static> {
         let a = self;
         crate::machine::ObjectPosition {
-            load_scalar: [None; 2],
+            imports: &[],
+            helpers: [None; crate::machine::OBJECT_HELPERS],
+            constants: a.rodata.len(),
+            constant_labels: 0,
+            roots: 0,
+            shared: [None; crate::machine::SharedCell::COUNT],
+            local_cells: &[],
+            allocated: 0,
+            main_cell: main_cell.and_then(|a| match a {
+                PortDataAddr::Bss(l) => Some(l.0),
+                _ => None,
+            }),
+            runtime: runtime.and_then(|addr| match addr {
+                PortDataAddr::Bss(label) => Some(label.0),
+                _ => None,
+            }),
             code: a.code.len(),
             symbols: a.labels.len(),
             branches: a.branches.len(),
@@ -2025,13 +2096,56 @@ impl Machine for Assembler {
     }
     fn object_code(
         &mut self,
-        start: crate::machine::ObjectPosition,
+        start: crate::machine::ObjectPosition<'_>,
     ) -> Option<crate::machine::ObjectCode> {
         let a = self;
-        if start.data != a.fixups.len() {
-            return None;
-        }
         let mut code = crate::machine::ObjectCode::capture(start, &a.code, &a.labels, &a.flow)?;
+        code.capture_constants(start, &a.rodata)?;
+        for f in a.fixups.get(start.data..)? {
+            if f.section == FixupSection::Imports {
+                let entry = a.imports.get(f.data_offset / 8)?;
+                code.foreign.push((
+                    f.adrp_offset.checked_sub(start.code)?,
+                    f.add_offset.checked_sub(start.code)?,
+                    entry.library.clone(),
+                    entry.symbol.clone(),
+                ));
+                continue;
+            }
+            if f.section == FixupSection::Data
+                && let Some(slot) = start.shared_slot(f.data_offset)
+            {
+                code.shared.push((
+                    f.adrp_offset.checked_sub(start.code)?,
+                    f.add_offset.checked_sub(start.code)?,
+                    slot,
+                ));
+                continue;
+            }
+            if f.section == FixupSection::Data && Some(f.data_offset) == start.main_cell {
+                code.main_cell.push((
+                    f.adrp_offset.checked_sub(start.code)?,
+                    f.add_offset.checked_sub(start.code)?,
+                ));
+                continue;
+            }
+            if f.section == FixupSection::Rodata {
+                code.literals.push((
+                    f.adrp_offset.checked_sub(start.code)?,
+                    f.add_offset.checked_sub(start.code)?,
+                    f.data_offset
+                        .checked_sub(start.constants.next_multiple_of(8))?,
+                ));
+                continue;
+            }
+            if f.section != FixupSection::Data || Some(f.data_offset) != start.runtime {
+                return None;
+            }
+            code.runtime.push((
+                f.adrp_offset.checked_sub(start.code)?,
+                f.add_offset.checked_sub(start.code)?,
+            ));
+        }
         for b in a.branches.get(start.branches..)? {
             code.relocations.push((
                 b.code_offset.checked_sub(start.code)?,
@@ -2044,11 +2158,56 @@ impl Machine for Assembler {
     fn append_object(
         &mut self,
         code: &crate::machine::ObjectCode,
-        at: crate::machine::ObjectPosition,
+        at: crate::machine::ObjectPosition<'_>,
     ) {
         let a = self;
         code.relocate(at, &mut a.labels, &mut a.last_bound, &mut a.flow);
         a.code.extend_from_slice(&code.bytes);
+        let base = code.append_constants(&mut a.rodata);
+        for &(adrp, add, offset) in &code.literals {
+            a.fixups.push(DataFixup {
+                adrp_offset: at.code + adrp,
+                add_offset: at.code + add,
+                data_offset: base + offset,
+                section: FixupSection::Rodata,
+            });
+        }
+        for (adrp, add, library, symbol) in &code.foreign {
+            let slot = a.import_slot(macho::Import {
+                library: library.clone(),
+                symbol: symbol.clone(),
+            });
+            a.fixups.push(DataFixup {
+                adrp_offset: at.code + adrp,
+                add_offset: at.code + add,
+                data_offset: slot * 8,
+                section: FixupSection::Imports,
+            });
+        }
+        for &(adrp, add, slot) in &code.shared {
+            a.fixups.push(DataFixup {
+                adrp_offset: at.code + adrp,
+                add_offset: at.code + add,
+                data_offset: at.shared_address(slot),
+                section: FixupSection::Data,
+            });
+        }
+        for &(adrp, add) in &code.main_cell {
+            a.fixups.push(DataFixup {
+                adrp_offset: at.code + adrp,
+                add_offset: at.code + add,
+                data_offset: at.main_cell.expect("main thread cell"),
+                section: FixupSection::Data,
+            });
+        }
+        for &(adrp, add) in &code.runtime {
+            a.fixups.push(DataFixup {
+                adrp_offset: at.code + adrp,
+                add_offset: at.code + add,
+                data_offset: at.runtime.expect("runtime symbol"),
+                section: FixupSection::Data,
+            });
+        }
         for &(pos, index, kind) in &code.relocations {
             let label = at.resolve(index);
             a.branches.push(BranchFixup {

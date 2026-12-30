@@ -19,6 +19,8 @@ use klassic_syntax::{Expr, Pattern, RECORD_PATTERN, default_name, is_default_nam
 /// as functions and each of them sees all the functions.
 #[derive(Default)]
 struct Scope<'a> {
+    /// Origin of the top-level declaration. Nested blocks inherit it.
+    base: usize,
     outer: Option<&'a Scope<'a>>,
     /// `None` for a name that means something else in here.
     functions: HashMap<String, Option<Signature>>,
@@ -30,6 +32,7 @@ impl<'a> Scope<'a> {
     fn inside(outer: &'a Scope<'a>) -> Self {
         Self {
             outer: Some(outer),
+            base: outer.base,
             ..Self::default()
         }
     }
@@ -126,31 +129,30 @@ fn arrange_pattern(pattern: &mut Pattern, scope: &Scope<'_>) -> Result<(), Diagn
 /// declarations.
 fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a> {
     let mut inner = Scope::inside(scope);
-    let declared: HashMap<&str, (&[String], &Expr)> = expressions
-        .iter()
-        .filter_map(|expression| match expression {
+    let mut declared: HashMap<&str, (&[String], bool)> = HashMap::default();
+    let mut values: HashMap<Span, (&str, bool)> = HashMap::default();
+    for expression in expressions {
+        let (name, details, constant) = match expression {
             Expr::DefDecl {
                 name,
                 details,
                 body,
                 ..
-            } => {
-                let params = &details.params;
-                Some((name.as_str(), (params.as_slice(), body.as_ref())))
+            } => (name, details, is_constant(body)),
+            Expr::CompiledBinding { name, header, .. } => {
+                let klassic_syntax::BindingShape::Function(details, constant) = &header.shape
+                else {
+                    continue;
+                };
+                (name, details, *constant)
             }
-            _ => None,
-        })
-        .collect();
-    // Those of the fields of records, by their place.
-    let values: HashMap<Span, (&str, &Expr)> = expressions
-        .iter()
-        .filter_map(|expression| match expression {
-            Expr::DefDecl {
-                name, body, span, ..
-            } if is_default_name(name) => Some((*span, (name.as_str(), body.as_ref()))),
-            _ => None,
-        })
-        .collect();
+            _ => continue,
+        };
+        declared.insert(name, (&details.params, constant));
+        if is_default_name(name) {
+            values.insert(expression.span(), (name, constant));
+        }
+    }
     for expression in expressions {
         match expression {
             Expr::EnumDeclaration { variants, .. } => {
@@ -163,7 +165,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
                 }
             }
             Expr::RecordDeclaration { name, fields, .. } => {
-                let defaults: Vec<(&str, &Expr)> = fields
+                let defaults: Vec<(&str, bool)> = fields
                     .iter()
                     .filter_map(|field| values.get(&field.default?).copied())
                     .collect();
@@ -171,7 +173,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
                     of_record: true,
                     names: fields.iter().map(|field| field.name.clone()).collect(),
                     with_default: defaults.len(),
-                    constant_defaults: defaults.iter().all(|(_, value)| is_constant(value)),
+                    constant_defaults: defaults.iter().all(|(_, constant)| *constant),
                 };
                 let functions = defaults.iter().map(|(name, _)| name.to_string()).collect();
                 inner.records.insert(name.clone(), (signature, functions));
@@ -183,7 +185,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
         let defaults: Vec<bool> = (0..params.len())
             .rev()
             .map_while(|position| declared.get(default_name(name, position).as_str()))
-            .map(|(_, value)| is_constant(value))
+            .map(|(_, constant)| *constant)
             .collect();
         inner.functions.insert(
             name.to_string(),
@@ -241,17 +243,19 @@ fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
         return Ok(());
     };
     let first_default = signature.names.len() - defaults.len();
-    let (mut expressions, placed) =
-        signature.place(std::mem::take(arguments), &sources, span, |position| {
-            Expr::Call {
-                callee: Box::new(Expr::Identifier {
-                    name: defaults[position - first_default].clone(),
-                    span,
-                }),
-                arguments: Vec::new(),
+    let (mut expressions, placed) = signature.place_at(
+        std::mem::take(arguments),
+        &sources,
+        span.end.saturating_sub(scope.base),
+        |position| Expr::Call {
+            callee: Box::new(Expr::Identifier {
+                name: defaults[position - first_default].clone(),
                 span,
-            }
-        });
+            }),
+            arguments: Vec::new(),
+            span,
+        },
+    );
     *arguments = placed;
     if !expressions.is_empty() {
         expressions.push(std::mem::replace(expr, Expr::Unit { span }));
@@ -263,8 +267,12 @@ fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
 fn arrange(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
     match expr {
         Expr::Block { expressions, .. } => {
+            let top = scope.outer.is_none();
             let mut scope = with_declarations(expressions, scope);
             for expression in expressions {
+                if top {
+                    scope.base = expression.span().start;
+                }
                 arrange(expression, &scope)?;
                 if let Expr::VarDecl { name, .. } = expression {
                     scope.remove(name);

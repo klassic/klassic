@@ -67,12 +67,17 @@ fn arrange_calls(expr: &mut Expr, skims: bool) -> (bool, Result<(), Diagnostic>)
         .signatures
         .iter()
         .filter(|(_, declared)| declared.iter().any(|(_, known)| known.with_default > 0))
-        .map(|((_, method), _)| method.clone())
+        .map(|((_, method), _)| klassic_syntax::written_name(method).to_owned())
         .collect();
     let operators: HashSet<&str> = operators::METHODS
         .iter()
         .copied()
-        .filter(|name| calls.signatures.keys().any(|(_, method)| method == name))
+        .filter(|name| {
+            calls
+                .signatures
+                .keys()
+                .any(|(_, method)| klassic_syntax::written_name(method) == *name)
+        })
         .collect();
     let mut plain = HashSet::default();
     if !any_to_arrange(expr, &with_defaults, &operators, &mut plain) {
@@ -95,7 +100,16 @@ fn arrange_calls(expr: &mut Expr, skims: bool) -> (bool, Result<(), Diagnostic>)
         return arrange_calls(expr, false);
     }
     operators::replace(expr, &calls.operators);
-    arrange(expr, &calls);
+    checker.private_methods.rename(expr, &checker);
+    if let Expr::Block { expressions, .. } = expr {
+        for item in expressions {
+            let base = item.span().start;
+            arrange(item, &calls, base);
+        }
+    } else {
+        let base = expr.span().start;
+        arrange(expr, &calls, base);
+    }
     (calls.skimmed, checked.map(|_| ()))
 }
 
@@ -147,9 +161,9 @@ fn any_to_arrange(
     found
 }
 
-fn arrange(expr: &mut Expr, calls: &MethodCalls) {
+fn arrange(expr: &mut Expr, calls: &MethodCalls, base: usize) {
     let address = key(expr);
-    expr.for_each_child_mut(&mut |child| arrange(child, calls));
+    expr.for_each_child_mut(&mut |child| arrange(child, calls, base));
     if let (Expr::Call { arguments, .. }, Some(last)) = (&mut *expr, calls.completed.get(&address))
     {
         arguments.push(last.clone());
@@ -175,12 +189,14 @@ fn arrange(expr: &mut Expr, calls: &MethodCalls) {
     else {
         return;
     };
+    let local_end = span.end.saturating_sub(base);
+    let temporary = format!("__receiver_${local_end}");
     let receiver = Expr::Identifier {
-        name: format!("__receiver_{}", span.end),
+        name: temporary.clone(),
         span: target.span(),
     };
     let (declarations, placed) =
-        signature.place(std::mem::take(arguments), sources, span, |position| {
+        signature.place_at(std::mem::take(arguments), sources, local_end, |position| {
             Expr::Call {
                 callee: Box::new(Expr::FieldAccess {
                     target: Box::new(receiver.clone()),
@@ -197,7 +213,7 @@ fn arrange(expr: &mut Expr, calls: &MethodCalls) {
     }
     // The receiver is needed more than once, and comes before the arguments.
     let target = std::mem::replace(target.as_mut(), receiver);
-    let mut expressions = vec![declare(&format!("__receiver_{}", span.end), target)];
+    let mut expressions = vec![declare(&temporary, target)];
     expressions.extend(declarations);
     let call = std::mem::replace(expr, Expr::Unit { span });
     expressions.push(call);
@@ -216,11 +232,17 @@ impl MethodCalls {
                 .iter()
                 .filter_map(|method| match method {
                     Expr::DefDecl { name, body, .. } => Some((name.as_str(), is_constant(body))),
+                    Expr::CompiledBinding { name, header, .. } => match &header.shape {
+                        klassic_syntax::BindingShape::Function(_, constant) => {
+                            Some((name.as_str(), *constant))
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect();
             for method in methods.iter() {
-                let Expr::DefDecl { name, details, .. } = method else {
+                let Some((name, details)) = method.function_header() else {
                     continue;
                 };
                 let params = &details.params;

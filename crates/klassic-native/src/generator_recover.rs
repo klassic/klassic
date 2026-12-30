@@ -31,8 +31,8 @@ const RECORD_BYTES: u32 = 48;
 /// The routines `__attempt` shares, emitted when used.
 #[derive(Clone, Copy)]
 pub(super) struct RecoverRoutines {
-    enter: Label,
-    raise: Label,
+    pub(super) enter: Label,
+    pub(super) raise: Label,
 }
 
 impl<M: Machine> Emitter<M> {
@@ -57,10 +57,7 @@ impl<M: Machine> Emitter<M> {
                 .mutator_field_address(dst, thread_offsets().recover as u32);
             return;
         }
-        let cell = match self.recover_cell {
-            Some(cell) => cell,
-            None => *self.recover_cell.insert(self.asm.reserve_cells(1)),
-        };
+        let cell = self.shared_cell(crate::machine::SharedCell::Recovery);
         debug_assert_eq!(dst, Reg::X1);
         self.asm.shared().mov_data_addr(portable_asm::Reg::V1, cell);
     }
@@ -248,18 +245,30 @@ impl<M: Machine> Emitter<M> {
         if self.emit_retreat() {
             return;
         }
-        let prefix = self.source.error_prefix(span);
+        // A builtin expansion is parsed in a separate coordinate space.
+        // Its failure belongs to the invoking expression in the user file.
+        let span = self.expansion.as_ref().map_or(span, |site| site.span);
         if self.error_site.inlined_at.is_empty() {
+            let prefix = self.source.error_prefix(span);
             // Most programs hold many places that fail, so that they only say
             // where they are.
             let label = *self.fail_label.get_or_insert_with(|| self.asm.new_label());
             let prefix = self.asm.intern_string_object(&prefix);
+            self.object_prefixes.push((prefix, span));
             self.asm.load_rodata_address(Reg::X9, prefix);
             self.asm.branch(label, BranchKind::Link);
             self.note_call_site();
             self.note_failure();
             return;
         }
+        // The location of every inlined call belongs to the final link.
+        // Branch with the message still in X0, as for the shared routine.
+        let label = self.report_label(super::ReportMessage::InRegister(span));
+        self.asm.branch(label, BranchKind::Unconditional);
+    }
+
+    pub(super) fn emit_inline_failure(&mut self, span: Span) {
+        let prefix = self.source.error_prefix(span);
         self.push_rooted(Reg::X0);
         if self.uses_attempt {
             let uncaught = self.asm.new_label();

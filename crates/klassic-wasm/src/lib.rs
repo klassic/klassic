@@ -36,11 +36,20 @@ fn symbol(name: &str) -> String {
     s
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HostRequirement {
+    name: String,
+    arity: usize,
+    foreign: Option<String>,
+}
+
 #[derive(Default)]
 struct Linker<'a> {
     lambdas: String,
     owner: String,
     relocatable: bool,
+    publishing: bool,
+    unresolved: Vec<HostRequirement>,
     layouts: BTreeMap<String, (usize, Vec<String>, bool)>,
     owners: BTreeMap<String, String>,
     // The final constructor numbers are assigned only after all modules load.
@@ -61,6 +70,7 @@ struct Linker<'a> {
 struct Frame<'a> {
     variables: BTreeMap<String, String>,
     locals: String,
+    namespace: String,
     sequence: usize,
     receiver: Option<(&'a Expr, String)>,
     function: bool,
@@ -118,7 +128,7 @@ impl<'a> Frame<'a> {
 
     fn local(&mut self) -> String {
         self.sequence += 1;
-        let id = format!("$v{}", self.sequence);
+        let id = format!("$v{}{}", self.namespace, self.sequence);
         write!(self.locals, "(local {id} i64)").unwrap();
         id
     }
@@ -177,6 +187,27 @@ fn anonymous_layouts(e: &Expr, link: &mut Linker<'_>) {
     e.for_each_child(&mut |c| anonymous_layouts(c, link));
 }
 
+// A call in the same function can move when its source module moves.
+// Recover its diagnostic location from the current lowered tree.
+fn host_location(expr: &Expr, host: &str, arity: usize) -> Option<Span> {
+    if let Expr::Call {
+        callee, arguments, ..
+    } = expr
+        && (matches!(&**callee,Expr::Identifier{name,..} if name==host)
+            || matches!(&**callee,Expr::FieldAccess{field,..} if host.strip_prefix('.') == Some(field)))
+        && arguments.len() == arity
+    {
+        return Some(expr.span());
+    }
+    let mut found = None;
+    expr.for_each_child(&mut |child| {
+        if found.is_none() {
+            found = host_location(child, host, arity)
+        }
+    });
+    found
+}
+
 pub fn emit(
     expr: Expr,
     target: WasmTarget,
@@ -187,6 +218,7 @@ pub fn emit(
 ) -> Result<Vec<u8>, Diagnostic> {
     let mut link = Linker {
         target,
+        publishing: store.is_some_and(|s| s.publishing().is_some()),
         ..Linker::default()
     };
     let top = match &expr {
@@ -249,7 +281,18 @@ pub fn emit(
     let mut entry = String::new();
     for item in top {
         if let Expr::VarDecl { name, value, .. } = item {
-            let code = link.expr(value, &mut root)?;
+            let code = if name.starts_with("__mod_") {
+                let (object, locals, hit) = link.initializer(name, value, store, explain)?;
+                link.check_requirements(&object, value)?;
+                if explain {
+                    let action = if hit { "reuse" } else { "emit" };
+                    klassic_syntax::build_log!("{action} Wasm initializer {name}");
+                }
+                root.locals.push_str(&locals);
+                link.relocate_initializer(object)
+            } else {
+                link.expr(value, &mut root)?
+            };
             writeln!(entry, "{code} global.set {}", link.globals[name]).unwrap();
         } else {
             writeln!(entry, "{} drop", link.expr(item, &mut root)?).unwrap();
@@ -258,6 +301,15 @@ pub fn emit(
     }
     link.functions.push_str(&link.lambdas);
     link.lambdas.clear();
+    if let Some(store) = store {
+        link.needed.extend(
+            store
+                .link_roots()
+                .iter()
+                .filter(|n| link.defs.contains_key(*n))
+                .cloned(),
+        );
+    }
     let descriptions = link.descriptions();
     let mut done = BTreeSet::new();
     let jobs = jobs.unwrap_or_else(|| {
@@ -276,15 +328,22 @@ pub fn emit(
             })?;
             writeln!(link.locations, "{}\t{}", symbol(name), place(body.span())).unwrap();
         }
-        let results = link.wave(&names, store, jobs);
+        let results = link.wave(&names, store, jobs, explain);
         for (name, result) in names.iter().zip(results) {
             let (object, hit) = result?;
             if explain {
                 let action = if hit { "reuse" } else { "emit" };
-                eprintln!("{action} Wasm object {name}");
+                klassic_syntax::build_log!("{action} Wasm object {name}");
             }
+            link.check_requirements(&object, link.defs[name].1)?;
             link.relocate(object);
         }
+    }
+    // Library objects are complete before layout, host resolution and
+    // executable encoding. Only reachable host imports have to resolve
+    // when the application is linked.
+    if link.publishing {
+        return Ok(Vec::new());
     }
     let host = match target {
         WasmTarget::Wasi => include_str!("wasi.wat"),
@@ -543,6 +602,68 @@ impl<'a> Linker<'a> {
         } else {
             format!("i32.const {address} call $string")
         }
+    }
+
+    fn check_requirements(&self, object: &object::Object, body: &Expr) -> Result<(), Diagnostic> {
+        // A library can read an open row whose only concrete layout is
+        // declared by its caller. Resolve the field after DCE at final link.
+        if !self.publishing {
+            for (field, _) in &object.field_reads {
+                if !self
+                    .layouts
+                    .values()
+                    .any(|(_, fields, _)| fields.contains(field))
+                {
+                    fn locate(e: &Expr, field: &str) -> Option<Span> {
+                        if let Expr::FieldAccess {
+                            target, field: f, ..
+                        } = e
+                            && f == field
+                        {
+                            return Some(target.span());
+                        }
+                        let mut found = None;
+                        e.for_each_child(&mut |child| {
+                            found = found.or_else(|| locate(child, field))
+                        });
+                        found
+                    }
+                    return Err(Diagnostic::compile(
+                        locate(body, field).unwrap_or_else(|| body.span()),
+                        format!("unknown Wasm field {field}"),
+                    ));
+                }
+            }
+        }
+        if !self.publishing
+            && let Some(HostRequirement {
+                name: host,
+                arity,
+                foreign,
+            }) = object.unresolved.first()
+        {
+            let span = host_location(body, host, *arity).unwrap_or_else(|| body.span());
+            if let Some(method) = host.strip_prefix('.') {
+                return Err(Diagnostic::compile(
+                    span,
+                    format!("WebAssembly does not support method {method}"),
+                ));
+            }
+            if let Some(symbol) = foreign {
+                return Err(Diagnostic::compile(
+                    span,
+                    format!("WebAssembly does not support host import {symbol}"),
+                ));
+            }
+            if host == "sleep" && self.target == WasmTarget::Web {
+                return Err(Diagnostic::compile(span, BLOCKING_SLEEP));
+            }
+            return Err(Diagnostic::compile(
+                span,
+                format!("WebAssembly does not support call to '{host}' with {arity} arguments"),
+            ));
+        }
+        Ok(())
     }
 
     fn variable(&self, name: &str, span: Span, frame: &Frame, op: &str) -> Code {
@@ -1147,6 +1268,21 @@ impl<'a> Linker<'a> {
                             ));
                             return Ok(format!("{message} throw $failure"));
                         }
+                        // Open method constraints are specialized at the call
+                        // site. Record the symbolic call in the generic object.
+                        // A live, still unspecialized reference must fail at link.
+                        if self.publishing && self.relocatable {
+                            let mut args = self.expr(target, f)?;
+                            for arg in arguments {
+                                write!(args, " {}", self.expr(arg, f)?).unwrap();
+                            }
+                            self.unresolved.push(HostRequirement {
+                                name: format!(".{field}"),
+                                arity: arguments.len(),
+                                foreign: None,
+                            });
+                            return Ok(format!("{args} call $method_{}", symbol(field)));
+                        }
                         return Err(err(&format!("method {field}")));
                     }
                     return self.indirect(callee, arguments, f);
@@ -1200,13 +1336,26 @@ impl<'a> Linker<'a> {
                         "guiRead" | "guiClick" | "guiInput" | "guiAction" => 2,
                         "canvas" => 2,
                         "fillRect" => 5,
-                        _ => return Err(err(&format!("host import {library}.{host}"))),
+                        _ => usize::MAX,
                     };
                     if self.target == WasmTarget::Wasi
                         || library != "klassic.web"
                         || params.len() != expected
                     {
-                        return Err(err(&format!("host import {library}.{host}")));
+                        if !self.publishing || !self.relocatable {
+                            return Err(err(&format!("host import {library}.{host}")));
+                        }
+                        let external = format!("{library}.{host}");
+                        self.unresolved.push(HostRequirement {
+                            name: name.clone(),
+                            arity: arguments.len(),
+                            foreign: Some(external.clone()),
+                        });
+                        let mut code = String::new();
+                        for p in params {
+                            write!(code, "{} ", self.expr(p, f)?).unwrap();
+                        }
+                        return Ok(format!("{code}call $foreign_{}", symbol(&external)));
                     }
                     self.imports.insert(host.clone(), expected);
                     let mut code = String::new();
@@ -1406,6 +1555,18 @@ impl<'a> Linker<'a> {
                     "__zoneOffset" if arguments.len() == 1 => {
                         format!("{args}call $word call $zone_offset call $wide")
                     }
+                    "sleep"
+                        if self.target == WasmTarget::Web
+                            && self.publishing
+                            && self.relocatable =>
+                    {
+                        self.unresolved.push(HostRequirement {
+                            name: name.clone(),
+                            arity: arguments.len(),
+                            foreign: None,
+                        });
+                        format!("{args}call $word call $sleep {UNIT}")
+                    }
                     "sleep" if self.target == WasmTarget::Web => {
                         return Err(Diagnostic::compile(e.span(), BLOCKING_SLEEP));
                     }
@@ -1433,6 +1594,14 @@ impl<'a> Linker<'a> {
                         } else {
                             format!("{args}call {}", symbol(name))
                         }
+                    }
+                    _ if self.publishing && self.relocatable => {
+                        self.unresolved.push(HostRequirement {
+                            name: name.clone(),
+                            arity: arguments.len(),
+                            foreign: None,
+                        });
+                        format!("{args}call $host_{}", symbol(name))
                     }
                     _ => {
                         return Err(err(&format!(

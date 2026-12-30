@@ -1,8 +1,8 @@
 //! Types of one name in several modules.
 //!
 //! A program and its modules become one translation unit, where a name means
-//! one type. Where two of them declare a record, an enum, a constructor, a
-//! type class or its method of the same name, that of the module gets the
+//! one type. Each module declaration of a record, an enum, a constructor, a
+//! type class or its method gets the
 //! module's path as an ending, and so does each use that means it. Messages and
 //! printed values leave the ending out (`written_name`).
 
@@ -46,7 +46,9 @@ impl Declared {
                 self.values
                     .extend(methods.iter().map(|method| method.name.clone()));
             }
-            Expr::DefDecl { name, .. } | Expr::VarDecl { name, .. } => {
+            Expr::DefDecl { name, .. }
+            | Expr::CompiledBinding { name, .. }
+            | Expr::VarDecl { name, .. } => {
                 self.plain.insert(name.clone());
             }
             Expr::Block { expressions, .. } => expressions.iter().for_each(|item| self.add(item)),
@@ -100,7 +102,7 @@ pub(crate) struct TypeNames<'a> {
     modules: HashMap<&'a str, Declared>,
     imports: &'a HashMap<String, Vec<InlineImport>>,
     program_imports: &'a [InlineImport],
-    /// The names that more than one unit declares.
+    /// Names requiring resolution to a declaration owner.
     shared: HashSet<(Kind, String)>,
 }
 
@@ -130,29 +132,19 @@ impl<'a> TypeNames<'a> {
             .iter()
             .map(|(path, module)| (path.as_str(), Declared::of(module)))
             .collect();
-        let mut seen = HashSet::default();
+        // The provider must pick the same identity before its clients
+        // exist. A collision discovered by a future importer cannot rename
+        // a type inside an already checked definition or its layout.
         let mut shared = HashSet::default();
-        for unit in [&prelude, &own].into_iter().chain(modules.values()) {
-            let types = unit.types.iter().map(|name| (Kind::Type, name.clone()));
-            let values = unit.values.iter().map(|name| (Kind::Value, name.clone()));
-            for name in types.chain(values) {
-                // Non-exported declarations need a module-local name even
-                // when there isn't a second declaration to collide with.
-                if !seen.insert(name.clone()) || unit.private.contains(&name.1) {
-                    shared.insert(name);
-                }
-            }
+        for unit in modules.values() {
+            shared.extend(unit.types.iter().map(|name| (Kind::Type, name.clone())));
+            shared.extend(unit.values.iter().map(|name| (Kind::Value, name.clone())));
         }
-        // A function of the program takes the place of a constructor or a
-        // method as well.
-        for name in prelude.plain.iter().chain(&own.plain) {
-            let name = (Kind::Value, name.clone());
-            if modules
-                .values()
-                .any(|module| module.values.contains(&name.1))
-            {
-                shared.insert(name);
-            }
+        for name in prelude.types.intersection(&own.types) {
+            shared.insert((Kind::Type, name.clone()));
+        }
+        for name in prelude.values.intersection(&own.values) {
+            shared.insert((Kind::Value, name.clone()));
         }
         Self {
             prelude,
@@ -335,8 +327,10 @@ impl<'a> TypeNames<'a> {
                 } = decl
                 {
                     for method in methods {
-                        if let Expr::DefDecl { name, .. } = method {
-                            *name = separate_name(path, name);
+                        if let Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } =
+                            method
+                        {
+                            *name = klassic_syntax::separate_method(path, name);
                         }
                     }
                 }
@@ -376,28 +370,7 @@ pub(crate) fn unclear_message(name: &str, one: &str, other: &str) -> String {
     )
 }
 
-/// The text of an annotation with other names for the types in it. A name with
-/// a `:` behind it is the field of a structural record, one behind a `'` a
-/// variable.
-pub(crate) fn with_words(text: &str, mut renamed: impl FnMut(&str) -> Option<String>) -> String {
-    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mut result = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find(is_part) {
-        let (before, from) = rest.split_at(start);
-        let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
-        let (word, after) = from.split_at(end);
-        result.push_str(before);
-        let is_type = !before.ends_with('\'') && !after.trim_start().starts_with(':');
-        match is_type.then(|| renamed(word)).flatten() {
-            Some(renamed) => result.push_str(&renamed),
-            None => result.push_str(word),
-        }
-        rest = after;
-    }
-    result.push_str(rest);
-    result
-}
+pub(crate) use klassic_syntax::map_annotation_names as with_words;
 
 struct Renamer<'n, 'a> {
     names: &'n TypeNames<'a>,
@@ -467,6 +440,34 @@ impl Renamer<'_, '_> {
             self.text(&mut annotation.text, span);
         });
         match expr {
+            // The parser encodes the C ABI in the third operand of
+            // __extern. Only {Record} refers to a declaration. The
+            // library, symbol and primitive type letters are opaque.
+            Expr::Call {
+                callee,
+                arguments,
+                span,
+            } if matches!(callee.as_ref(), Expr::Identifier { name, .. } if name == "__extern") => {
+                if let Some(Expr::String { value, .. }) = arguments.get_mut(2)
+                    && value.contains('{')
+                {
+                    let mut out = String::with_capacity(value.len());
+                    let mut rest = value.as_str();
+                    while let Some((before, tail)) = rest.split_once('{')
+                        && let Some((record, after)) = tail.split_once('}')
+                    {
+                        out.push_str(before);
+                        out.push('{');
+                        let mut name = record.to_owned();
+                        self.name(Kind::Type, &mut name, *span);
+                        out.push_str(&name);
+                        out.push('}');
+                        rest = after;
+                    }
+                    out.push_str(rest);
+                    *value = out;
+                }
+            }
             Expr::RecordDeclaration {
                 name, fields, span, ..
             } => {
@@ -513,7 +514,7 @@ impl Renamer<'_, '_> {
                 self.constraints(constraints);
                 // The methods are those of the class, wherever it is declared.
                 for method in methods {
-                    if let Expr::DefDecl { name, .. } = method
+                    if let Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } = method
                         && let Some(renamed) = self.method_of(class_name, &written, name)
                     {
                         *name = renamed;

@@ -10,6 +10,7 @@ pub use klassic_syntax::ModuleStore;
 #[derive(Clone, Copy, Default)]
 pub struct BuildSession<'a> {
     pub store: Option<&'a dyn ModuleStore>,
+    pub publication: Option<&'a crate::library::Publication>,
     pub jobs: Option<usize>,
     pub explain: bool,
     pub timings: bool,
@@ -20,10 +21,16 @@ pub struct BuildSession<'a> {
 }
 
 impl BuildSession<'_> {
+    /// A patch has an existing image to compare against. Published modules
+    /// need both draft and final code for the eventual client's root pass.
+    pub(crate) fn replacing_body(self) -> bool {
+        self.objects_only && self.store.is_some_and(|s| s.publishing().is_none())
+    }
+
     pub(crate) fn measure(self, phase: &str, start: std::time::Instant) -> std::time::Instant {
         let now = std::time::Instant::now();
         if self.timings {
-            eprintln!(
+            klassic_syntax::build_log!(
                 "{phase}: {:.3} ms",
                 now.duration_since(start).as_secs_f64() * 1000.0
             );
@@ -39,6 +46,40 @@ impl BuildSession<'_> {
         let Some(store) = self.store else {
             return (parse_source_at(file, base), None, false);
         };
+        if let Some(ir) = store.module_ir(path) {
+            match postcard::take_from_bytes::<Interface>(ir) {
+                Ok((api, body)) if api.version == 1 && api.path == path => {
+                    let tree = with_span_base(base, || postcard::from_bytes(body)).map_err(|_| {
+                        Diagnostic::compile(
+                            klassic_span::Span::new(base, base),
+                            format!("invalid compiled body for {path}"),
+                        )
+                    });
+                    // Validate consistency once, when the body is first
+                    // decoded at its final source base.
+                    let tree = tree.and_then(|tree| {
+                        if api != Interface::from_module(path, &tree) {
+                            return Err(Diagnostic::compile(
+                                klassic_span::Span::new(base, base),
+                                format!("inconsistent module interface for {path}"),
+                            ));
+                        }
+                        Ok(tree)
+                    });
+                    return (tree, Some(Arc::new(api)), true);
+                }
+                _ => {
+                    return (
+                        Err(Diagnostic::compile(
+                            klassic_span::Span::new(base, base),
+                            format!("invalid compiled interface for {path}"),
+                        )),
+                        None,
+                        false,
+                    );
+                }
+            }
+        }
         let kind = if file.name().starts_with("<stdlib ") {
             "std-module-2"
         } else {
@@ -85,7 +126,7 @@ impl BuildSession<'_> {
             let reason = old
                 .as_ref()
                 .map_or("no previous interface", |old| api.change_from(old));
-            eprintln!("interface {}: {reason}", api.path);
+            klassic_syntax::build_log!("interface {}: {reason}", api.path);
         }
         if let Ok(bytes) = postcard::to_allocvec(api) {
             store.write("surface-1", key, &bytes);
@@ -94,8 +135,14 @@ impl BuildSession<'_> {
 
     pub(crate) fn report(self, path: &str, hit: bool) {
         if self.explain {
-            let action = if hit { "reuse syntax" } else { "parse" };
-            eprintln!("{action} {path}");
+            let action = if self.store.is_some_and(|s| s.module_ir(path).is_some()) {
+                "load module"
+            } else if hit {
+                "reuse syntax"
+            } else {
+                "parse"
+            };
+            klassic_syntax::build_log!("{action} {path}");
         }
     }
 }

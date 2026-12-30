@@ -60,9 +60,8 @@ fn calls_into_the_macos_libraries() {
     check("macos", ALL);
 }
 
-/// Build `tests/ffi/library.c` and, against it, the program `name`; answer
-/// the program.
-fn build_with_library(directory: &Path, name: &str, flags: &[&str]) -> PathBuf {
+/// Build the C fixture and return the library name for an extern declaration.
+fn fixture_library(directory: &Path) -> String {
     let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
     let library = directory.join(if cfg!(windows) {
         "fixture.dll"
@@ -96,10 +95,15 @@ fn build_with_library(directory: &Path, name: &str, flags: &[&str]) -> PathBuf {
         assert!(output.status.success(), "{output:?}");
     }
     // Windows looks next to the program.
-    let named = match cfg!(windows) {
+    match cfg!(windows) {
         true => "fixture.dll".to_owned(),
         false => library.display().to_string(),
-    };
+    }
+}
+
+fn build_with_library(directory: &Path, name: &str, flags: &[&str]) -> PathBuf {
+    let sources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/ffi");
+    let named = fixture_library(directory);
     let source = directory.join(format!("{name}.kl"));
     let text = fs::read_to_string(sources.join(format!("{name}.kl"))).expect("fixture");
     fs::write(&source, text.replace("@LIBRARY@", &named)).expect("source should be written");
@@ -263,4 +267,68 @@ fn a_foreign_type_that_cannot_cross_is_an_error() {
         .expect("klassic should run");
     let message = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(message.contains("which holds numbers only"), "{message}");
+}
+
+#[test]
+fn a_binary_module_relocates_a_callback_passed_to_c() {
+    let directory = library_directory("binary-callback");
+    let library = fixture_library(&directory);
+    let source = directory.join("iterator.kl");
+    fs::write(
+        &source,
+        r#"module iterator
+record Point { x: Double; y: Double }
+extern "@LIBRARY@" def add(a: Point, b: Point): Point = "point_add"
+export def xSum(): Double =
+  add(Point { x = 1.5; y = 2.0 }, Point { x = 0.25; y = -4.0 }).x
+extern "@LIBRARY@" def each(n: Int, f: (Int) => Unit): Unit
+export def tally(n: Int): Int = {
+  mutable total = 2
+  each(n, (i) => { total += i })
+  total
+}
+"#
+        .replace("@LIBRARY@", &library),
+    )
+    .unwrap();
+    fs::write(
+        directory.join("main.kl"),
+        "import iterator\nprintln(tally(5))\nprintln(tally(3))\nprintln(xSum())\n",
+    )
+    .unwrap();
+    let build = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_klassic"))
+            .current_dir(&directory)
+            .args(["build", "--no-cache", "--explain-rebuild"])
+            .args(args)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{log}");
+        log
+    };
+    let app = directory.join("consumer.exe");
+    let args = ["main.kl", "-o", "consumer.exe"];
+    build(&args);
+    let clean = fs::read(&app).unwrap();
+    fs::remove_file(&app).unwrap();
+    build(&["--emit-module", "iterator.kl"]);
+    fs::remove_file(source).unwrap();
+    let log = build(&args);
+    let relevant = log
+        .lines()
+        .filter(|l| l.contains("iterator") || l.contains("$passed"))
+        .collect::<Vec<_>>();
+    assert!(
+        log.contains("reuse native object __mod_iterator__each"),
+        "{relevant:?}"
+    );
+    assert!(clean == fs::read(&app).unwrap(), "{relevant:?}");
+    let output = Command::new(app).current_dir(&directory).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
+        "12\n5\n1.75\n"
+    );
+    fs::remove_dir_all(directory).unwrap();
 }

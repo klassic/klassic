@@ -145,10 +145,15 @@ pub(super) fn member(target: &Type, field: &str) -> Option<&'static str> {
 /// For a type class that has no instance for `arguments`.
 pub(super) fn instance(class: &str, arguments: &[Type]) -> Option<&'static str> {
     match arguments {
-        [Type::Enum(name, _)] if class.ends_with("JsonForm") && name == "Result" => Some(
-            "; `decode` answers the value itself, `attempt(() => decode(text))` of \
+        [Type::Enum(name, _)]
+            if klassic_syntax::written_name(class).ends_with("JsonForm")
+                && klassic_syntax::written_name(name) == "Result" =>
+        {
+            Some(
+                "; `decode` answers the value itself, `attempt(() => decode(text))` of \
              `std.result` a `Result`",
-        ),
+            )
+        }
         _ => None,
     }
 }

@@ -373,6 +373,7 @@ impl Condition {
 
 #[derive(Default)]
 pub(crate) struct Assembler {
+    pub(crate) runtime_labels: Vec<(&'static str, TextLabel)>,
     pub(crate) text: Vec<u8>,
     pub(crate) data: Vec<u8>,
     pub(crate) text_labels: Vec<Option<usize>>,
@@ -386,6 +387,8 @@ pub(crate) struct Assembler {
     /// Linux: the thread record is reached through GS, because the C
     /// libraries of a program with `extern` declarations own FS.
     pub(crate) record_in_gs: bool,
+    // Segment operands of mutator accesses, in instruction order.
+    pub(crate) mutator_segments: Vec<usize>,
 }
 
 /// Where the x86 generational load fast path finds the current mutator's
@@ -475,6 +478,12 @@ impl Assembler {
             foreign: self.foreign,
             relocs: self.relocs,
         }
+    }
+
+    pub(crate) fn runtime_label(&mut self, name: &'static str) -> TextLabel {
+        let label = self.create_text_label();
+        self.runtime_labels.push((name, label));
+        label
     }
 
     pub(crate) fn create_text_label(&mut self) -> TextLabel {
@@ -775,6 +784,7 @@ impl Assembler {
 
     fn fs_u64(&mut self, opcode: u8, reg: Reg, offset: i32) {
         // FS, or GS when a C library's own thread block is in FS.
+        self.mutator_segments.push(self.text.len());
         self.byte(if self.record_in_gs { 0x65 } else { 0x64 });
         self.rex_w(reg, Reg::Rsp);
         self.byte(opcode);
@@ -1406,16 +1416,19 @@ impl Assembler {
         });
     }
 
-    /// `call [rip+slot]` of a function of another library.
-    pub(crate) fn call_foreign(&mut self, library: &str, symbol: &str) {
-        let index = self
-            .foreign
+    pub(crate) fn foreign_index(&mut self, library: &str, symbol: &str) -> usize {
+        self.foreign
             .iter()
             .position(|(known, name)| known == library && name == symbol)
             .unwrap_or_else(|| {
                 self.foreign.push((library.to_owned(), symbol.to_owned()));
                 self.foreign.len() - 1
-            });
+            })
+    }
+
+    /// `call [rip+slot]` of a function of another library.
+    pub(crate) fn call_foreign(&mut self, library: &str, symbol: &str) {
+        let index = self.foreign_index(library, symbol);
         self.flow.note(self.text.len(), Event::Stop);
         self.bytes(&[0xff, 0x15]);
         let pos = self.text.len();

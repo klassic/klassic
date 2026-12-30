@@ -116,7 +116,7 @@ const DOUBLE_BUFFER_BYTES: u32 = crate::double_format::SCRATCH_BYTES as u32;
 
 /// What a run-time error names: the expression at fault and, inside a
 /// builtin, the function called.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ErrorSite {
     span: Span,
     call: String,
@@ -314,7 +314,7 @@ enum ListElem {
 
 /// The scalar element types, i.e. `ListElem` minus the nested case. Only used
 /// as `Nested`'s base so the nesting can be a plain depth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum ScalarElem {
     Double,
     Int,
@@ -424,7 +424,9 @@ enum ValueType {
 
 /// How an array keeps numbers that take less than a word, or a whole one for
 /// a `Long`. An `Int` takes four bytes there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 enum Packed {
     Int8,
     Int16,
@@ -635,12 +637,22 @@ const RECORD_REFERENCE: &str = "__Record";
 
 /// A run-time error whose report is still to be written, behind the program.
 struct LateReport {
-    message: &'static str,
+    message: ReportMessage,
     function: usize,
     site: ErrorSite,
     label: Label,
     surroundings: generator_debug::Surroundings,
 }
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum ReportMessage {
+    Fixed(std::borrow::Cow<'static, str>),
+    // Inlined fail expressions pass the message in the result register.
+    InRegister(Span),
+}
+
+pub(super) const MAIN_THREAD_ONLY: &str =
+    "a foreign function can be called from the main thread only";
 
 /// One nominal record declaration or interned structural shape:
 /// values are heap objects with one qword per field in declaration
@@ -1405,6 +1417,7 @@ struct TypedCall {
 
 #[derive(Default)]
 struct Emitter<M: Machine> {
+    library_exports: Vec<usize>,
     link_units: Vec<generator_object::Unit>,
     asm: M,
     functions: Indexed<(String, FunctionInfo)>,
@@ -1436,14 +1449,25 @@ struct Emitter<M: Machine> {
     fail_label: Option<Label>,
     /// `emit_load_scalar_routine` for integers and for `Double`, if used.
     load_scalar_labels: [Option<Label>; 2],
-    /// The shared run-time Double formatter's entry and the rodata offset
-    /// of its table, created on first use and emitted once at the end.
-    double_format: Option<(Label, usize)>,
+    /// Both formatters use the same table, supplied at final link.
+    double_format: Option<Label>,
     /// The shared run-time text-to-Double routine (`double_parse.rs`).
     double_parse: Option<Label>,
     /// Whether the program says `null` anywhere, so that a `String` may be
     /// the null pointer. Only then do strings pay for the test.
     mentions_null: bool,
+    consulted_null: bool,
+    binding_queries: std::cell::RefCell<Option<generator_object::BindingQueries>>,
+    // Addresses in rodata whose contents depend on the final source map.
+    object_prefixes: Vec<(usize, Span)>,
+    object_render_types: Vec<ValueType>,
+    object_cells: Vec<(generator_object::CellImport, usize, bool)>,
+    object_structs: Vec<u32>,
+    object_closures: Vec<(u32, Option<usize>)>,
+    object_members: Vec<(usize, u32, ValueType)>,
+    object_boxes: Vec<String>,
+    // Set while emitting a body if it uses state the object cannot replay.
+    has_unrelocated_effect: bool,
     /// Whether the program ignores SIGPIPE at some time.
     starts_children: bool,
     /// The same routine for a `Float32`, sharing the table.
@@ -1492,7 +1516,7 @@ struct Emitter<M: Machine> {
     source: crate::ProgramSource,
     member_string_label: Option<Label>,
     /// Whether the functions of `tables.kl` are among `generic_functions`.
-    table_functions: bool,
+    table_functions: Option<std::ops::Range<usize>>,
     /// The variables that own the maps and sets assigned to them.
     owners: Owners,
     /// The lookup that the update being compiled can use as well.
@@ -1731,6 +1755,7 @@ struct Emitter<M: Machine> {
     mutable_slots: HashSet<u32>,
     /// Every name the program declares `mutable`.
     mutable_names: HashSet<String>,
+    builtin_mutables: Vec<HashSet<String>>,
     /// The names that a function assigns without declaring them.
     assigned_by_functions: HashSet<String>,
     /// The `mutable` names to box because a function value captures them, and
@@ -1799,6 +1824,13 @@ fn does_something(statement: &Expr) -> bool {
 }
 
 impl<M: Machine> Emitter<M> {
+    // A module may mention null solely in unreachable exports. Record
+    // dependence on that program-wide fact only when codegen consulted it.
+    fn null_checks(&mut self) -> bool {
+        self.consulted_null = true;
+        self.mentions_null
+    }
+
     fn lookup(&self, name: &str) -> Option<(u32, ValueType)> {
         self.innermost(&self.scopes, name).copied()
     }
@@ -2112,12 +2144,16 @@ impl<M: Machine> Emitter<M> {
             self.records[index].usable = true;
             return Ok(ValueType::Record(index as u32));
         }
+        Ok(self.intern_record_instance(name, typed))
+    }
+
+    fn intern_record_instance(&mut self, name: &str, typed: Vec<(String, ValueType)>) -> ValueType {
         if let Some(index) = self
             .records
             .places(name)
             .find(|place| self.records[*place].usable && self.records[*place].fields == typed)
         {
-            return Ok(ValueType::Record(index as u32));
+            return ValueType::Record(index as u32);
         }
         self.records.push(RecordInfo {
             declared: Vec::new(),
@@ -2125,7 +2161,7 @@ impl<M: Machine> Emitter<M> {
             fields: typed,
             usable: true,
         });
-        Ok(ValueType::Record((self.records.len() - 1) as u32))
+        ValueType::Record((self.records.len() - 1) as u32)
     }
 
     /// The arguments of the type `name`, where only those that end up as the
@@ -2658,11 +2694,10 @@ impl<M: Machine> Emitter<M> {
     /// A program with threads makes a new one each time: a root cell belongs to
     /// one thread.
     fn emit_shared_cases(&mut self, program: &Expr) {
-        const SHARED: usize = 8;
         if self.gc_gen.is_none() || self.has_threads {
             return;
         }
-        for tag in 0..SHARED {
+        for tag in 0..crate::machine::SHARED_CASES {
             let names = self.fieldless_cases(tag);
             if !crate::expr_references_any_name(program, &names) {
                 continue;
@@ -3286,7 +3321,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::Nullable(elem) => elem_value_type(elem),
             ty => ty,
         };
-        if nullable || (self.mentions_null && is_heap_pointer(ty) && !is_collection(ty)) {
+        if nullable || (is_heap_pointer(ty) && !is_collection(ty) && self.null_checks()) {
             self.load_slot(Reg::X0, slot);
             self.asm.branch(next, BranchKind::CompareZero(Reg::X0));
         }
@@ -3750,7 +3785,7 @@ impl<M: Machine> Emitter<M> {
         // Several arms look at the tag: read it once.
         let tag = (parts.is_none()
             && matches!(scrutinee_ty, ValueType::Enum(_))
-            && !self.mentions_null
+            && !self.null_checks()
             && arms
                 .iter()
                 .filter(|arm| matches!(arm.pattern, Pattern::Constructor { .. }))
@@ -3840,7 +3875,7 @@ impl<M: Machine> Emitter<M> {
         }
         // Falling past every arm is a match error.
         if !exhaustive {
-            self.emit_runtime_error("match: no pattern matched");
+            self.emit_late_error("match: no pattern matched");
         }
         let result = result.ok_or_else(|| unsupported(span, "a match with no arms"))?;
         self.emit_join(&exits, ValueType::Never, result);
@@ -4324,12 +4359,9 @@ impl<M: Machine> Emitter<M> {
                         self.asm.mov_imm64(Reg::X0, 0);
                         self.asm.sub_reg(Reg::X0, Reg::X0, Reg::X1);
                         // The one Int whose negation is not an Int is -2^31.
-                        let ok = self.asm.new_label();
                         self.asm.sxtw_reg(Reg::X2, Reg::X0);
                         self.asm.cmp_reg(Reg::X2, Reg::X0);
-                        self.asm.branch(ok, BranchKind::Conditional(Cond::Eq));
-                        self.emit_runtime_error("integer overflow in unary negation");
-                        self.asm.bind(ok);
+                        self.emit_report_unless(Cond::Eq, "integer overflow in unary negation");
                         Ok(ValueType::Int)
                     }
                     (UnaryOp::Narrow(NarrowKind::Range { min, max }), ValueType::Int) => {
@@ -4757,6 +4789,9 @@ impl<M: Machine> Emitter<M> {
                     return self.expression(&builtin);
                 }
                 if let Expr::FieldAccess { target, field, .. } = callee.as_ref() {
+                    // Resolve the receiver before accepting a built-in.
+                    // Its cached code depends on the same extension lookup.
+                    use generator_object::BindingFact;
                     let mut all = Vec::with_capacity(arguments.len() + 1);
                     all.push((**target).clone());
                     all.extend(arguments.iter().cloned());
@@ -4791,7 +4826,9 @@ impl<M: Machine> Emitter<M> {
                         && key != "String"
                     {
                         let mangled = format!("__ext_{key}_{field}");
-                        if self.function_exists(&mangled, all.len()) {
+                        if self.binding_query(BindingFact::Function(all.len()), &mangled) {
+                            // Object capture verifies that this selected
+                            // method has a matching dependency record.
                             return self.function_call(&mangled, &all, *span);
                         }
                     }
@@ -4807,12 +4844,14 @@ impl<M: Machine> Emitter<M> {
                     if let Some(ty) = self.builtin_call(field, &all, *span)? {
                         return Ok(ty);
                     }
+                    // Include both the plain-name probe and the receiver
+                    // lookup in the object's positive and negative edges.
                     // A method that is not a builtin is a function taking the
                     // receiver first -- which is what an extension method on
                     // an enum is left as when its name is also a builtin's
                     // (`Result`'s `getOrElse` and a map's are both spelled
                     // that way, with different arities).
-                    if self.function_exists(field, all.len()) {
+                    if self.binding_query(BindingFact::Function(all.len()), field) {
                         return self.function_call(field, &all, *span);
                     }
                     // An extension method declared on more than one type is
@@ -4823,7 +4862,7 @@ impl<M: Machine> Emitter<M> {
                     // them the way the checker does.
                     if let Some(key) = self.extension_type_key_of(target) {
                         let mangled = format!("__ext_{key}_{field}");
-                        if self.function_exists(&mangled, all.len()) {
+                        if self.binding_query(BindingFact::Function(all.len()), &mangled) {
                             return self.function_call(&mangled, &all, *span);
                         }
                     }
@@ -5479,7 +5518,7 @@ impl<M: Machine> Emitter<M> {
 
     /// `Time#nanos`(): nanoseconds on a clock that only goes forward.
     fn emit_time_nanos(&mut self) {
-        self.asm.shared().plat_read_monotonic_ns();
+        self.asm.os_monotonic_ns();
     }
 
     /// Whether `lhs + rhs` makes one list of two.
@@ -5713,7 +5752,7 @@ impl<M: Machine> Emitter<M> {
         if !matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
             && (lhs_ty == ValueType::Null || rhs_ty == ValueType::Null)
         {
-            self.emit_runtime_error("null used as a value");
+            self.emit_late_error("null used as a value");
             return Ok(ValueType::Never);
         }
         // An Int beside a Double takes part as the Double it equals.
@@ -6280,10 +6319,8 @@ impl<M: Machine> Emitter<M> {
                 | BinaryOp::ULong(ArithOp::Divide | ArithOp::Remainder)
         ) {
             // The instruction answers 0 for a division by zero.
-            let ok_label = self.asm.new_label();
-            self.asm.branch(ok_label, BranchKind::CompareNonZero(x1));
-            self.emit_runtime_error("division by zero");
-            self.asm.bind(ok_label);
+            self.asm.cmp_imm(x1, 0);
+            self.emit_report_unless(Cond::Ne, "division by zero");
         }
         match op {
             BinaryOp::Add => self.asm.add_reg(x0, x0, x1),
@@ -6359,11 +6396,8 @@ impl<M: Machine> Emitter<M> {
     fn emit_shift(&mut self, kind: ShiftKind) {
         let (x0, x1, x2) = (Reg::X0, Reg::X1, Reg::X2);
         let ShiftKind { left, bits, signed } = kind;
-        let ok = self.asm.new_label();
         self.asm.cmp_imm(x1, u32::from(bits));
-        self.asm.branch(ok, BranchKind::Conditional(Cond::Cc)); // unsigned
-        self.emit_runtime_error("shift count out of range");
-        self.asm.bind(ok);
+        self.emit_report_unless(Cond::Cc, "shift count out of range"); // unsigned
         // The machines' own shifts by a register fill with zeros. Turning the
         // bits of a negative number over before and after fills with ones.
         let flip = |asm: &mut M| {
@@ -6411,10 +6445,26 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// The same with another message.
-    fn emit_report_unless(&mut self, cond: Cond, message: &'static str) {
+    fn emit_report_unless(
+        &mut self,
+        cond: Cond,
+        message: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
         if self.emit_retreat_unless(cond) {
             return;
         }
+        let label = self.report_label(ReportMessage::Fixed(message.into()));
+        self.asm.leave_unless(label, cond);
+    }
+
+    fn emit_late_error(&mut self, message: impl Into<std::borrow::Cow<'static, str>>) {
+        if !self.emit_retreat() {
+            let label = self.report_label(ReportMessage::Fixed(message.into()));
+            self.asm.branch(label, BranchKind::Unconditional);
+        }
+    }
+
+    fn report_label(&mut self, message: ReportMessage) -> Label {
         let function = self.traced_function();
         let surroundings = self.debug_surroundings();
         let site = &self.error_site;
@@ -6426,7 +6476,7 @@ impl<M: Machine> Emitter<M> {
                 && known.site.inlined_at == site.inlined_at
                 && known.surroundings == surroundings
         });
-        let overflow = match known {
+        match known {
             Some(site) => site.label,
             None => {
                 let label = self.asm.new_label();
@@ -6439,8 +6489,7 @@ impl<M: Machine> Emitter<M> {
                 });
                 label
             }
-        };
-        self.asm.leave_unless(overflow, cond);
+        }
     }
 
     /// The Double whose bits are in x0 as an integer in x0, rounded the way
@@ -7219,7 +7268,7 @@ impl<M: Machine> Emitter<M> {
         self.emit_native_call(call);
         let ready = self.asm.new_label();
         self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X0));
-        self.emit_runtime_error(failure);
+        self.emit_late_error(failure.to_owned());
         self.asm.bind(ready);
         self.emit_heap_string_from_cstring();
         self.asm.add_sp_imm(PATH_BUF_SIZE / 2);
@@ -7295,7 +7344,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Replace a string in x0 that is `null` with the text it shows as.
     fn emit_null_string_as_text(&mut self) {
-        if !self.mentions_null {
+        if !self.null_checks() {
             return;
         }
         let present = self.asm.new_label();
@@ -7310,7 +7359,7 @@ impl<M: Machine> Emitter<M> {
     /// `emit_str_eq` of two strings either of which may be `null`, which
     /// equals only itself.
     fn emit_nullable_str_eq(&mut self) {
-        if !self.mentions_null {
+        if !self.null_checks() {
             self.emit_str_eq();
             return;
         }
@@ -8599,33 +8648,13 @@ impl<M: Machine> Emitter<M> {
     /// `format_double`, made by `double_format.rs`. Clobbers x0-x11; the caller reserves and
     /// releases the stack space.
     fn emit_runtime_double_ascii(&mut self, buffer: Reg, precision: Precision) {
-        use portable_asm::Reg as P;
-        let (entry, table) = match self.double_format {
-            Some(routine) => routine,
-            None => {
-                let rodata = self.asm.rodata();
-                rodata.resize(rodata.len().next_multiple_of(16), 0);
-                let table = self.asm.intern_rodata(&crate::double_format::pow5_table());
-                let entry = self.asm.new_label();
-                self.double_format = Some((entry, table));
-                (entry, table)
-            }
+        let slot = match precision {
+            Precision::Double => &mut self.double_format,
+            Precision::Single => &mut self.float32_format,
         };
-        let entry = match precision {
-            Precision::Double => entry,
-            Precision::Single => match self.float32_format {
-                Some(entry) => entry,
-                None => {
-                    let entry = self.asm.new_label();
-                    self.float32_format = Some(entry);
-                    entry
-                }
-            },
-        };
+        let entry = *slot.get_or_insert_with(|| self.asm.new_label());
         self.asm.mov_reg(Reg::X5, Reg::X0); // V7 = bits
         self.asm.mov_reg(Reg::X4, buffer); // V6 = scratch
-        let table = self.asm.rodata_address(table);
-        self.asm.shared().mov_data_addr(P::V2, table);
         self.asm.shared().call_label(entry);
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.asm.mov_reg(Reg::X1, Reg::X4);
@@ -8644,6 +8673,11 @@ impl<M: Machine> Emitter<M> {
         context: &str,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        // Rendering traverses layouts even when the enclosing function
+        // only returns a string. Validate those layouts on import.
+        if self.binding_queries.borrow().is_some() && !self.object_render_types.contains(&ty) {
+            self.object_render_types.push(ty);
+        }
         match ty {
             ValueType::Never => {} // the program has stopped
             ValueType::Str => self.emit_null_string_as_text(),
@@ -8697,7 +8731,7 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         emit: impl FnOnce(&mut Self) -> Result<(), Diagnostic>,
     ) -> Result<(), Diagnostic> {
-        if !self.mentions_null {
+        if !self.null_checks() {
             return emit(self);
         }
         let null = self.asm.new_label();
@@ -8784,9 +8818,9 @@ impl<M: Machine> Emitter<M> {
     /// The text of the value in x0 through a function compiled for its type.
     /// A type that contains itself needs one: its text cannot be written out
     /// in place to every depth.
-    fn emit_text_by_call(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+    fn text_function(&mut self, span: Span) -> usize {
         const NAME: &str = "$text";
-        let function = match self.generic_functions.places(NAME).next() {
+        match self.generic_functions.places(NAME).next() {
             Some(function) => function,
             None => {
                 let value = crate::en_ident("value", span);
@@ -8800,7 +8834,11 @@ impl<M: Machine> Emitter<M> {
                 });
                 self.generic_functions.len() - 1
             }
-        };
+        }
+    }
+
+    fn emit_text_by_call(&mut self, ty: ValueType, span: Span) -> Result<(), Diagnostic> {
+        let function = self.text_function(span);
         self.push_binding_scopes();
         let slot = self.declare_local("$value", ty);
         self.store_slot(Reg::X0, slot);
@@ -8951,9 +8989,9 @@ impl<M: Machine> Emitter<M> {
     /// set.
     fn emit_init_scalar(&mut self, offset: u32, ty: ValueType) {
         let object = self.asm.new_label();
-        let store = self.asm.new_label();
         let done = self.asm.new_label();
         if ty == ValueType::Double {
+            let store = self.asm.new_label();
             // See `emit_box_scalar`.
             let other = self.asm.new_label();
             self.asm.mov_imm64(Reg::X8, 1 << 60);
@@ -9550,6 +9588,7 @@ impl<M: Machine> Emitter<M> {
         let line = if self.is_draft {
             String::new()
         } else {
+            self.has_unrelocated_effect = true;
             let prefix = self.source.error_prefix(self.error_site.span);
             format!("{prefix}{message}\n")
         };
@@ -9564,7 +9603,12 @@ impl<M: Machine> Emitter<M> {
     fn emit_call_error(&mut self, what: &str) {
         let call = crate::written_builtin_name(&self.error_site.call);
         let message = format!("{call} {what}");
-        self.emit_runtime_error(&message);
+        // Profiling can still emit I/O after the late-report pass.
+        if self.profile.is_some() {
+            self.emit_runtime_error(&message);
+        } else {
+            self.emit_late_error(message);
+        }
     }
 
     /// Fail because the text in x0 is not `what`.
@@ -9598,10 +9642,8 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn emit_call_error_unless(&mut self, fine: Cond, what: &str) {
-        let ok = self.asm.new_label();
-        self.asm.branch(ok, BranchKind::Conditional(fine));
-        self.emit_call_error(what);
-        self.asm.bind(ok);
+        let call = crate::written_builtin_name(&self.error_site.call);
+        self.emit_report_unless(fine, format!("{call} {what}"));
     }
 
     /// `emit_call_error` if the preceding system call failed.
@@ -9625,7 +9667,7 @@ impl<M: Machine> Emitter<M> {
     /// The same for the left operand of a concatenation, in x0, keeping the
     /// right one in x1.
     fn emit_null_left_operand_as_text(&mut self) {
-        if !self.mentions_null {
+        if !self.null_checks() {
             return;
         }
         let present = self.asm.new_label();
@@ -9639,7 +9681,7 @@ impl<M: Machine> Emitter<M> {
 
     fn emit_print_str_to(&mut self, fd: u64) {
         // Printing must not allocate: callers keep unrooted cursors.
-        if self.mentions_null {
+        if self.null_checks() {
             let present = self.asm.new_label();
             self.asm
                 .branch(present, BranchKind::CompareNonZero(Reg::X0));
@@ -10052,7 +10094,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 let ok = self.asm.new_label();
                 self.asm.branch(ok, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error("assertion failed");
+                self.emit_late_error("assertion failed");
                 self.asm.bind(ok);
                 Ok(Some(ValueType::Unit))
             }
@@ -10145,7 +10187,7 @@ impl<M: Machine> Emitter<M> {
                 let valid = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.asm.branch(valid, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("repeat expects a non-negative count");
+                self.emit_late_error("repeat expects a non-negative count");
                 self.asm.bind(valid);
                 self.store_slot(Reg::X0, count);
                 let loop_start = self.asm.new_label();
@@ -10269,7 +10311,7 @@ impl<M: Machine> Emitter<M> {
                 let positive = self.asm.new_label();
                 self.asm.cmp_imm(Reg::X4, 0);
                 self.asm.branch(positive, BranchKind::Conditional(Cond::Gt));
-                self.emit_runtime_error("Random#nextInt expects a positive bound");
+                self.emit_late_error("Random#nextInt expects a positive bound");
                 self.asm.bind(positive);
                 self.emit_random_state_address();
                 self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
@@ -10333,7 +10375,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("Math#powInt expects a non-negative exponent");
+                self.emit_late_error("Math#powInt expects a non-negative exponent");
                 self.asm.bind(non_negative);
                 self.asm.mov_imm64(Reg::X0, 1); // result
                 let loop_start = self.asm.new_label();
@@ -10371,7 +10413,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("Math#sqrtInt expects a non-negative argument");
+                self.emit_late_error("Math#sqrtInt expects a non-negative argument");
                 self.asm.bind(non_negative);
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm.branch(positive, BranchKind::Conditional(Cond::Gt));
@@ -10522,17 +10564,14 @@ impl<M: Machine> Emitter<M> {
             ("head", 1) => {
                 let ty = self.present_expression(&arguments[0])?;
                 if ty == ValueType::EmptyList {
-                    self.emit_runtime_error("head expects a non-empty list");
+                    self.emit_late_error("head expects a non-empty list");
                     return Ok(Some(ValueType::Never));
                 }
                 let ValueType::List(elem) = ty else {
                     return Err(unsupported(span, "head of a non-list"));
                 };
-                let non_empty = self.asm.new_label();
-                self.asm
-                    .branch(non_empty, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error("head expects a non-empty list");
-                self.asm.bind(non_empty);
+                self.asm.cmp_imm(Reg::X0, 0);
+                self.emit_report_unless(Cond::Ne, "head expects a non-empty list");
                 self.emit_load_field(Reg::X0, 0, elem_value_type(elem));
                 Ok(Some(elem_value_type(elem)))
             }
@@ -10991,7 +11030,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X1, 0);
                 self.asm
                     .branch(non_negative, BranchKind::Conditional(Cond::Ge));
-                self.emit_runtime_error("sleep expects a non-negative number of milliseconds");
+                self.emit_late_error("sleep expects a non-negative number of milliseconds");
                 self.asm.bind(non_negative);
                 self.asm.mov_imm64(Reg::X2, 1_000_000);
                 self.asm.mul_reg(Reg::X1, Reg::X1, Reg::X2);
@@ -11400,7 +11439,7 @@ impl<M: Machine> Emitter<M> {
                     self.expression(&arguments[1])?,
                 ];
                 if !types.iter().all(|ty| is_plain_text_type(*ty)) {
-                    self.emit_runtime_error("assertResult failed");
+                    self.emit_late_error("assertResult failed");
                     return Ok(Some(ValueType::Never));
                 }
                 Ok(Some(self.emit_assert_failure(arguments, span)?))
@@ -11417,7 +11456,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(Some(ValueType::Never))
             }
             ("ToDo", 0) => {
-                self.emit_runtime_error("not implemented yet");
+                self.emit_late_error("not implemented yet");
                 Ok(Some(ValueType::Never))
             }
             // `access(path, F_OK)`: the carry flag (Cond::Cc = success)
@@ -11612,7 +11651,7 @@ impl<M: Machine> Emitter<M> {
                 let present = self.asm.new_label();
                 self.asm
                     .branch(present, BranchKind::CompareNonZero(Reg::X0));
-                self.emit_runtime_error(&format!(
+                self.emit_late_error(format!(
                     "failed to get home dir: environment variable {} is not set",
                     M::HOME_VARIABLE
                 ));
@@ -13580,19 +13619,7 @@ impl<M: Machine> Emitter<M> {
         }
         // The lambda identities are part of what makes a specialisation
         // distinct, so they join the argument types in the key.
-        let mut key_types = argument_types.clone();
-        for (_, index) in &lambda_params {
-            key_types.push(ValueType::Record(*index as u32));
-        }
-        for (_, fields) in &dict_params {
-            for (_, index) in fields {
-                key_types.push(ValueType::Set(ListElem::Nested {
-                    depth: 1,
-                    base: ScalarElem::Int,
-                }));
-                key_types.push(ValueType::Record(*index as u32));
-            }
-        }
+        let key_types = Self::specialization_types(&argument_types, &lambda_params, &dict_params);
         let key = (generic, key_types);
         let fresh = !self.specializations.contains_key(&key);
         let index = match self.specializations.get(&key) {
@@ -14087,13 +14114,22 @@ impl<M: Machine> Emitter<M> {
 
     /// Those of `bindings` that nothing hides, outer scopes first.
     fn visible<T: Clone>(&self, bindings: &[HashMap<String, T>]) -> Vec<(String, T)> {
-        bindings
-            .iter()
-            .enumerate()
-            .flat_map(|(depth, scope)| scope.iter().map(move |binding| (depth, binding)))
-            .filter(|(depth, (name, _))| !self.is_bound_within(*depth, name))
-            .map(|(_, (name, value))| (name.clone(), value.clone()))
-            .collect()
+        // Closure fields and hidden arguments are part of the ABI.
+        // Loading a binary installs only reachable bindings, so the hash
+        // table can have a different size and iteration order. Preserve
+        // lexical scope order and name each field within a scope.
+        let mut result = Vec::new();
+        for (depth, scope) in bindings.iter().enumerate() {
+            let first = result.len();
+            result.extend(
+                scope
+                    .iter()
+                    .filter(|(name, _)| !self.is_bound_within(depth, name))
+                    .map(|(name, value)| (name.clone(), value.clone())),
+            );
+            result[first..].sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        result
     }
 
     /// Intern a lambda together with the compile-time environment it was
@@ -14223,7 +14259,7 @@ impl<M: Machine> Emitter<M> {
     /// Whether the `mutable` binding `name` is an object because functions, and
     /// with them other threads, may use it as well.
     pub(super) fn shares_mutable(&self, name: &str) -> bool {
-        self.used_by_functions.contains(name) || self.must_box.contains(name)
+        self.binding_query(generator_object::BindingFact::Shared, name)
     }
 
     /// Ask for boxes for the `mutable` bindings that the thread running
@@ -14245,6 +14281,7 @@ impl<M: Machine> Emitter<M> {
                     .map(|(_, slot, _)| *slot)
                     .or_else(|| self.lookup(&name).map(|(slot, _)| slot));
                 if slot.is_some_and(|slot| self.mutable_slots.contains(&slot)) {
+                    self.object_boxes.push(name.clone());
                     self.wants_box.insert(name);
                 } else if let Some(called) = self.lookup_lambda(&name)
                     && seen.insert(called)
@@ -14378,7 +14415,7 @@ impl<M: Machine> Emitter<M> {
         for (name, target) in env.aliases {
             self.bind_scoped_alias(&name, target);
         }
-        for (name, slot, ty) in env.values {
+        for (name, _, _) in env.values {
             let found = match global_name(&name) {
                 // In another frame the program's binding is where that frame
                 // received it: the slot of the lambda's own frame means
@@ -14391,8 +14428,13 @@ impl<M: Machine> Emitter<M> {
                 }
                 _ => self.captured_slot(index, &name, env.frame),
             };
-            let (slot, ty) = found.unwrap_or((slot, ty));
-            self.bind_slot(&name, ty, slot);
+            // A slot in the enclosing frame with no corresponding
+            // capture has no location in this frame. In particular,
+            // never describe it as a local variable in this function's
+            // debug scopes. Actual free reads are checked by the caller.
+            if let Some((slot, ty)) = found {
+                self.bind_slot(&name, ty, slot);
+            }
         }
     }
 
@@ -14429,7 +14471,9 @@ impl<M: Machine> Emitter<M> {
                 used.push((name.clone(), *ty));
             }
         }
-        used.reverse();
+        // Select the innermost value first, then assign its argument
+        // slot independently of how many scopes produced the environment.
+        used.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         used
     }
 
@@ -14448,6 +14492,28 @@ impl<M: Machine> Emitter<M> {
             }
         }
         lambdas
+    }
+
+    // The replayed request and source call must use the same identity.
+    fn specialization_types(
+        argument_types: &[ValueType],
+        lambda_params: &[(String, usize)],
+        dict_params: &[(String, Vec<(String, usize)>)],
+    ) -> Vec<ValueType> {
+        let mut key_types = argument_types.to_vec();
+        for (_, index) in lambda_params {
+            key_types.push(ValueType::Record(*index as u32));
+        }
+        for (_, fields) in dict_params {
+            for (_, index) in fields {
+                key_types.push(ValueType::Set(ListElem::Nested {
+                    depth: 1,
+                    base: ScalarElem::Int,
+                }));
+                key_types.push(ValueType::Record(*index as u32));
+            }
+        }
+        key_types
     }
 
     /// Whether a lambda of this dictionary, or one that it calls, reads a
@@ -15035,14 +15101,7 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn random_state_cell(&mut self) -> Address<M> {
-        match self.random_state_cell {
-            Some(cell) => cell,
-            None => {
-                let cell = self.asm.reserve_cells(1);
-                self.random_state_cell = Some(cell);
-                cell
-            }
-        }
+        self.shared_cell(crate::machine::SharedCell::RandomState)
     }
 
     /// The name an `extension (this: T) { ... }` block is keyed by, worked out
@@ -15057,7 +15116,8 @@ impl<M: Machine> Emitter<M> {
     /// stands for, for a receiver of type `ty`.
     fn extension_method_for(&self, ty: ValueType, method: &str, arity: usize) -> Option<String> {
         let mangled = format!("__ext_{}_{method}", self.extension_type_key(ty)?);
-        self.function_exists(&mangled, arity).then_some(mangled)
+        self.binding_query(generator_object::BindingFact::Function(arity), &mangled)
+            .then_some(mangled)
     }
 
     fn extension_type_key(&self, ty: ValueType) -> Option<String> {
@@ -15542,6 +15602,7 @@ impl<M: Machine> Emitter<M> {
     fn statement_inner(&mut self, expr: &Expr) -> Result<(), Diagnostic> {
         match expr {
             Expr::Block { expressions, .. } => {
+                let exports = std::mem::take(&mut self.library_exports);
                 self.push_binding_scopes();
                 self.scope_root_counts.push(0);
                 self.collect_block_widenings(expressions);
@@ -15549,6 +15610,17 @@ impl<M: Machine> Emitter<M> {
                     self.declares_parts =
                         self.is_declared_in_parts(expression, &expressions[at + 1..]);
                     self.statement(expression)?;
+                }
+                // Exported functions have no caller yet. Derive the hidden
+                // argument list before leaving the module initialization
+                // frame. Late arguments only record slots and never emit a call.
+                for index in exports {
+                    let info = &self.functions[index].1;
+                    let params: Vec<_> = info.params.iter().map(|(name,_)| name.clone()).collect();
+                    let body = info.body.clone();
+                    let globals = self.push_globals([(params.as_slice(), &*body)], true, &mut Vec::new());
+                    self.settle_globals(index, globals, body.span())?;
+                    self.pending.push(index);
                 }
                 self.pending_widenings.pop();
                 self.pop_binding_scopes();
@@ -16214,16 +16286,62 @@ pub(crate) fn emit_program<M: Machine + Default>(
     expr: Expr,
     config: crate::NativeCompilerConfig,
     source: crate::ProgramSource,
-    mut profile: Option<&mut Vec<ProfiledPlace>>,
+    profile: Option<&mut Vec<ProfiledPlace>>,
     session: crate::BuildSession<'_>,
 ) -> Result<Vec<u8>, Diagnostic> {
+    let start = std::time::Instant::now();
     let (expr, owners) = crate::owned_tables::find_owners(rename_parameters(
         rename_instance_methods(resolve_builtin_module_aliases(expr)),
     ));
-    let expr = &expr;
-    let facts = Facts::of_program(expr, owners);
+    let mut facts = Facts::of_program(&expr, owners);
+    session.measure("native analysis", start);
+    // The client selects a collector calling convention after pruning.
+    // Publish both conventions for independent code, using the same
+    // lowered tree. Neither variant builds an executable or runtime.
+    if session.objects_only
+        && config.gc_generational
+        && session.store.is_some_and(|s| s.publishing().is_some())
+    {
+        if facts.uses_threads {
+            if let Some(single) = generator_object::without_thread_users(&expr) {
+                let single_facts = Facts::of_program(&single, facts.owners.clone());
+                if !single_facts.uses_threads {
+                    emit_with_collector::<M>(
+                        &single,
+                        config,
+                        source.clone(),
+                        &single_facts,
+                        None,
+                        session,
+                    )?;
+                }
+            }
+        } else {
+            facts.uses_threads = true;
+            facts.used_by_functions = crate::expr_walk::used_by_functions(&expr);
+            emit_with_collector::<M>(&expr, config, source.clone(), &facts, None, session)?;
+            facts.uses_threads = false;
+            facts.used_by_functions.clear();
+        }
+    }
+    emit_with_collector::<M>(&expr, config, source, &facts, profile, session)
+}
+
+fn emit_with_collector<M: Machine + Default>(
+    expr: &Expr,
+    config: crate::NativeCompilerConfig,
+    source: crate::ProgramSource,
+    facts: &Facts,
+    mut profile: Option<&mut Vec<ProfiledPlace>>,
+    session: crate::BuildSession<'_>,
+) -> Result<Vec<u8>, Diagnostic> {
     let mut known = Known {
-        roots_are_known: !config.gc_generational || config.keep_variables,
+        // An isolated replacement may use the conservative root convention
+        // directly. The linker compares its complete root and relocation
+        // records to the original before it can accept the replacement.
+        roots_are_known: session.replacing_body()
+            || !config.gc_generational
+            || config.keep_variables,
         ..Known::default()
     };
     loop {
@@ -16233,7 +16351,7 @@ pub(crate) fn emit_program<M: Machine + Default>(
             expr,
             config,
             source.clone(),
-            &facts,
+            facts,
             &known,
             &mut found,
             profile.as_deref_mut(),
@@ -16532,10 +16650,21 @@ fn emit_program_knowing<M: Machine + Default>(
             HashSet::default()
         },
         mentions_null: facts.mentions.null,
+        consulted_null: false,
+        binding_queries: Default::default(),
+        object_prefixes: Vec::new(),
+        object_render_types: Vec::new(),
+        object_cells: Vec::new(),
+        object_structs: Vec::new(),
+        object_closures: Vec::new(),
+        object_members: Vec::new(),
+        object_boxes: Vec::new(),
+        has_unrelocated_effect: false,
         starts_children: M::COPIES_PROCESSES && facts.mentions.start_child,
         uses_attempt,
         keeps_records: uses_attempt || facts.mentions.cleanup,
         mutable_names: facts.mentions.mutable.clone(),
+        builtin_mutables: Vec::new(),
         writes_out: !config.keep_variables,
         is_draft: !known.roots_are_known,
         assigned_by_functions: facts.assigned_by_functions.clone(),
@@ -16603,8 +16732,20 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_lasting_roots();
     }
 
+    let phase = std::time::Instant::now();
     emitter.emit_shared_cases(expr);
+    if let Some(store) = session.store
+        && store.publishing().is_some()
+    {
+        let roots = store.link_roots();
+        for (index, (name, _)) in emitter.functions.iter().enumerate() {
+            if roots.contains(name) {
+                emitter.library_exports.push(index);
+            }
+        }
+    }
     emitter.statement(expr)?;
+    let phase = session.measure("native initializers and entry", phase);
     // The queued `thread` bodies, in the order they were handed over. They run
     // inside the program's own frame, so anything they closed over is still
     // where they left it.
@@ -16708,15 +16849,34 @@ fn emit_program_knowing<M: Machine + Default>(
             emitter.emit_function(index, session, config)?;
         }
     }
+    let phase = session.measure("native functions", phase);
+    if session.replacing_body() && known.roots_are_known {
+        // Helper symbols are imports of the saved object. They have
+        // definitions in the previously linked image already.
+        found.wants_box = std::mem::take(&mut emitter.wants_box);
+        found.roots = emitter.roots;
+        found.link_units = std::mem::take(&mut emitter.link_units);
+        return Ok(Some(Vec::new()));
+    }
     emitter.debug_routine("library");
     if let Some(label) = emitter.member_scalar_label {
         emitter.emit_member_scalar_routine(label);
     }
-    if let Some((entry, _)) = emitter.double_format {
-        crate::double_format::emit(emitter.asm.shared(), entry, Precision::Double);
-    }
-    if let Some(entry) = emitter.float32_format {
-        crate::double_format::emit(emitter.asm.shared(), entry, Precision::Single);
+    // The formatting routines own the power table. Moving, adding or
+    // removing their first caller cannot strand it inside a text object.
+    if emitter.double_format.is_some() || emitter.float32_format.is_some() {
+        let rodata = emitter.asm.rodata();
+        rodata.resize(rodata.len().next_multiple_of(16), 0);
+        let offset = emitter
+            .asm
+            .intern_rodata(&crate::double_format::pow5_table());
+        let table = emitter.asm.rodata_address(offset);
+        if let Some(entry) = emitter.double_format {
+            crate::double_format::emit(emitter.asm.shared(), entry, Precision::Double, table);
+        }
+        if let Some(entry) = emitter.float32_format {
+            crate::double_format::emit(emitter.asm.shared(), entry, Precision::Single, table);
+        }
     }
     if let Some(entry) = emitter.double_parse {
         crate::double_parse::emit(emitter.asm.shared(), entry);
@@ -16728,7 +16888,10 @@ fn emit_program_knowing<M: Machine + Default>(
         emitter.emit_store_homes(&site.surroundings.homes);
         emitter.debug_inside(&site.surroundings);
         emitter.error_site = site.site;
-        emitter.emit_runtime_error(site.message);
+        match site.message {
+            ReportMessage::Fixed(message) => emitter.emit_runtime_error(&message),
+            ReportMessage::InRegister(span) => emitter.emit_inline_failure(span),
+        }
     }
     emitter.error_site.inlined_at.clear();
     emitter.set_traced_function(0);
@@ -16794,10 +16957,13 @@ fn emit_program_knowing<M: Machine + Default>(
     found.wants_box = std::mem::take(&mut emitter.wants_box);
     found.roots = emitter.roots;
     if !known.roots_are_known {
+        let phase = session.measure("native helpers", phase);
         found.roots_in_cells = emitter.find_roots_in_cells();
+        session.measure("native root lifetimes", phase);
         return Ok(None);
     }
 
+    session.measure("native helpers", phase);
     if session.objects_only {
         found.link_units = std::mem::take(&mut emitter.link_units);
         return Ok(Some(Vec::new()));

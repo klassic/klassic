@@ -15,7 +15,7 @@ struct Method {
 #[derive(Default)]
 pub(super) struct PrivateMethods {
     by_name: HashMap<String, Vec<Method>>,
-    resolved: HashMap<Span, String>,
+    resolved: HashMap<Span, Vec<(String, String)>>,
 }
 
 impl PrivateMethods {
@@ -37,10 +37,10 @@ impl PrivateMethods {
             };
             let receiver = normalise_receiver_annotation(receiver_type);
             for method in methods {
-                if let Expr::DefDecl { name, .. } = method {
+                if let Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } = method {
                     result
                         .by_name
-                        .entry(written_name(name).to_owned())
+                        .entry(klassic_syntax::written_method(name))
                         .or_default()
                         .push(Method {
                             receiver: receiver.clone(),
@@ -75,23 +75,55 @@ impl PrivateMethods {
         hidden
     }
 
-    pub(super) fn select(&mut self, span: Span, method: String) {
-        self.resolved.insert(span, method);
+    /// Resolve the spelling at the use, including implicit calls made
+    /// by operators and generic constraints before fields are rewritten.
+    pub(super) fn visible_name<'a>(
+        &'a self,
+        field: &'a str,
+        receiver: &str,
+        span: Span,
+    ) -> &'a str {
+        self.by_name
+            .get(field)
+            .into_iter()
+            .flatten()
+            .find(|m| {
+                m.receiver == receiver && m.scope.start <= span.start && span.end <= m.scope.end
+            })
+            .map_or(field, |m| m.name.as_str())
+    }
+
+    pub(super) fn select(&mut self, span: Span, receiver: String, method: String) {
+        self.resolved
+            .entry(span)
+            .or_default()
+            .push((receiver, method));
     }
 
     /// Give the backend the exact method chosen by inference. The tree must
     /// keep its shape and addresses, which are keys for the inferred types.
-    pub(super) fn rename(&self, expr: &mut Expr) {
+    pub(super) fn rename(&self, expr: &mut Expr, checker: &super::TypeChecker) {
         if self.resolved.is_empty() {
             return;
         }
-        if let Expr::FieldAccess { field, span, .. } = expr
-            && let Some(method) = self.resolved.get(span)
-            && field == written_name(method)
+        // All specializations of a generic call have the original
+        // source location. Only the concrete receiver identifies which
+        // selection belongs to this node.
+        if let Expr::FieldAccess {
+            target,
+            field,
+            span,
+        } = expr
+            && let Some(methods) = self.resolved.get(span)
+            && let Some(receiver) = checker.node_type(target)
+            && let Some(key) = super::dispatch_key_for_type(&receiver)
+            && let Some((_, method)) = methods
+                .iter()
+                .find(|(owner, method)| *owner == key && field == written_name(method))
         {
             field.clone_from(method);
         }
-        expr.for_each_child_mut(&mut |child| self.rename(child));
+        expr.for_each_child_mut(&mut |child| self.rename(child, checker));
     }
 }
 

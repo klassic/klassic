@@ -1,6 +1,7 @@
 module std.http2
 
 import std.bytes
+import std.option
 import std.concurrent.{channel, lock}
 import std.time.{nowMillis}
 import std.net

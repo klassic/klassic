@@ -64,7 +64,7 @@ pub fn analyze_proofs(expr: &Expr, config: ProofConfig) -> Result<(), Diagnostic
         for proof in proofs {
             let mut deps = proof.dependencies.iter().cloned().collect::<Vec<_>>();
             deps.sort();
-            eprintln!(
+            klassic_syntax::build_log!(
                 "[trust] proof '{}' is trusted (level {}); depends on [{}]",
                 proof.name,
                 proof.level,
@@ -233,6 +233,11 @@ pub(super) fn each_name<'a>(expr: &'a Expr, visit: &mut impl FnMut(&'a str)) {
     match expr {
         Expr::Identifier { name, .. } => {
             visit(name);
+        }
+        Expr::CompiledBinding { header, .. } => {
+            for name in &header.inputs.reads {
+                visit(name);
+            }
         }
         Expr::ModuleHeader { .. }
         | Expr::Import { .. }

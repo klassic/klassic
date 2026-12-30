@@ -56,6 +56,16 @@ jobs:
           package-manager-cache: false
       - name: Build the shared compiler
         run: cargo build --locked --release --bin klassic
+      - name: Publish and consume the bundled modules without the cache
+        run: >-
+          python3 tools/test_stdlib_modules.py target/release/klassic
+          linux-x86_64 aarch64-unknown-linux-gnu aarch64-apple-darwin
+          x86_64-pc-windows-msvc wasm32-unknown-unknown wasm32-wasip1 web
+      - name: Verify unrelated edits reuse the Notes GUI
+        run: >-
+          python3 tools/test_gui_incremental.py target/release/klassic
+          linux-x86_64 aarch64-unknown-linux-gnu aarch64-apple-darwin
+          x86_64-pc-windows-msvc wasm32-unknown-unknown web
       - name: Check dependency invalidation and byte-identical linking
         run: python3 tools/benchmark_modules.py target/release/klassic --verify-api --verify-layout --verify-bodies --sizes 100 1000
       - name: Record build and execution times on the runner
@@ -299,6 +309,10 @@ jobs:
         id: linux-release
         if: ${{ !cancelled() }}
         run: cargo build --release
+
+      - name: Compare source and binary imports for all native programs
+        if: ${{ steps.linux-release.outcome == 'success' && !cancelled() }}
+        run: python3 tools/test_module_programs.py target/release/klassic
 
       # Some 70 programs with all of std.gui: an optimized compiler builds them
       # in a quarter of the time.
@@ -752,9 +766,12 @@ jobs:
             exit 1
           }
 
+  # Both macOS jobs require an arm64 host. Request the second machine
+  # only when the first job has released its hosted runner. Still run
+  # the cross-built suite if the native test reported a failure.
   cross-exec-macos:
-    if: ${{ !inputs.gc_performance }}
-    needs: cross-build
+    if: ${{ !cancelled() && !inputs.gc_performance && needs.cross-build.result == 'success' }}
+    needs: [cross-build, test-macos]
     runs-on: macos-latest
     steps:
       - name: Show runner architecture

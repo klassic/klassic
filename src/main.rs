@@ -28,6 +28,7 @@ mod in_order;
 mod json;
 mod lsp;
 mod mcp;
+mod module_batch;
 mod modules;
 mod packages;
 mod profile;
@@ -122,6 +123,23 @@ struct Invocation {
 }
 
 impl Invocation {
+    fn report_publication(&self, started: std::time::Instant, writing: std::time::Instant) {
+        let published = std::time::Instant::now();
+        let elapsed_ms = |t| published.duration_since(t).as_secs_f64() * 1000.0;
+        eprintln!("check and publish output: {:.3} ms", elapsed_ms(writing));
+        eprintln!("build including output: {:.3} ms", elapsed_ms(started));
+        eprintln!(
+            "driver through publication: {:.3} ms",
+            elapsed_ms(self.start)
+        );
+        #[cfg(windows)]
+        eprintln!("driver entry (QPC ticks): {}", self.counter);
+        #[cfg(not(windows))]
+        if let Ok(stamp) = self.entered.duration_since(std::time::UNIX_EPOCH) {
+            eprintln!("driver entry (unix ns): {}", stamp.as_nanos());
+        }
+    }
+
     fn begin() -> Self {
         Self {
             #[cfg(windows)]
@@ -341,6 +359,17 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
         action => action,
     };
     match action {
+        RunAction::BuildModules(paths) => {
+            let target = direct_target
+                .ok_or_else(|| report("no native backend for this host, pass --target".into()))?;
+            module_batch::build(
+                paths,
+                &command.config.module_dirs,
+                command.config.build_options,
+                native_config(target),
+                invocation,
+            )
+        }
         RunAction::BuildProject { .. } | RunAction::RunProject => {
             unreachable!("the program of the project has been looked up")
         }
@@ -350,7 +379,6 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
             kind,
         } => {
             let started = std::time::Instant::now();
-            let text = read_program(&input)?;
             // The default target is the detected host (macOS arm64 ->
             // the direct Mach-O backend, Linux x86_64 -> direct ELF);
             // an explicit --target selects a cross build.
@@ -362,19 +390,65 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                 return Err(1);
             };
             let options = command.config.build_options;
-            let found = modules::find_for_build(&input, &text, options.jobs).map_err(|error| {
+            let config = native_config(target);
+            let bundled = options.emit_module
+                && input.components().count() == 1
+                && input
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("std.") && !name.ends_with(".kl"))
+                && !input.exists();
+            let text = if bundled {
+                klassic_native::standard_module(input.to_str().unwrap(), config)
+                    .map_err(|message| report(format!("{}: {message}", input.display())))?
+            } else {
+                read_program(&input)?
+            };
+            let name = input.display().to_string();
+            let find =
+                |jobs| modules::find_for_build(&input, &text, jobs, &command.config.module_dirs);
+            // Read the last native link in parallel with source discovery.
+            // Always resolve all imports, then validate the complete input
+            // key. A stale hint cannot select a different entry.
+            let workers = options
+                .jobs
+                .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+            let (found, previous) = if workers > 1
+                && !options.emit_module
+                && config.wasm.is_none()
+                && text.contains("import")
+                && let Some(cache) = build_cache(options, config)
+            {
+                std::thread::scope(|scope| {
+                    let earlier = std::thread::Builder::new()
+                        .spawn_scoped(scope, || cache.previous(&name, config, true));
+                    match earlier {
+                        Ok(reader) => (
+                            find(Some((workers - 1).min(options.jobs.unwrap_or(8)))),
+                            reader.join().unwrap(),
+                        ),
+                        Err(_) => (find(options.jobs), None),
+                    }
+                })
+            } else {
+                (find(options.jobs), None)
+            };
+            let found = found.map_err(|error| {
                 eprintln!("{error}");
                 1
             })?;
+            let mut libraries = std::collections::BTreeMap::new();
             let user_modules: Vec<_> = found
                 .into_iter()
-                .map(|found| {
+                .filter_map(|found| {
                     #[cfg(windows)]
                     if let Some(id) = found.id {
                         build_inputs.modules.insert(found.file.clone(), id);
                     }
+                    if let Some(unit) = found.library {
+                        libraries.insert(found.module.path.clone(), unit);
+                    }
                     build_inputs.paths.push(found.file);
-                    found.module
+                    (!found.module.path.starts_with("std.")).then_some(found.module)
                 })
                 .collect();
             if options.timings {
@@ -384,15 +458,30 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                     started.elapsed().as_secs_f64() * 1000.0
                 );
             }
-            let name = input.display().to_string();
             let compiling = std::time::Instant::now();
-            let mut compiled = compile_or_find(
-                command.config.build_options,
-                Wanted::Executable,
+            for (path, unit) in &libraries {
+                if !unit.compatible(config) {
+                    return Err(report(format!(
+                        "module {path} was built for a different target or compiler configuration"
+                    )));
+                }
+            }
+            let wanted = if options.emit_module {
+                Wanted::Module
+            } else {
+                Wanted::Executable
+            };
+            let mut compiled = compile_with_libraries(
+                options,
+                wanted,
                 &name,
                 &text,
-                &user_modules,
-                native_config(target),
+                config,
+                Resolved {
+                    user_modules: &user_modules,
+                    libraries: &libraries,
+                    previous,
+                },
             );
             let pending = compiled.relinked.take();
             let bytes = compiled.report()?;
@@ -403,7 +492,7 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                 );
             }
             let writing = std::time::Instant::now();
-            if input != Path::new("-") {
+            if !bundled && input != Path::new("-") {
                 build_inputs.paths.push(input);
             }
             build_inputs
@@ -412,7 +501,9 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
             build_inputs.paths.extend(
                 klassic_native::embedded_paths(&name, &text, &user_modules).map_err(report)?,
             );
-            if let Some(wasm) = command.config.build_options.wasm {
+            if options.emit_module {
+                build_output::library(output, &bytes, build_inputs, options.jobs)?;
+            } else if let Some(wasm) = command.config.build_options.wasm {
                 if !matches!(kind, ProgramKind::Console) {
                     return Err(report(
                         "native window options cannot be used for Wasm".into(),
@@ -431,20 +522,7 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                 )?;
             }
             if options.timings {
-                let published = std::time::Instant::now();
-                let elapsed_ms = |t| published.duration_since(t).as_secs_f64() * 1000.0;
-                eprintln!("check and publish output: {:.3} ms", elapsed_ms(writing));
-                eprintln!("build including output: {:.3} ms", elapsed_ms(started));
-                eprintln!(
-                    "driver through publication: {:.3} ms",
-                    elapsed_ms(invocation.start)
-                );
-                #[cfg(windows)]
-                eprintln!("driver entry (QPC ticks): {}", invocation.counter);
-                #[cfg(not(windows))]
-                if let Ok(stamp) = invocation.entered.duration_since(std::time::UNIX_EPOCH) {
-                    eprintln!("driver entry (unix ns): {}", stamp.as_nanos());
-                }
+                invocation.report_publication(started, writing);
             }
             Ok(())
         }
@@ -717,7 +795,7 @@ fn compile_and_report(
 struct Compiled {
     // Only native build requests can reuse a linked layout. Publish their
     // new cache entry alongside the executable, before reporting completion.
-    relinked: Option<(&'static Cache, Vec<u8>)>,
+    relinked: Option<(&'static Cache, cache::Relinked)>,
     executable: Result<Vec<u8>, String>,
     warnings: String,
 }
@@ -750,18 +828,82 @@ fn compile_or_find(
     user_modules: &[UserModuleSource],
     config: NativeCompilerConfig,
 ) -> Compiled {
+    compile_with_libraries(
+        options,
+        wanted,
+        name,
+        text,
+        config,
+        Resolved {
+            user_modules,
+            libraries: &Default::default(),
+            previous: None,
+        },
+    )
+}
+
+struct Resolved<'a> {
+    user_modules: &'a [UserModuleSource],
+    libraries: &'a std::collections::BTreeMap<String, klassic_native::CompiledModule>,
+    previous: Option<cache::Previous>,
+}
+
+fn build_cache(options: cli::BuildOptions, config: NativeCompilerConfig) -> Option<&'static Cache> {
     static CACHE: std::sync::OnceLock<Option<Cache>> = std::sync::OnceLock::new();
-    // The report about trusted proofs is written while compiling.
-    let cache = CACHE
-        .get_or_init(Cache::open)
-        .as_ref()
-        .filter(|_| !config.warn_trust && !options.no_cache);
-    let key = cache.map(|cache| cache.key(wanted, name, text, user_modules, &config));
+    if options.no_cache || config.warn_trust {
+        return None;
+    }
+    CACHE.get_or_init(Cache::open).as_ref()
+}
+
+fn compile_with_libraries(
+    options: cli::BuildOptions,
+    wanted: Wanted,
+    name: &str,
+    text: &str,
+    config: NativeCompilerConfig,
+    resolved: Resolved<'_>,
+) -> Compiled {
+    let Resolved {
+        user_modules,
+        libraries,
+        mut previous,
+    } = resolved;
+    let cache = build_cache(options, config);
+    let key = cache.and_then(|cache| {
+        let mut key = cache.key(wanted, name, text, user_modules, &config);
+        for module in libraries.values() {
+            let bytes = module.original_bytes()?;
+            key.extend((bytes.len() as u64).to_le_bytes());
+            key.extend_from_slice(bytes);
+        }
+        Some(key)
+    });
+    let can_relink = options.build
+        && libraries.is_empty()
+        && wanted == Wanted::Executable
+        && config.wasm.is_none()
+        && !user_modules.is_empty();
     if let (Some(cache), Some(key)) = (cache, &key)
-        && let Some(built) = cache.find(key)
+        && let Some(built) = previous
+            .as_mut()
+            .and_then(|p| p.take_if_matching(key))
+            .or_else(|| cache.find(key))
+            .or_else(|| {
+                if can_relink {
+                    cache.restore_relinked(key, config, previous.as_mut())
+                } else {
+                    None
+                }
+            })
     {
         if options.explain {
-            eprintln!("reuse {name}: whole-program cache hit");
+            let hit = if wanted == Wanted::Module {
+                "compiled module"
+            } else {
+                "whole-program"
+            };
+            klassic_syntax::build_log!("reuse {name}: {hit} cache hit");
         }
         return Compiled {
             relinked: None,
@@ -776,20 +918,22 @@ fn compile_or_find(
             "trust diagnostics"
         } else if cache.is_none() {
             "cache unavailable"
+        } else if wanted == Wanted::Module {
+            "compiled module cache miss"
         } else {
             "whole-program cache miss"
         };
-        eprintln!("rebuild {name}: {reason}");
+        klassic_syntax::build_log!("rebuild {name}: {reason}");
     }
     let config = NativeCompilerConfig {
         problems_only: wanted == Wanted::Problems,
         ..config
     };
-    if options.build
-        && wanted == Wanted::Executable
+    if can_relink
         && let (Some(cache), Some(input)) = (cache, &key)
-        && let Some(built) = cache.relink(
-            name,
+        && let Some(previous) = previous.or_else(|| cache.previous(name, config, false))
+        && let Some((built, record)) = cache.relink(
+            previous,
             input,
             user_modules,
             config,
@@ -800,7 +944,7 @@ fn compile_or_find(
         // A second build of the edited source must not compile the same
         // replacement body again. Keep the original layout for other edits.
         return Compiled {
-            relinked: Some((cache, key.unwrap())),
+            relinked: Some((cache, record)),
             executable: Ok(built.executable),
             warnings: built.warnings,
         };
@@ -808,24 +952,77 @@ fn compile_or_find(
     let units = cache
         .filter(|_| options.build)
         .map(|cache| cache::Units::open(cache, name, config));
+    let cache_store = units
+        .as_ref()
+        .map(|c| c as &dyn klassic_native::ModuleStore);
+    let mut modules = Vec::new();
+    let mut entry = None;
+    let output = if wanted == Wanted::Module {
+        let file = Path::new(name);
+        let unit = match klassic_native::CompiledModule::prepare(text, file, config) {
+            Ok(unit) => unit,
+            Err(e) => return Compiled::failed(e),
+        };
+        let path = unit.path();
+        if libraries.contains_key(path) || user_modules.iter().any(|m| m.path == path) {
+            return Compiled::failed(format!("import cycle detected through module `{path}`"));
+        }
+        if !path.starts_with("std.") {
+            modules.extend_from_slice(user_modules);
+            modules.push(UserModuleSource {
+                path: path.into(),
+                source: text.into(),
+                directory: file.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            });
+        }
+        entry = Some(format!("import {path}\n()"));
+        Some(unit)
+    } else {
+        None
+    };
+    let overlay = if libraries.is_empty() && output.is_none() {
+        None
+    } else {
+        match klassic_native::LibraryStore::new(cache_store, libraries, output) {
+            Ok(overlay) => Some(overlay),
+            Err(error) => return Compiled::failed(error),
+        }
+    };
     let session = klassic_native::BuildSession {
+        publication: overlay.as_ref().and_then(|o| o.publication()),
         wasm: config.wasm,
-        store: units
+        store: overlay
             .as_ref()
-            .map(|c| c as &dyn klassic_native::ModuleStore),
+            .map(|s| s as &dyn klassic_native::ModuleStore)
+            .or(cache_store),
         jobs: options.jobs,
         explain: options.explain,
         timings: options.timings,
-        objects_only: false,
+        objects_only: wanted == Wanted::Module,
     };
-    let (result, warnings) =
-        compile_program_in(name, STDLIB_PRELUDE, text, user_modules, config, session);
+    let (result, warnings) = compile_program_in(
+        if entry.is_some() {
+            "<expression>"
+        } else {
+            name
+        },
+        STDLIB_PRELUDE,
+        entry.as_deref().unwrap_or(text),
+        if modules.is_empty() {
+            user_modules
+        } else {
+            &modules
+        },
+        config,
+        session,
+    );
     let warnings: String = warnings
         .iter()
         .map(|warning| format!("{warning}\n"))
         .collect();
     let executable = match (result, wanted) {
         (Ok(bytes), Wanted::Executable) => Ok(bytes),
+        (Ok(_), Wanted::Module) => overlay.expect("module output").finish(),
         (Ok(_), Wanted::Problems) => Ok(Vec::new()),
         (Err(error), _) => Err(error.to_string()),
     };
@@ -1124,6 +1321,18 @@ fn ordered_map<T: Sync, U: Send>(
     jobs: Option<usize>,
     apply: impl Fn(&T) -> U + Sync,
 ) -> Vec<U> {
+    ordered_work(items, jobs, 8, None, apply)
+}
+
+// The batch compiler uses the same bounded queue with compiler-sized
+// stacks and enough work in a single unit to occupy one worker.
+fn ordered_work<T: Sync, U: Send>(
+    items: &[T],
+    jobs: Option<usize>,
+    minimum: usize,
+    stack: Option<usize>,
+    apply: impl Fn(&T) -> U + Sync,
+) -> Vec<U> {
     let workers = jobs
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
@@ -1131,7 +1340,7 @@ fn ordered_map<T: Sync, U: Send>(
                 .min(8)
         })
         .clamp(1, 64)
-        .min(items.len().div_ceil(8));
+        .min(items.len().div_ceil(minimum));
     if workers <= 1 {
         return items.iter().map(apply).collect();
     }
@@ -1142,10 +1351,11 @@ fn ordered_map<T: Sync, U: Send>(
         let others: Vec<_> = batches
             .map(|batch| {
                 let run = &run;
-                (
-                    batch,
-                    std::thread::Builder::new().spawn_scoped(scope, move || run(batch)),
-                )
+                let mut thread = std::thread::Builder::new();
+                if let Some(size) = stack {
+                    thread = thread.stack_size(size);
+                }
+                (batch, thread.spawn_scoped(scope, move || run(batch)))
             })
             .collect();
         let mut result = run(first);

@@ -207,7 +207,8 @@ enum Element { case Entry(value: Int) }
 def read(e: Element): Int = e match { case Entry(n) => n }
 val roots: Array<Element> = Array#empty()
 mutable i = 0
-val count = if(isEmpty(CommandLine#args())) 1 else 30000
+val batches = size(CommandLine#args())
+val count = if(batches == 0) 1 else 30000 * batches
 while (i < count) { roots.push(Entry(i)); i += 1 }
 def double(s: String, levels: Int): String =
     if(levels <= 0) s else double(s + s, levels - 1)
@@ -262,11 +263,14 @@ println(read(roots[count - 1]))
     };
     let idle = run(&[], b"262144000\n0\n");
     assert!(idle.iter().all(|(_, fields)| *fields == 0), "{idle:?}");
-    // A worker races the primary to claim a batch. Allow another trial
-    // when the primary got them all, but verify every run's output.
+    // The primary can claim all batches before a newly started helper
+    // gets scheduled on a busy runner. Increase the live frontier on
+    // each retry, with the same heap limit and verification on every run.
     let mut workers = idle;
-    for _ in 0..3 {
-        let busy = run(&["backlog"], b"262144000\n29999\n");
+    let batches = ["backlog"; 3];
+    for count in 1..=batches.len() {
+        let expected = format!("262144000\n{}\n", count * 30000 - 1);
+        let busy = run(&batches[..count], expected.as_bytes());
         for ((started, fields), (alive, scanned)) in workers.iter_mut().zip(busy) {
             *started |= alive;
             *fields += scanned;

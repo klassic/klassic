@@ -107,9 +107,9 @@ fn notes_with(
     members_at: Option<usize>,
 ) -> ProgramNotes {
     let user_modules = program.modules;
-    let (source, mut view) = bundle(program, taken);
-    let offset = view.prelude_byte_offset;
     let target = NativeTarget::host().unwrap_or(NativeTarget::LinuxX86_64);
+    let (source, mut view) = bundle(program, taken, target, None);
+    let offset = view.prelude_byte_offset;
     let Ok(expr) = resolve_names(
         &source,
         &mut view,

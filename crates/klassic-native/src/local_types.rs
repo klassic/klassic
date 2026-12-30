@@ -20,12 +20,12 @@ struct Names {
     cases: HashMap<String, String>,
 }
 
-pub(crate) fn lift_local_types(expr: &mut Expr) {
+pub(crate) fn lift_local_types(expr: &mut Expr, base: usize) {
     let Expr::Block { expressions, .. } = expr else {
         // A single expression: put the block around it that others have.
         let span = expr.span();
         let mut lifted = Vec::new();
-        lift(expr, &mut lifted);
+        lift(expr, &mut lifted, base);
         if !lifted.is_empty() {
             lifted.push(std::mem::replace(expr, Expr::Unit { span }));
             *expr = Expr::Block {
@@ -37,30 +37,50 @@ pub(crate) fn lift_local_types(expr: &mut Expr) {
     };
     let mut all = Vec::with_capacity(expressions.len());
     for mut item in std::mem::take(expressions) {
-        lift(&mut item, &mut all);
+        let start = all.len();
+        lift(&mut item, &mut all, base);
+        // The lifted declarations are private implementation details even
+        // when the function containing them is exported.
+        if start < all.len() && start > 0 {
+            let (before, added) = all.split_at_mut(start);
+            if let Expr::ModuleHeader {
+                name,
+                hidden,
+                private,
+                ..
+            } = &mut before[0]
+            {
+                for decl in added {
+                    hidden.push(decl.span());
+                    private.extend(crate::module_member_names(name, decl).into_iter().filter(
+                        |member| !crate::prelude_names_of(name).contains(&member.as_str()),
+                    ));
+                }
+            }
+        }
         all.push(item);
     }
     *expressions = all;
 }
 
-fn lift(expr: &mut Expr, lifted: &mut Vec<Expr>) {
+fn lift(expr: &mut Expr, lifted: &mut Vec<Expr>, base: usize) {
     if let Expr::Block { expressions, .. } = expr
         && expressions.iter().any(moves)
     {
-        let names = declared(expressions);
+        let names = declared(expressions, base);
         for expression in expressions.iter_mut() {
             names.rename(expression);
         }
         for mut expression in std::mem::take(expressions) {
             if moves(&expression) {
-                lift(&mut expression, lifted);
+                lift(&mut expression, lifted, base);
                 lifted.push(expression);
             } else {
                 expressions.push(expression);
             }
         }
     }
-    expr.for_each_child_mut(&mut |child| lift(child, lifted));
+    expr.for_each_child_mut(&mut |child| lift(child, lifted, base));
 }
 
 fn moves(expr: &Expr) -> bool {
@@ -75,10 +95,10 @@ fn moves(expr: &Expr) -> bool {
     }
 }
 
-fn declared(expressions: &[Expr]) -> Names {
+fn declared(expressions: &[Expr], base: usize) -> Names {
     let mut names = Names::default();
     for expression in expressions {
-        let renamed = |name: &str| another_name(name, expression.span().start);
+        let renamed = |name: &str| another_name(name, expression.span().start - base);
         match expression {
             Expr::RecordDeclaration { name, .. } | Expr::TypeAlias { name, .. } => {
                 names.types.insert(name.clone(), renamed(name));

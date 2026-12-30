@@ -14,6 +14,7 @@ use super::{ProgramUses, TypeChecker, VariableType, concrete_annotation, numeric
 /// The checker knows an expression by its address, so the program is only lent
 /// out for reading and for changes that leave every expression in its place.
 pub struct CheckedProgram {
+    pub(super) inputs: super::LoweringInputs,
     expr: Expr,
     checker: TypeChecker,
     /// What `leave_out` took from functions that stay.
@@ -28,6 +29,16 @@ pub struct ResolvedDispatch {
     pub after: Result<CheckedProgram, Box<(Expr, Diagnostic)>>,
 }
 
+/// The driver resolves ownership and visibility. Only the checker
+/// can produce a contract with settled type schemes and evidence.
+pub struct PublicTypes<'a> {
+    pub path: &'a str,
+    pub prefix: &'a str,
+    pub owned: &'a dyn Fn(Span) -> bool,
+    pub visible: &'a dyn Fn(Span) -> bool,
+    pub publish: &'a dyn Fn(super::ModuleTypes, super::CheckedUnit),
+}
+
 impl CheckedProgram {
     /// Check a standalone program like `typecheck_program_isolated`. One that
     /// has mistakes comes back with them.
@@ -40,22 +51,84 @@ impl CheckedProgram {
         Self::check_with(checker, expr)
     }
 
-    fn check_with(checker: TypeChecker, expr: Expr) -> Result<Self, Box<(Expr, Diagnostic)>> {
-        Self::check_in(checker, expr, None, false)
+    pub fn lowering_inputs(&self) -> super::LoweringInputs {
+        self.inputs.clone()
+    }
+
+    pub(super) fn check_with(
+        checker: TypeChecker,
+        expr: Expr,
+    ) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        Self::check_in(checker, expr, None, false, None, vec![])
     }
     fn check_in(
         mut checker: TypeChecker,
         mut expr: Expr,
         store: Option<&dyn klassic_syntax::ModuleStore>,
         explain: bool,
+        publication: Option<PublicTypes<'_>>,
+        units: Vec<(&str, usize, &[u8])>,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         let _scope = UserTypesGuard::enter();
         checker.push_scope();
         checker.install_builtins();
         match checker.infer_cached(&expr, store, explain) {
             Ok(_) => {
-                checker.private_methods.rename(&mut expr);
+                checker.private_methods.rename(&mut expr, &checker);
+                if let Some(output) = publication {
+                    let items = match &expr {
+                        Expr::Block { expressions, .. } => expressions.as_slice(),
+                        one => std::slice::from_ref(one),
+                    };
+                    let types = super::ModuleTypes::project(
+                        &checker,
+                        items,
+                        output.path,
+                        output.prefix,
+                        output.visible,
+                    );
+                    match types {
+                        Ok(types) => {
+                            match super::CheckedUnit::capture(
+                                &checker,
+                                items,
+                                output.prefix,
+                                output.owned,
+                            ) {
+                                Ok(body) => (output.publish)(types, body),
+                                Err(error) => return Err(Box::new((expr, error))),
+                            }
+                        }
+                        Err(error) => return Err(Box::new((expr, error))),
+                    }
+                }
+                // Only lowering can request the implementation. A source
+                // error must be diagnosed without decoding any dependency.
+                let importing = !units.is_empty();
+                for (path, base, bytes) in units {
+                    let site = Span::new(base, base);
+                    let Ok(unit) = klassic_span::with_span_base(base, || {
+                        postcard::from_bytes::<super::CheckedUnit>(bytes)
+                    }) else {
+                        return Err(Box::new((
+                            expr,
+                            super::type_error(site, format!("invalid checked unit {path}")),
+                        )));
+                    };
+                    if let Err(error) = unit.import(&mut checker, site) {
+                        return Err(Box::new((expr, error)));
+                    }
+                }
+                let inputs = if importing {
+                    super::LoweringInputs::from_imports(&checker, &mut expr)
+                } else {
+                    super::LoweringInputs::default()
+                };
+                if let Err(error) = checker.attach_imports(&mut expr, explain) {
+                    return Err(Box::new((expr, error)));
+                }
                 Ok(Self {
+                    inputs,
                     expr,
                     checker,
                     removed: Vec::new(),
@@ -74,7 +147,7 @@ impl CheckedProgram {
         added: Vec<(usize, Expr)>,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         let Expr::Block { expressions, .. } = &mut self.expr else {
-            return Self::check(self.expr);
+            return self.inputs.check(self.expr);
         };
         let mut unchanged: HashSet<String> = HashSet::default();
         let mut has_new_methods = false;
@@ -103,8 +176,8 @@ impl CheckedProgram {
             }
         }
         let replaced = std::mem::replace(expressions, places);
-        if has_new_methods {
-            return Self::check(self.expr);
+        if has_new_methods || !self.inputs.is_empty() {
+            return self.inputs.check(self.expr);
         }
         let span = self.expr.span();
         let mut removed = self.removed;
@@ -138,6 +211,16 @@ impl CheckedProgram {
         store: Option<&dyn klassic_syntax::ModuleStore>,
         explain: bool,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
+        Self::check_unit(expr, store, explain, None, vec![])
+    }
+
+    pub fn check_unit(
+        expr: Expr,
+        store: Option<&dyn klassic_syntax::ModuleStore>,
+        explain: bool,
+        publication: Option<PublicTypes<'_>>,
+        units: Vec<(&str, usize, &[u8])>,
+    ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         match numeric::reject_unknown_types(&expr, std::iter::empty()) {
             Ok(()) => Self::check_in(
                 TypeChecker {
@@ -148,6 +231,8 @@ impl CheckedProgram {
                 expr,
                 store,
                 explain,
+                publication,
+                units,
             ),
             Err(error) => Err(Box::new((expr, error))),
         }
@@ -167,6 +252,7 @@ impl CheckedProgram {
         declared
             .filter(|(_, binding)| !binding.builtin && !binding.open.is_empty())
             .map(|(name, _)| name.clone())
+            .chain(self.checker.imported_open.iter().cloned())
             .collect()
     }
 
@@ -307,6 +393,17 @@ impl CheckedProgram {
             }
         });
         holds
+    }
+
+    /// A class method needs an ordinary entry point even when no caller
+    /// in the defining module selects it. Use the same names and argument
+    /// conventions that dispatch resolution uses at a call site.
+    pub fn with_exported_methods(mut self, spans: &[Span]) -> Result<Self, Diagnostic> {
+        let added = numeric::exported_methods(&self.expr, &mut self.checker, spans);
+        if added.is_empty() {
+            return Ok(self);
+        }
+        self.check_changed(vec![], added).map_err(|failed| failed.1)
     }
 
     /// See `numeric::resolve_dispatch`. Answers this program if there is

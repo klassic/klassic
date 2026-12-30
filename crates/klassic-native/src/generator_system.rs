@@ -411,7 +411,6 @@ impl<M: Machine> Emitter<M> {
         let body = parse_inline_expression("<builtin>", program).expect("a builtin's own program");
         let mut mentions = super::Mentions::default();
         mentions.find(&body);
-        self.mutable_names.extend(mentions.mutable);
         let mark = self.open_temp_roots();
         let mut slots = Vec::with_capacity(parameters.len());
         for (_, argument, expected) in parameters {
@@ -432,7 +431,12 @@ impl<M: Machine> Emitter<M> {
             self.bind_local(name, *ty, slot);
         }
         let outer = self.expansion.replace(ErrorSite { span, ..site });
+        // Temporaries introduced by the builtin belong to this expansion.
+        // Leaking them would change capture decisions in subsequent bodies
+        // only when the caller had to be emitted from scratch.
+        self.builtin_mutables.push(mentions.mutable);
         let result = self.expression(&body);
+        self.builtin_mutables.pop();
         self.expansion = outer;
         self.pop_binding_scopes();
         self.close_temp_roots(mark);
@@ -663,6 +667,11 @@ impl<M: Machine> Emitter<M> {
         let back = self.asm.new_label();
         let cell = self.asm.reserve_cells(1);
         self.stop_callbacks.push((handler, back, cell));
+        self.object_cells.push((
+            super::generator_object::CellImport::Stop,
+            M::cell_symbol(cell),
+            true,
+        ));
         self.asm.save_link();
         self.asm.os_catch_stop(handler, back);
         self.asm.restore_link();

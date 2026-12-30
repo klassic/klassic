@@ -113,6 +113,16 @@ def timed_build(command, cwd, env, mode, times, session, phases):
                 raise RuntimeError(log)
             return match.group(1)
 
+        # Keep these inside the measured invocation. Older reference
+        # compilers do not necessarily split the driver into these phases.
+        for label, phase in [("module discovery", "discovery"),
+                             ("compile, link and cache", "compile_link_cache"),
+                             ("check and publish output", "publish")]:
+            match = re.search("^" + re.escape(label) + r"(?: \(\d+\))?: ([0-9.]+)",
+                              log, re.MULTILINE)
+            if match:
+                times.setdefault(mode + "_" + phase, []).append(float(match.group(1)))
+
         pre_main = (int(read(entry_label)) - before) * 1000 / frequency
         driver = float(read("driver through publication"))
         after = elapsed - preparation - pre_main - driver
@@ -186,6 +196,34 @@ def application(compiler, path, trials):
     return summarize(times)
 
 
+def compare_builds(reference, compiler, count, trials):
+    """Alternate cold builds using the same input path and independent empty caches."""
+    compilers = {"baseline": reference, "current": compiler}
+    samples = {label: [] for label in compilers}
+    identical = True
+    for trial in range(trials):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            generate(root, count)
+            first = None
+            output = root / ("app.exe" if os.name == "nt" else "app")
+            for label in (reversed(compilers) if trial % 2 else compilers):
+                env = dict(os.environ, KLASSIC_CACHE=str(root / (label + "-cache")))
+                elapsed, _ = sample([compilers[label], "build", "main.kl", "-o", output], root, env)
+                samples[label].append(elapsed)
+                # Verify the published file outside the timed interval.
+                _, answer = sample([output], root, os.environ)
+                if int(answer) != count * 94 + count * (count - 1) // 2:
+                    raise AssertionError((label, count, answer))
+                image = output.read_bytes()
+                if first is not None:
+                    identical &= first == image
+                first = image
+                output.unlink()
+    return dict(platform=platform.platform(), modules=count, trials=trials, mode="clean",
+                identical=identical, results=summarize(samples))
+
+
 def compare_images(reference, compiler, count, trials, fresh=False):
     """Control the input path and alternate execution order across trials."""
     with tempfile.TemporaryDirectory() as directory:
@@ -255,7 +293,7 @@ def verify_api(compiler, count, target, edit):
         if missing:
             raise AssertionError((target, count, sorted(missing)[:5]))
         for line in lines:
-            if line.startswith(("emit native object", "emit Wasm object", "check function")):
+            if line.startswith(("plan native compile", "plan Wasm compile", "plan Wasm initializer", "emit native object", "compile native body", "emit Wasm object", "check function")):
                 if "__mod_part" in line and "__mod_part0__" not in line:
                     raise AssertionError(line)
         linked = output.read_bytes()
@@ -286,7 +324,10 @@ def main():
     mode.add_argument("--phases", action="store_true",
                       help="time new processes, measuring main entry and output publication separately")
     parser.add_argument("--app", type=Path, help="benchmark this application instead of synthetic projects")
-    parser.add_argument("--compare-images", type=Path, metavar="BASELINE",
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--compare-builds", type=Path, metavar="BASELINE",
+                         help="alternate clean builds of the same project with independent empty caches")
+    compare.add_argument("--compare-images", type=Path, metavar="BASELINE",
                         help="compare entire clean images and alternate running them")
     parser.add_argument("--fresh-images", action="store_true",
                         help="run a new copy on every paired trial, as in the build benchmark")
@@ -301,6 +342,11 @@ def main():
     args = parser.parse_args()
     if args.fresh_images and not args.compare_images:
         parser.error("--fresh-images requires --compare-images")
+    if args.compare_builds:
+        for count in args.sizes:
+            print(json.dumps(compare_builds(args.compare_builds.resolve(), args.compiler.resolve(),
+                                            count, args.trials)), flush=True)
+        return
     if args.compare_images:
         for count in args.sizes:
             print(json.dumps(compare_images(args.compare_images.resolve(), args.compiler.resolve(),

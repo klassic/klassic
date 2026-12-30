@@ -132,6 +132,14 @@ fn mentions_both(expr: &Expr, map: &str, key: &str) -> bool {
 }
 
 impl<M: Machine> Emitter<M> {
+    pub(super) fn ensure_tables(&mut self) {
+        if self.table_functions.is_none() {
+            let first = self.generic_functions.len();
+            self.generic_functions.extend(parse_functions());
+            self.table_functions = Some(first..self.generic_functions.len());
+        }
+    }
+
     /// Call a function of `tables.kl` on the values in these frame slots. The
     /// result is in x0.
     pub(super) fn call_table_function(
@@ -140,10 +148,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[(u32, ValueType)],
         span: Span,
     ) -> Result<(), Diagnostic> {
-        if !self.table_functions {
-            self.table_functions = true;
-            self.generic_functions.extend(parse_functions());
-        }
+        self.ensure_tables();
         let function = self
             .generic_functions
             .places(name)
@@ -410,10 +415,7 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X0, variable);
         self.asm.branch(known, BranchKind::CompareNonZero(Reg::X0));
         // The next number, which no other thread gets.
-        let last = match self.last_owner {
-            Some(cell) => cell,
-            None => *self.last_owner.insert(self.asm.reserve_cells(1)),
-        };
+        let last = self.shared_cell(crate::machine::SharedCell::TableOwner);
         self.load_cell_address(Reg::X1, last);
         self.asm.bind(retry);
         self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
@@ -1091,10 +1093,7 @@ impl<M: Machine> Emitter<M> {
     /// Whoever knows how keys are hashed can send a server many that all end up
     /// in one place, and searching those one by one keeps it busy.
     fn hash_secret(&mut self) -> Address<M> {
-        match self.hash_secret {
-            Some(cells) => cells,
-            None => *self.hash_secret.insert(self.asm.reserve_cells(3)),
-        }
+        self.shared_cell(crate::machine::SharedCell::TableSeed)
     }
 
     /// What has to happen before the program begins, as far as it turned out

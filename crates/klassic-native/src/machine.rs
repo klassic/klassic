@@ -578,6 +578,10 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     // ---- integers
 
     fn mov_imm64(&mut self, reg: Reg, value: u64);
+    /// A dispatcher uses a link-local ordinal. Keep its encoding at
+    /// constant width, even when the final ordinal is larger.
+    fn mov_closure_id(&mut self, id: u32);
+    fn patch_closure_id(code: &mut [u8], id: u32) -> Option<()>;
     fn mov_reg(&mut self, dst: Reg, src: Reg);
     fn add_reg(&mut self, dst: Reg, lhs: Reg, rhs: Reg);
     fn add_reg_imm(&mut self, dst: Reg, src: Reg, imm: u32);
@@ -687,9 +691,20 @@ pub(crate) trait Machine: Sized + CipherInstructions {
 
     /// Capture and relocate a self-contained function body, including its
     /// outgoing edges to the per-source-location diagnostic blocks.
-    fn object_position(&mut self) -> ObjectPosition;
-    fn object_code(&mut self, start: ObjectPosition) -> Option<ObjectCode>;
-    fn append_object(&mut self, code: &ObjectCode, at: ObjectPosition);
+    fn cell_symbol(cell: Address<Self>) -> usize;
+    /// Record only the external routines referenced by this fragment.
+    /// Replay resolves each symbol against the target runtime and reports
+    /// whether a new executable label was allocated.
+    fn runtime_edges(&self, first_branch: usize) -> Vec<(RuntimeRoutine, Label)>;
+    fn provides_routine(&self, routine: &RuntimeRoutine) -> bool;
+    fn resolve_routine(&mut self, routine: &RuntimeRoutine) -> (Label, bool);
+    fn object_position(
+        &mut self,
+        runtime: Option<crate::machine::Address<Self>>,
+        main_cell: Option<crate::machine::Address<Self>>,
+    ) -> ObjectPosition<'static>;
+    fn object_code(&mut self, start: ObjectPosition<'_>) -> Option<ObjectCode>;
+    fn append_object(&mut self, code: &ObjectCode, at: ObjectPosition<'_>);
     /// Drop the code after `end`, unless a label points into it or to its
     /// end. Answers whether it did.
     fn undo_to(&mut self, end: usize) -> bool;
@@ -832,6 +847,9 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     fn os_compare_stat_kind(&mut self, buffer: Reg, kind: FileKind);
     /// x0 = milliseconds since the epoch; aborts with `message` on failure.
     fn os_wall_clock_millis(&mut self, message: &[u8]);
+    fn os_monotonic_ns(&mut self) {
+        self.shared().plat_read_monotonic_ns();
+    }
     /// x0 = milliseconds since the epoch -> how many milliseconds local time
     /// is ahead of UTC then, or -1 where the system has no function for it
     /// and `std.zone` reads the time zone files.
@@ -1247,9 +1265,93 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     }
 }
 
+// Shared writable storage is allocated lazily. An object refers to the
+// purpose of the allocation, never the address in the publishing image.
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SharedCell {
+    ForeignUsed,
+    ForeignBuffer,
+    TableSeed,
+    ForeignRegisters,
+    TableOwner,
+    Recovery,
+    RandomState,
+    TextPosition,
+}
+
+pub(crate) const SHARED_CASES: usize = 8;
+
+impl SharedCell {
+    // Static enum cells follow the lazily allocated runtime imports.
+    pub const CASE_START: usize = Self::TextPosition as usize + 1;
+    // Process state is installed by the executable entry point. On x64
+    // these imports denote data symbols. On arm64 it lives in registers.
+    pub const ENVIRONMENT: usize = Self::CASE_START + SHARED_CASES;
+    pub const ARGC: usize = Self::ENVIRONMENT + 1;
+    pub const ARGV: usize = Self::ARGC + 1;
+    pub const MUTATOR_TLS: usize = Self::ARGV + 1;
+    pub const LASTING: usize = Self::MUTATOR_TLS + 1;
+    pub const COUNT: usize = Self::LASTING + 1;
+
+    pub const TEXT_WORDS: usize = 16 * 1024;
+
+    pub fn words(self) -> usize {
+        match self {
+            Self::ForeignUsed | Self::RandomState => 1,
+            Self::ForeignBuffer => Self::TEXT_WORDS,
+            Self::TableSeed => 3,
+            Self::TableOwner | Self::Recovery => 1,
+            Self::TextPosition => 4,
+            Self::ForeignRegisters => THREAD_REGISTER_CELLS,
+        }
+    }
+}
+
+pub(crate) const OBJECT_HELPERS: usize = 26;
+
+/// Runtime services are imports even when their first user causes the
+/// assembler to allocate a label inside this fragment's local range.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum RuntimeRoutine {
+    Windows(String),
+    Linux(LinuxRoutine),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum LinuxRoutine {
+    ClockGettime,
+    SchedYield,
+    Getcwd,
+    Usleep,
+    SysctlByName,
+    PthreadCreate,
+    PthreadMutexLock,
+    PthreadMutexUnlock,
+    PthreadCondWait,
+    PthreadCondBroadcast,
+    PthreadDetach,
+    PthreadAttrInit,
+    PthreadAttrSetStackSize,
+    PthreadMutexInit,
+    PthreadMutexDestroy,
+    PthreadCondInit,
+    PthreadCondDestroy,
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct ObjectPosition {
-    pub load_scalar: [Option<Label>; 2],
+pub(crate) struct ObjectPosition<'a> {
+    pub imports: &'a [Label],
+    pub helpers: [Option<Label>; OBJECT_HELPERS],
+    pub constants: usize,
+    pub constant_labels: usize,
+    pub roots: u32,
+    pub runtime: Option<usize>,
+    pub main_cell: Option<usize>,
+    pub shared: [Option<usize>; SharedCell::COUNT],
+    // Each handler or transient callback owns a writable word. Address
+    // these after the fixed runtime imports in allocation order.
+    pub local_cells: &'a [usize],
+    pub allocated: usize,
     pub code: usize,
     pub symbols: usize,
     pub branches: usize,
@@ -1260,58 +1362,166 @@ pub(crate) struct ObjectPosition {
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ObjectSymbol {
     Local(usize),
-    LoadScalar(usize),
+    Function(usize),
+    Helper(usize),
 }
 
-impl ObjectPosition {
-    pub fn symbol(self, label: Label) -> Option<ObjectSymbol> {
-        if let Some(local) = label.place().checked_sub(self.symbols) {
-            return Some(ObjectSymbol::Local(local));
+impl ObjectPosition<'_> {
+    pub fn shared_slot(&self, address: usize) -> Option<usize> {
+        self.shared
+            .iter()
+            .position(|slot| *slot == Some(address))
+            .or_else(|| {
+                self.local_cells
+                    .iter()
+                    .position(|&v| v == address)
+                    .map(|i| SharedCell::COUNT + i)
+            })
+    }
+
+    pub fn shared_address(&self, slot: usize) -> usize {
+        if slot < SharedCell::COUNT {
+            self.shared[slot].expect("shared runtime storage")
+        } else {
+            self.local_cells[slot - SharedCell::COUNT]
         }
-        self.load_scalar
+    }
+
+    pub fn symbol(self, label: Label) -> Option<ObjectSymbol> {
+        if let Some(index) = self
+            .helpers
             .iter()
             .position(|target| *target == Some(label))
-            .map(ObjectSymbol::LoadScalar)
+        {
+            return Some(ObjectSymbol::Helper(index));
+        }
+        // A specialization can be requested for the first time while
+        // emitting this body. Its entry point still belongs to the callee.
+        if let Some(i) = self.imports.iter().position(|&target| target == label) {
+            return Some(ObjectSymbol::Function(i));
+        }
+        label
+            .place()
+            .checked_sub(self.symbols)
+            .map(ObjectSymbol::Local)
     }
 
     pub fn resolve(self, symbol: ObjectSymbol) -> Label {
         match symbol {
+            ObjectSymbol::Function(index) => self.imports[index],
             ObjectSymbol::Local(index) => Label((self.symbols + index) as u32),
-            ObjectSymbol::LoadScalar(index) => {
-                self.load_scalar[index].expect("matching runtime import")
-            }
+            ObjectSymbol::Helper(index) => self.helpers[index].expect("matching runtime import"),
         }
     }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+enum ObjectEvent {
+    Jump(ObjectSymbol, bool),
+    Bind(ObjectSymbol),
+    Call(ObjectSymbol),
+    Gap,
+    Stop,
+    End,
+    Fail,
+    KeepAll,
+    Open(i64),
+    Read(i64),
+    Write(i64),
+    Push(i64),
+    Pop(i64),
+    Keep(i64),
+}
+
+// Postcard writes a length followed by the bytes for both sequences
+// and byte strings. A byte string lets it copy the payload in one pass.
+pub(crate) fn serialize_bytes<S: serde::Serializer>(
+    bytes: &impl AsRef<[u8]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bytes(bytes.as_ref())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ObjectCode {
+    #[serde(serialize_with = "serialize_bytes")]
     pub bytes: Vec<u8>,
     pub labels: Vec<Option<usize>>,
     pub relocations: Vec<(usize, ObjectSymbol, Option<BranchKind>)>,
-    pub jumps: Vec<(usize, usize, Option<bool>)>,
+    pub runtime: Vec<(usize, usize)>,
+    pub main_cell: Vec<(usize, usize)>,
+    pub shared: Vec<(usize, usize, usize)>,
+    // Offsets within this fragment and the dynamic loader's symbol pair.
+    // An import ordinal from the publishing image has no meaning here.
+    pub foreign: Vec<(usize, usize, String, String)>,
+    // Linux x86-64 chooses FS or GS when linking the whole process.
+    pub mutator_segments: Vec<usize>,
+    // The aligned read-only section and each instruction pair that addresses
+    // it. x86 uses a single PC-relative operand, AArch64 uses ADRP + ADD.
+    #[serde(serialize_with = "serialize_bytes")]
+    pub constants: Vec<u8>,
+    pub literals: Vec<(usize, usize, usize)>,
+    events: Vec<(usize, ObjectEvent)>,
 }
 
 impl ObjectCode {
+    /// Reserved labels need not be bound when a lowering discarded the
+    /// branch that would use them. Validate actual branches and GC edges,
+    /// including references that live only in the lifetime log.
+    pub fn references_resolve(&self, resolved: impl Fn(ObjectSymbol) -> bool) -> bool {
+        self.relocations
+            .iter()
+            .all(|&(_, target, _)| resolved(target))
+            && self.events.iter().all(|(_, event)| match *event {
+                ObjectEvent::Jump(label, _)
+                | ObjectEvent::Call(label)
+                | ObjectEvent::Bind(label) => resolved(label),
+                _ => true,
+            })
+    }
+
+    pub fn capture_constants(&mut self, start: ObjectPosition<'_>, data: &[u8]) -> Option<()> {
+        if data.len() != start.constants {
+            self.constants
+                .extend_from_slice(data.get(start.constants.next_multiple_of(8)..)?);
+        }
+        Some(())
+    }
+    pub fn append_constants(&self, data: &mut Vec<u8>) -> usize {
+        if !self.constants.is_empty() {
+            data.resize(data.len().next_multiple_of(8), 0);
+        }
+        let offset = data.len();
+        data.extend_from_slice(&self.constants);
+        offset
+    }
     pub fn capture(
-        start: ObjectPosition,
+        start: ObjectPosition<'_>,
         code: &[u8],
         labels: &[Option<usize>],
         flow: &FlowLog,
     ) -> Option<Self> {
         use crate::root_lifetimes::Event;
-        let mut jumps = vec![];
+        let mut events = vec![];
         for &(offset, event) in flow.events.get(start.events..)? {
-            let (label, condition) = match event {
-                Event::Jump { to, always } => (to, Some(always)),
-                Event::Bind(label) => (label, None),
-                _ => return None,
+            let relative = match event {
+                Event::Jump { to, always } => ObjectEvent::Jump(start.symbol(to)?, always),
+                Event::Bind(label) => ObjectEvent::Bind(start.symbol(label)?),
+                Event::Call(label) => ObjectEvent::Call(start.symbol(label)?),
+                Event::Gap => ObjectEvent::Gap,
+                Event::Stop => ObjectEvent::Stop,
+                Event::End => ObjectEvent::End,
+                Event::Fail => ObjectEvent::Fail,
+                Event::KeepAll => ObjectEvent::KeepAll,
+                Event::Open(root) => ObjectEvent::Open(i64::from(root) - i64::from(start.roots)),
+                Event::Read(root) => ObjectEvent::Read(i64::from(root) - i64::from(start.roots)),
+                Event::Write(root) => ObjectEvent::Write(i64::from(root) - i64::from(start.roots)),
+                Event::Push(root) => ObjectEvent::Push(i64::from(root) - i64::from(start.roots)),
+                Event::Pop(root) => ObjectEvent::Pop(i64::from(root) - i64::from(start.roots)),
+                Event::Keep(root) => ObjectEvent::Keep(i64::from(root) - i64::from(start.roots)),
+                Event::Begin(_) => return None,
             };
-            jumps.push((
-                (offset as usize).checked_sub(start.code)?,
-                label.place().checked_sub(start.symbols)?,
-                condition,
-            ));
+            events.push(((offset as usize).checked_sub(start.code)?, relative));
         }
         let mut local = vec![];
         for offset in labels.get(start.symbols..)? {
@@ -1324,13 +1534,20 @@ impl ObjectCode {
             bytes: code.get(start.code..)?.to_vec(),
             labels: local,
             relocations: vec![],
-            jumps,
+            runtime: vec![],
+            main_cell: vec![],
+            shared: vec![],
+            foreign: vec![],
+            mutator_segments: vec![],
+            constants: vec![],
+            literals: vec![],
+            events,
         })
     }
 
     pub fn relocate(
         &self,
-        at: ObjectPosition,
+        at: ObjectPosition<'_>,
         labels: &mut Vec<Option<usize>>,
         last: &mut usize,
         flow: &mut FlowLog,
@@ -1345,11 +1562,25 @@ impl ObjectCode {
         if !flow.on {
             flow.labels += self.labels.iter().flatten().count();
         }
-        for &(pos, index, condition) in &self.jumps {
-            let to = Label((at.symbols + index) as u32);
-            let event = match condition {
-                Some(always) => Event::Jump { to, always },
-                None => Event::Bind(to),
+        for &(pos, ref relative) in &self.events {
+            let event = match *relative {
+                ObjectEvent::Jump(label, always) => Event::Jump {
+                    to: at.resolve(label),
+                    always,
+                },
+                ObjectEvent::Bind(label) => Event::Bind(at.resolve(label)),
+                ObjectEvent::Call(label) => Event::Call(at.resolve(label)),
+                ObjectEvent::Gap => Event::Gap,
+                ObjectEvent::Stop => Event::Stop,
+                ObjectEvent::End => Event::End,
+                ObjectEvent::Fail => Event::Fail,
+                ObjectEvent::KeepAll => Event::KeepAll,
+                ObjectEvent::Open(root) => Event::Open((i64::from(at.roots) + root) as u32),
+                ObjectEvent::Read(root) => Event::Read((i64::from(at.roots) + root) as u32),
+                ObjectEvent::Write(root) => Event::Write((i64::from(at.roots) + root) as u32),
+                ObjectEvent::Push(root) => Event::Push((i64::from(at.roots) + root) as u32),
+                ObjectEvent::Pop(root) => Event::Pop((i64::from(at.roots) + root) as u32),
+                ObjectEvent::Keep(root) => Event::Keep((i64::from(at.roots) + root) as u32),
             };
             flow.note(at.code + pos, event);
         }

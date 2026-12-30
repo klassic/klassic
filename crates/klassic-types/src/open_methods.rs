@@ -45,16 +45,16 @@ impl TypeChecker {
         arguments: usize,
         span: Span,
     ) -> Result<Option<Type>, Diagnostic> {
-        if !self.method_is_open(receiver, name) {
+        if !self.method_is_open(receiver, name, span) {
             return Ok(None);
         }
         self.solve_open_methods()?;
         // Every value has `toString`.
-        if !self.method_is_open(receiver, name) || name == "toString" {
+        if !self.method_is_open(receiver, name, span) || name == "toString" {
             return Ok(None);
         }
         let resolved = self.resolve(receiver);
-        let mut candidates = self.methods_named(name);
+        let mut candidates = self.methods_named(name, span);
         if let Some(key) = super::dispatch_key_for_type(&resolved) {
             candidates.retain(|(receiver, _)| {
                 super::dispatch_key_for_type(receiver).as_ref() == Some(&key)
@@ -120,7 +120,7 @@ impl TypeChecker {
     /// Whether the type of a receiver does not say yet which method `name`
     /// means: nothing is known about it, or the methods for a `List<Int>` and
     /// a `List<Double>` are different ones and what the list holds is open.
-    fn method_is_open(&self, receiver: &Type, name: &str) -> bool {
+    fn method_is_open(&self, receiver: &Type, name: &str, span: Span) -> bool {
         let resolved = self.resolve(receiver);
         if matches!(resolved, Type::Var(_)) {
             return true;
@@ -128,6 +128,7 @@ impl TypeChecker {
         let Some(key) = super::dispatch_key_for_type(&resolved) else {
             return false;
         };
+        let name = self.private_methods.visible_name(name, &key, span);
         !free_vars(&resolved).is_empty()
             && USER_EXTENSION_METHODS.with(|registry| {
                 registry
@@ -151,7 +152,7 @@ impl TypeChecker {
     }
 
     /// The receiver type and the type of each method of that name.
-    fn methods_named(&mut self, name: &str) -> Vec<(Type, Type)> {
+    fn methods_named(&mut self, name: &str, span: Span) -> Vec<(Type, Type)> {
         let samples = [
             Type::String,
             Type::List(Box::new(self.fresh_var())),
@@ -169,13 +170,15 @@ impl TypeChecker {
             registry
                 .borrow()
                 .iter()
-                .filter(|((_, method), _)| method == name)
-                .flat_map(|((receiver, _), declared)| {
+                .filter(|((receiver, method), _)| {
+                    method == self.private_methods.visible_name(name, receiver, span)
+                })
+                .flat_map(|((receiver, method), declared)| {
                     declared
                         .iter()
                         .filter(|(receiver, _)| {
                             announced.is_empty()
-                                || !announced.contains(&(receiver.clone(), name.to_string()))
+                                || !announced.contains(&(receiver.clone(), method.clone()))
                         })
                         .map(|(_, stored)| (receiver.clone(), stored.clone()))
                 })
@@ -220,9 +223,16 @@ impl TypeChecker {
     pub(super) fn solve_open_methods(&mut self) -> Result<(), Diagnostic> {
         loop {
             let ready = self.inferred_constraints.iter().position(|constraint| {
-                constraint
-                    .method()
-                    .is_some_and(|name| !self.method_is_open(&constraint.arguments[0], name))
+                constraint.method().is_some_and(|name| {
+                    !self.method_is_open(
+                        &constraint.arguments[0],
+                        name,
+                        constraint
+                            .origin
+                            .as_ref()
+                            .map_or(Span::new(0, 0), |o| o.span),
+                    )
+                })
             });
             let Some(ready) = ready else {
                 return Ok(());

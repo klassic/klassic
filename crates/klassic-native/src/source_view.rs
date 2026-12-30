@@ -44,6 +44,26 @@ impl UserSourceView {
         base
     }
 
+    pub(crate) fn module_bases(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.modules.iter().map(|(base, file)| {
+            let name = file.name();
+            let path = name
+                .strip_prefix("<stdlib ")
+                .and_then(|s| s.strip_suffix('>'))
+                .unwrap_or(name);
+            (path, *base)
+        })
+    }
+
+    /// Module-relative locations for expressions outside named functions.
+    /// An imported binary supplies only the coordinate map here.
+    pub(crate) fn module_space(&self, name: &str) -> Option<(usize, &str)> {
+        self.modules
+            .iter()
+            .find(|(_, file)| file.name() == name)
+            .map(|(base, file)| (*base, file.text()))
+    }
+
     /// The first position behind the program and its modules. What the
     /// compiler makes up has its place from here on: types are looked up by
     /// place, so nothing may share one with written code.
@@ -90,6 +110,13 @@ impl UserSourceView {
     /// before they are renamed or moved.
     pub(crate) fn note_functions(&mut self, expr: &Expr) {
         fn visit(expr: &Expr, first: usize, out: &mut Vec<Function>) {
+            if let Expr::CompiledBinding { header, .. } = expr {
+                out.extend(header.inputs.functions.iter().map(|(span, name)| Function {
+                    span: *span,
+                    name: name.clone(),
+                    reach: 0,
+                }));
+            }
             if let Expr::DefDecl { name, span, .. } = expr
                 && span.start >= first
                 && !is_default_name(name)

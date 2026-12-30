@@ -7,6 +7,10 @@ for current features.
 Design proposal against c45f8c60. The milestones below describe intended
 behaviour. They do not describe features shipped in 0.16.0.
 
+[Published modules](compiled-modules.md) describes the executable build
+path for independent libraries. The [acceptance ledger](separate-compilation-checklist.md)
+records implementation coverage and verification against the original goals.
+
 ## Existing path and separation points
 
 1. The CLI reads the entry and calls `modules::find_modules` before

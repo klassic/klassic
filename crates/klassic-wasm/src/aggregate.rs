@@ -138,10 +138,11 @@ impl<'a> Linker<'a> {
     }
 
     pub(super) fn load_field(&mut self, value: String, p: &str, field: &str, span: Span) -> Code {
-        if !self
-            .layouts
-            .values()
-            .any(|(_, fields, _)| fields.iter().any(|name| name == field))
+        if !self.relocatable
+            && !self
+                .layouts
+                .values()
+                .any(|(_, fields, _)| fields.iter().any(|name| name == field))
         {
             return Err(Diagnostic::compile(
                 span,
@@ -289,9 +290,9 @@ impl<'a> Linker<'a> {
             } else if name.starts_with('@') {
                 "record".into()
             } else {
-                name.rsplit_once("__in_")
-                    .filter(|(_, suffix)| suffix.parse::<usize>().is_ok())
-                    .map_or(name.clone(), |(base, _)| base.to_owned())
+                // Keep the qualified layout for dispatch, but display the
+                // constructor as written in the defining module.
+                klassic_syntax::written_name(&name).to_owned()
             };
             if record {
                 prefix.push_str(if fields.is_empty() { " {" } else { " { " })

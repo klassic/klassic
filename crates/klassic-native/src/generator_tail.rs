@@ -119,7 +119,38 @@ fn collect_returned(expr: &Expr, calls: &mut HashSet<*const Expr>) {
     }
 }
 
+use crate::machine::{ObjectPosition, ObjectSymbol};
+pub(super) type RelativeExit = (usize, usize, ObjectSymbol);
+
 impl TailCalls {
+    pub(super) fn relative_exits(&self, at: ObjectPosition<'_>) -> Option<Vec<RelativeExit>> {
+        self.exits
+            .iter()
+            .map(|exit| {
+                let late: usize = exit
+                    .open
+                    .iter()
+                    .map(|(id, found)| self.found[*id] - found)
+                    .sum();
+                Some((
+                    exit.from.place().checked_sub(at.symbols)?,
+                    exit.roots + late,
+                    at.symbol(exit.target)?,
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn restore_exits(&mut self, exits: Vec<RelativeExit>, at: ObjectPosition<'_>) {
+        self.exits
+            .extend(exits.into_iter().map(|(offset, roots, target)| TailExit {
+                from: Label((at.symbols + offset) as u32),
+                target: at.resolve(target),
+                roots,
+                open: vec![],
+            }));
+    }
+
     pub(super) fn of_function(body: &Expr, ret: ValueType, roots_below: usize) -> Self {
         let mut calls = HashSet::default();
         collect(body, &mut calls);
