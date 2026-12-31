@@ -438,3 +438,7 @@ export def grpcHandler(schema: ProtoSchema, methods: Map<String, GrpcMethod>, mo
     })
   }
 }
+
+export instance Disposable<GrpcClient> where {
+  def dispose(value: GrpcClient): Unit = value.close()
+}

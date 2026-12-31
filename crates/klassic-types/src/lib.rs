@@ -745,6 +745,7 @@ mod method_calls;
 mod notes;
 mod nullable;
 mod private_methods;
+mod resources;
 mod stdlib_exports;
 use nullable::{mismatch, nullable, without_null};
 mod open_methods;
@@ -901,6 +902,7 @@ pub fn typecheck_programs_with_local_types_isolated(
                 std::iter::empty::<(String, KnownType)>(),
                 Some(&mut locals),
                 None,
+                &[],
             )
             .map_err(|error| (index, error))?;
             Ok(locals)
@@ -931,7 +933,7 @@ where
     I: IntoIterator<Item = (S, KnownType)>,
     S: Into<String>,
 {
-    check_program(expr, bindings, None, None)
+    check_program(expr, bindings, None, None, &[])
 }
 
 fn check_program<I, S>(
@@ -939,6 +941,7 @@ fn check_program<I, S>(
     bindings: I,
     inferred: Option<&mut Vec<InferredLocal>>,
     exported: Option<&mut ModuleTypes>,
+    dependencies: &[&ModuleTypes],
 ) -> Result<String, Diagnostic>
 where
     I: IntoIterator<Item = (S, KnownType)>,
@@ -998,8 +1001,11 @@ where
             }
         }
 
+        let contracts =
+            resources::check_standalone(&checker, expr, dependencies, exported.is_some())?;
         if let Some(exported) = exported {
             *exported = ModuleTypes::capture(&checker, expr)?;
+            exported.resources = contracts;
             return result;
         }
         let private = match expr {
@@ -4156,7 +4162,7 @@ impl TypeChecker {
                         .map_err(|_| {
                             type_error(
                                 cleanup.span(),
-                                "`using` requires a `close()` method returning `Unit`",
+                                "resource cleanup requires Disposable.dispose returning Unit",
                             )
                         })?;
                 }

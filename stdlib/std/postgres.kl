@@ -688,3 +688,11 @@ def pgCell(value: String?): Json = if(value == null) JNull else JStr(value)
 export def decodeRows(rows: List<PgRow>): List<'a> where JsonForm<'a> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => pgCell(value))), false)
+
+export instance Disposable<PgConnection> where {
+  def dispose(value: PgConnection): Unit = value.close()
+}
+
+export instance Disposable<PgPool> where {
+  def dispose(value: PgPool): Unit = value.close()
+}

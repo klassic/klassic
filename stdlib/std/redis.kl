@@ -388,3 +388,7 @@ export extension (this: Redis) {
     redisDrop(this)
   })
 }
+
+export instance Disposable<Redis> where {
+  def dispose(value: Redis): Unit = value.close()
+}

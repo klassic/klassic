@@ -279,3 +279,7 @@ export extension (this: Span) {
   // It as headers of a request.
   def headers(): Map<String, String> = %["traceparent": this.header()]
 }
+
+export instance Disposable<Tracer> where {
+  def dispose(value: Tracer): Unit = value.close()
+}

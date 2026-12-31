@@ -1,0 +1,13 @@
+record LogHandle { name: String }
+
+instance Disposable<LogHandle> where {
+  def dispose(handle: LogHandle): Unit = println("released " + handle.name)
+}
+
+def message(): String = {
+  auto outer = LogHandle { name = "outer" }
+  using (val inner = LogHandle { name = "inner" }) {
+    outer.name + " and " + inner.name
+  }
+}
+println(message())

@@ -360,7 +360,9 @@ When adding syntax or semantics:
   an `Err(message)`.
 - `finally { ... }` runs on exit from an expression. The older `cleanup`
   spelling is still accepted. `using (val f = openFile(path)) { ... }`
-  evaluates its initializer once and calls `f.close()` on scope exit.
+  and local `auto f = openFile(path)` evaluate the initializer once and
+  call `dispose(f)` via `Disposable` on scope exit. Managed references
+  must stay inside the scope. Compiled interfaces carry escape contracts.
 - A module is a whole file, declared by `module foo.bar` on its first line
   (there is no block form); imports may be selective or aliased. It is looked
   for next to the program, then in the packages of `klassic.toml`.

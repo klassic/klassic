@@ -460,3 +460,7 @@ export extension (this: WebSocket) {
   // 1006 if the connection just ended.
   def closeCode(): Int = this.state[2]
 }
+
+export instance Disposable<WebSocket> where {
+  def dispose(value: WebSocket): Unit = value.close()
+}

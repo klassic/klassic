@@ -59,7 +59,7 @@ impl CheckedProgram {
         checker: TypeChecker,
         expr: Expr,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
-        Self::check_in(checker, expr, None, false, None, vec![])
+        Self::check_in(checker, expr, None, false, None, vec![], false)
     }
     fn check_in(
         mut checker: TypeChecker,
@@ -68,6 +68,7 @@ impl CheckedProgram {
         explain: bool,
         publication: Option<PublicTypes<'_>>,
         units: Vec<(&str, usize, &[u8])>,
+        written: bool,
     ) -> Result<Self, Box<(Expr, Diagnostic)>> {
         let _scope = UserTypesGuard::enter();
         checker.push_scope();
@@ -75,6 +76,20 @@ impl CheckedProgram {
         match checker.infer_cached(&expr, store, explain) {
             Ok(_) => {
                 checker.private_methods.rename(&mut expr, &checker);
+                let contracts = if written {
+                    match super::resources::check_unit(
+                        &checker,
+                        &expr,
+                        store,
+                        &units,
+                        publication.as_ref(),
+                    ) {
+                        Ok(contracts) => contracts,
+                        Err(error) => return Err(Box::new((expr, error))),
+                    }
+                } else {
+                    Default::default()
+                };
                 if let Some(output) = publication {
                     let items = match &expr {
                         Expr::Block { expressions, .. } => expressions.as_slice(),
@@ -88,7 +103,8 @@ impl CheckedProgram {
                         output.visible,
                     );
                     match types {
-                        Ok(types) => {
+                        Ok(mut types) => {
+                            types.resources = contracts;
                             match super::CheckedUnit::capture(
                                 &checker,
                                 items,
@@ -233,6 +249,7 @@ impl CheckedProgram {
                 explain,
                 publication,
                 units,
+                true,
             ),
             Err(error) => Err(Box::new((expr, error))),
         }

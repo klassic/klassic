@@ -3,6 +3,11 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 pub mod build_log;
 
 pub trait ModuleStore: Sync {
+    /// Public reference-flow contracts, available before loading checked bodies.
+    fn resource_contracts(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// A library supplies its own relocatable IR, even with caching disabled.
     fn publishing(&self) -> Option<&str> {
         None
@@ -2685,8 +2690,26 @@ impl Parser {
         let mut expressions = Vec::new();
         self.consume_separators();
 
+        let mut resources = Vec::new();
         while !is_end(&self.peek().kind) {
-            self.parse_statement(&mut expressions, exporting)?;
+            if matches!(&self.peek().kind, TokenKind::Identifier(word) if word == "auto")
+                && matches!(self.tokens[self.index + 1].kind, TokenKind::Identifier(_))
+            {
+                let at = self.peek().span;
+                if exporting || self.blocks <= 1 {
+                    return Err(Diagnostic::parse(at, "`auto` needs a local block"));
+                }
+                if self.depth + resources.len() >= MAX_DEPTH {
+                    return Err(Diagnostic::parse(at, "too many nested resource scopes"));
+                }
+                resources.push((
+                    expressions.len(),
+                    at,
+                    self.parse_variable_declaration(false)?,
+                ));
+            } else {
+                self.parse_statement(&mut expressions, exporting)?;
+            }
             if is_end(&self.peek().kind) {
                 break;
             }
@@ -2708,6 +2731,17 @@ impl Parser {
             ));
         }
 
+        // Guard just the remaining statements. Acquisition happens outside
+        // its own finally, but inside every preceding resource's finally.
+        for (start, at, binding) in resources.into_iter().rev() {
+            let tail = expressions.split_off(start);
+            let end = tail.last().map_or(binding.span(), Expr::span);
+            let body = Expr::Block {
+                expressions: tail,
+                span: at.merge(end),
+            };
+            expressions.push(Self::resource_scope(binding, body, at));
+        }
         Ok(expressions)
     }
 

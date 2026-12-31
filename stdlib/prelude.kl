@@ -5,6 +5,11 @@
 // what the language itself refers to; everything else lives in a
 // `std.*` module and is imported (`import std.list.{range, filter}`).
 
+// Scope-bound resources use the same evidence as an explicit dispose(x).
+typeclass Disposable<'a> where {
+  dispose: ('a) => Unit
+}
+
 // Option/Maybe ADT. Lives in the prelude so `Some(v)` / `None` need no
 // import; the helpers and extension methods are in `std.option`.
 enum Option<a> {

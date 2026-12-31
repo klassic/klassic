@@ -882,3 +882,15 @@ export extension (this: Datagram) {
   // The message, if it is not text.
   def bytes(): Array<Byte> = bytesOf(this.text)
 }
+
+export instance Disposable<Listener> where {
+  def dispose(value: Listener): Unit = value.close()
+}
+
+export instance Disposable<Connection> where {
+  def dispose(value: Connection): Unit = value.close()
+}
+
+export instance Disposable<UdpSocket> where {
+  def dispose(value: UdpSocket): Unit = value.close()
+}

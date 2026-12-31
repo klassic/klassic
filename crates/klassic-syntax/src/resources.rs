@@ -107,34 +107,35 @@ impl Parser {
             });
         }
         let body = self.parse_primary()?;
+        Ok(Self::resource_scope(binding, body, at))
+    }
+
+    pub(super) fn resource_scope(binding: Expr, body: Expr, at: klassic_span::Span) -> Expr {
         let span = at.merge(body.span());
         let Expr::VarDecl { name, .. } = &binding else {
             unreachable!()
         };
-        // The implicit call has no spelling of its own. Point method lookup
-        // errors at the using keyword, not at a token in the user's body.
-        let close = Expr::Call {
-            callee: Box::new(Expr::FieldAccess {
-                target: Box::new(Expr::Identifier {
-                    name: name.clone(),
-                    span: at,
-                }),
-                field: "close".to_owned(),
+        let dispose = Expr::Call {
+            callee: Box::new(Expr::Identifier {
+                name: "dispose".into(),
                 span: at,
             }),
-            arguments: Vec::new(),
+            arguments: vec![Expr::Identifier {
+                name: name.clone(),
+                span: at,
+            }],
             span: at,
         };
         let guarded = Expr::Cleanup {
             body: Box::new(body),
-            cleanup: Box::new(close),
+            cleanup: Box::new(dispose),
             using: true,
             span,
         };
-        Ok(Expr::Block {
+        Expr::Block {
             expressions: vec![binding, guarded],
             span,
-        })
+        }
     }
 }
 

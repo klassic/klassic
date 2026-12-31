@@ -1,8 +1,8 @@
 import std.result
 
 record Handle { name: String }
-extension (this: Handle) {
-  def close(): Unit = println("close " + this.name)
+instance Disposable<Handle> where {
+  def dispose(h: Handle): Unit = println("close " + h.name)
 }
 
 def acquire(name: String): Handle = {
@@ -24,9 +24,8 @@ using (chosen) {
 println(chosen.name)
 
 def early(): String = {
-  using (acquire("outer")) {
-    using (val h = acquire("inner")) { return h.name + "!" }
-  }
+  auto outer = acquire("outer")
+  using (val h = acquire("inner")) { return h.name + "!" }
   "unreached"
 }
 println(early())

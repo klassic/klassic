@@ -401,3 +401,7 @@ def sqliteCell(value: SqliteValue): Json = value match {
 export def decodeRows(rows: List<SqliteRow>): List<'a> where JsonForm<'a> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => sqliteCell(value))), false)
+
+export instance Disposable<SqliteDatabase> where {
+  def dispose(value: SqliteDatabase): Unit = value.close()
+}

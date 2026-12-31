@@ -1634,3 +1634,7 @@ export extension (this: Response) {
   // The same answer with one more header.
   def withHeader(name: String, value: String): Response = this.copy(headers = Map#put(this.headers, name, value))
 }
+
+export instance Disposable<Session> where {
+  def dispose(value: Session): Unit = value.close()
+}
