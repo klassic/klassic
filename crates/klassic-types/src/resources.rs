@@ -656,11 +656,14 @@ impl<'a> Pass<'a> {
                 }
                 _ => None,
             };
-            if self
-                .locals
+            // A sibling argument may capture the very value the callee owns.
+            if args
                 .iter()
                 .enumerate()
-                .any(|(pos, b)| Some(pos) != owner && !self.expand(b.value.clone()).is_disjoint(&v))
+                .any(|(j, other)| j != *i && !other.is_disjoint(&v))
+                || self.locals.iter().enumerate().any(|(pos, b)| {
+                    Some(pos) != owner && !self.expand(b.value.clone()).is_disjoint(&v)
+                })
             {
                 self.fail(at, "passed to a consuming function has another alias");
             }
@@ -903,8 +906,7 @@ impl<'a> Pass<'a> {
                 result
             }
             Expr::Identifier { name, .. } => {
-                let mut result = if let Some(b) = self.locals.iter().rev().find(|b| b.name == *name)
-                {
+                let result = if let Some(b) = self.locals.iter().rev().find(|b| b.name == *name) {
                     self.reads.extend(b.cell);
                     self.expand(b.value.clone())
                 } else if let Some(summary) = self.facts.contracts.get(name) {
@@ -924,9 +926,6 @@ impl<'a> Pass<'a> {
                     self.fail(at, "used after disposal");
                 }
                 self.reads.extend(&result);
-                if self.scalar(e) {
-                    result.retain(|id| self.live.contains_key(id) || *id < self.params);
-                }
                 result
             }
             Expr::VarDecl {
@@ -1019,11 +1018,17 @@ impl<'a> Pass<'a> {
             } => {
                 self.eval(condition);
                 let before = self.locals.clone();
+                let dead = self.dead.clone();
+                let escaped = self.escaped.clone();
                 let mut result = self.eval(then_branch);
+                let disposed = std::mem::replace(&mut self.dead, dead);
+                let retained = std::mem::replace(&mut self.escaped, escaped);
                 let left = std::mem::replace(&mut self.locals, before);
                 if let Some(other) = else_branch {
                     result.extend(self.eval(other));
                 }
+                self.dead.extend(disposed);
+                self.escaped.extend(retained);
                 for (a, b) in self.locals.iter_mut().zip(left) {
                     a.value.extend(b.value);
                 }
@@ -1034,15 +1039,30 @@ impl<'a> Pass<'a> {
             } => {
                 let refs = self.eval(scrutinee);
                 let mut result = Flow::new();
+                let before = self.locals.clone();
+                let dead = self.dead.clone();
+                let escaped = self.escaped.clone();
+                let mut joined = before.clone();
+                let mut disposed = Flow::new();
+                let mut retained = Flow::new();
                 for arm in arms {
-                    let start = self.locals.len();
+                    self.locals.clone_from(&before);
+                    self.dead.clone_from(&dead);
+                    self.escaped.clone_from(&escaped);
                     self.bind_pattern(&arm.pattern, &refs);
                     if let Some(guard) = &arm.guard {
                         self.eval(guard);
                     }
                     result.extend(self.eval(&arm.body));
-                    self.locals.truncate(start);
+                    disposed.extend(&self.dead);
+                    retained.extend(&self.escaped);
+                    for (a, b) in joined.iter_mut().zip(&self.locals) {
+                        a.value.extend(&b.value);
+                    }
                 }
+                self.locals = joined;
+                self.dead.extend(disposed);
+                self.escaped.extend(retained);
                 result
             }
             Expr::Foreach {

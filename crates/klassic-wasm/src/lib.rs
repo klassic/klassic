@@ -208,6 +208,47 @@ fn host_location(expr: &Expr, host: &str, arity: usize) -> Option<Span> {
     found
 }
 
+// Before specialization, any instance can supply a method in generic code.
+// After dispatch is resolved only the selected functions can reach a library
+// initializer. In particular, a portable HTTP response must not initialize
+// a native socket pool just because a socket implements Disposable.
+fn live_library_globals<'a>(top: &'a [Expr], roots: &[String]) -> BTreeSet<&'a str> {
+    let mut declarations = BTreeMap::<&str, Vec<&Expr>>::new();
+    let mut pending = Vec::new();
+    for item in top {
+        match item {
+            Expr::DefDecl { name, .. } => declarations.entry(name).or_default().push(item),
+            Expr::VarDecl { name, .. } if name.starts_with("__mod_std_") => {
+                declarations.entry(name).or_default().push(item)
+            }
+            // These declarations emit no code. Concrete methods have
+            // separate definitions after specialization.
+            Expr::InstanceDeclaration { .. }
+            | Expr::TheoremDeclaration { .. }
+            | Expr::AxiomDeclaration { .. } => {}
+            // Initializers outside the standard library may have side effects.
+            _ => pending.push(item),
+        }
+    }
+    let mut live = BTreeSet::new();
+    for root in roots {
+        if let Some((key, items)) = declarations.remove_entry(root.as_str()) {
+            live.insert(key);
+            pending.extend(items);
+        }
+    }
+    while let Some(e) = pending.pop() {
+        if let Expr::Identifier { name, .. } | Expr::Assign { name, .. } = e
+            && let Some(items) = declarations.remove(name.as_str())
+        {
+            live.insert(name.as_str());
+            pending.extend(items);
+        }
+        e.for_each_child(&mut |child| pending.push(child));
+    }
+    live
+}
+
 pub fn emit(
     expr: Expr,
     target: WasmTarget,
@@ -277,10 +318,18 @@ pub fn emit(
         *tag = i;
         link.layout_ids.insert(symbol(name), i);
     }
+    let roots = store
+        .filter(|_| link.publishing)
+        .map(|s| s.link_roots())
+        .unwrap_or_default();
+    let live = live_library_globals(top, &roots);
     let mut root = Frame::default();
     let mut entry = String::new();
     for item in top {
         if let Expr::VarDecl { name, value, .. } = item {
+            if name.starts_with("__mod_std_") && !live.contains(name.as_str()) {
+                continue;
+            }
             let code = if name.starts_with("__mod_") {
                 let (object, locals, hit) = link.initializer(name, value, store, explain)?;
                 link.check_requirements(&object, value)?;
@@ -301,8 +350,8 @@ pub fn emit(
     }
     link.functions.push_str(&link.lambdas);
     link.lambdas.clear();
-    if let Some(store) = store.filter(|_| link.publishing) {
-        let roots: BTreeSet<_> = store.link_roots().into_iter().collect();
+    if link.publishing {
+        let roots: BTreeSet<_> = roots.into_iter().collect();
         // A constrained template still needs the instance evidence supplied
         // by a caller. Publish its checked IR and each concrete specialization.
         // Ordinary calls and initializers still contribute their own edges.

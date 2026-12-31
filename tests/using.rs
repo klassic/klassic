@@ -394,3 +394,34 @@ println(using(val x=acquire("x")){render(x)})
     let (code, _, err) = run(&changed, &["check"]);
     assert!(code == 1 && err.contains("resource"), "{code} {err}");
 }
+
+#[test]
+fn ownership_is_checked_per_path_and_across_arguments() {
+    let scalar = r#"instance Disposable<Int> where {def dispose(x: Int): Unit = println(x)}
+val x = 1
+using(x){()}
+println(x)"#;
+    let sibling = HANDLE.to_owned()
+        + r#"
+def run(h: Handle, k: () => String): String = { auto x = h; k() }
+val h = acquire("h")
+println(run(h, () => h.name))
+"#;
+    for source in [scalar, &sibling] {
+        let (code, _, err) = run(source, &["check"]);
+        assert!(code == 1 && err.contains("resource"), "{code} {err}");
+    }
+    succeeds(
+        &(HANDLE.to_owned()
+            + r#"
+def choose(flag: Boolean): Unit = {
+  val h = acquire("scope")
+  if(flag) { using (h) { () } } else { using (h) { () } }
+}
+choose(true)
+choose(false)
+"#),
+        &[],
+        "open scope\nclose scope\nopen scope\nclose scope\n",
+    );
+}
