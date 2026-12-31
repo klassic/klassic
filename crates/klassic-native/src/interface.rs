@@ -281,6 +281,39 @@ mod module_type_tests {
     }
 
     #[test]
+    fn resource_flow_is_available_in_serialized_public_types_alone() {
+        let provider = r#"module provider
+export typeclass Disposable<'a> where { dispose: ('a) => Unit }
+export record Ticket { name: String }
+export instance Disposable<Ticket> where {
+  def dispose(t: Ticket): Unit = println(t.name)
+}
+mutable saved = Ticket { name = "old" }
+export def makeTicket(): Ticket = Ticket { name = "hi" }
+export def inspect(t: Ticket): String = t.name
+export def keep(t: Ticket): String = { saved = t; t.name }
+"#;
+        let decode = |bytes: &[u8]| postcard::from_bytes::<ModuleTypes>(bytes).unwrap();
+        let a = decode(&encode(provider, &[]));
+        let relay = "module relay\nimport provider\nexport def observe(t: Ticket): String = inspect(t)\nexport def leak(t: Ticket): String = keep(t)";
+        let b = decode(&encode(relay, &[&a]));
+        let app = "import provider\nimport relay\nusing (val h = makeTicket()) { observe(h) }";
+        assert_eq!(
+            ModuleTypes::check_client(&ast(app), &[&a, &b]).unwrap(),
+            "String"
+        );
+        let err = ModuleTypes::check_client(&ast(&app.replace("observe(h)", "leak(h)")), &[&a, &b])
+            .unwrap_err();
+        assert!(err.message.contains("resource"), "{err:?}");
+        let changed = decode(&encode(
+            &provider.replace("= t.name\n", "= { saved = t; t.name }\n"),
+            &[],
+        ));
+        let err = ModuleTypes::check_client(&ast(app), &[&changed, &b]).unwrap_err();
+        assert!(err.message.contains("resource contract"), "{err:?}");
+    }
+
+    #[test]
     fn check_three_units_using_only_serialized_public_types() {
         let make = |body: &str| {
             encode(

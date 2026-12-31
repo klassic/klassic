@@ -239,3 +239,7 @@ export extension (this: ChildProcess) {
   // End the program at once.
   def kill(): Unit = if(childRuns(this)) __childStop(this.process, 9L)
 }
+
+export instance Disposable<ChildProcess> where {
+  def dispose(value: ChildProcess): Unit = value.close()
+}

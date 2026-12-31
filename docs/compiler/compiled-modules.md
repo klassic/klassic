@@ -48,7 +48,7 @@ fingerprint covers the compiler crates, locked dependencies, runtime,
 bundled library and driver. Rebuild libraries when upgrading. A
 checksum detects accidental damage. It does not authenticate code.
 
-The version 4 file starts with a length-delimited metadata section and
+The version 5 file starts with a length-delimited metadata section and
 its own checksum. ModuleMetadata::read in the Rust library consumes this
 prefix alone and leaves the reader at the implementation. Its interface
 is available without decoding a tree or reading machine code. A second
@@ -56,7 +56,14 @@ checksum covers the entire file, so a prefix alone cannot be linked.
 Rebuild older .klo files from source.
 
 The public prefix now includes the type checker's resolved schemes,
-schemas, class evidence and extension signatures. A consumer can read
+schemas, class evidence, extension signatures and resource contracts.
+The checker computes a fixed point over calls. Each contract records which
+arguments may be retained, returned (including inside closures), consumed,
+stored into another argument or supplied to callbacks. Extension receivers
+occupy the first argument slot. The prefix also records the contracts used
+by the module. Changing a helper body can change a public contract without
+changing the signature. In that case rebuild affected binary relays before
+linking a client. Version 4 lacks these facts and cannot be loaded. A consumer can read
 `ModuleMetadata::types` and call `ModuleTypes::check_client` on a
 resolved local expression using only these public contracts. This operation
 does not load provider bodies. The [module boundary](module-boundary.md)

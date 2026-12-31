@@ -159,7 +159,10 @@ impl<'a> Units<'a> {
         if let Some((layout, true)) = entries.remove(&unit_key(klassic_native::NATIVE_LAYOUT, &[]))
             && warnings.is_empty()
             // Check once when recording the layout, not for every relink.
-            && !input.windows(5).any(|word| matches!(word, b"proof" | b"macro"))
+            && !input.windows(5).any(|word| matches!(word, b"proof" | b"macro" | b"using"))
+            // A same-size edit can change a callee's escape contract.
+            // Keep checked functions and objects, but recheck the caller.
+            && !input.windows(4).any(|word| word == b"auto")
         {
             let key = self
                 .cache

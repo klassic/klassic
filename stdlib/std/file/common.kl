@@ -381,15 +381,19 @@ export extension (this: File) {
     if(answer < 0L) fileFail("cannot unlock `#{this.path}`", answer)
   }
 
+  def close(): Unit = dispose(this)
+}
+
+export instance Disposable<File> where {
   // Write what is left and give the file back. Nothing happens the second time.
-  def close(): Unit =
-    if(this.state[2] == 0L) {
+  def dispose(file: File): Unit =
+    if(file.state[2] == 0L) {
       {
-        fileFlush(this)
+        fileFlush(file)
       } cleanup {
-        this.state[2] = 1L
-        fileSystemClose(this.handle)
-        fileRelease(this.memory, fileMemoryBytes)
+        file.state[2] = 1L
+        fileSystemClose(file.handle)
+        fileRelease(file.memory, fileMemoryBytes)
       }
     }
 }
@@ -399,7 +403,7 @@ export extension (this: File) {
 export def withFile(file: File, use: (File) => 'a): 'a = {
   use(file)
 } cleanup {
-  file.close()
+  dispose(file)
 }
 
 // Call `f` with each line of a file, however large it is.

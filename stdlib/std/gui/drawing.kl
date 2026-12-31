@@ -13,7 +13,7 @@ export {
     case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
     case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
     case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
-    case GuiRaster(x: Double, y: Double, width: Double, height: Double, surface: Surface, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean)
+    case GuiRaster(x: Double, y: Double, width: Double, height: Double, surface: Int, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean)
   }
 
   // The mouse on a canvas. `action` is "press", "release", "move", "drag",
@@ -280,17 +280,17 @@ record GuiBuffer { id: Int; width: Int; height: Int; address: Long; canvases: Ar
 val guiBuffers: Array<GuiBuffer> = Array#empty()
 mutable guiNextBuffer = 0
 
-def guiBufferIndex(handle: Surface): Int = {
+def guiBufferIndex(id: Int): Int = {
   mutable i = 0
   while(i < guiBuffers.size()) {
-    if(guiBuffers[i].id == handle.id) return i
+    if(guiBuffers[i].id == id) return i
     i += 1
   }
   -1
 }
 
 def guiBuffer(handle: Surface): GuiBuffer = {
-  val at = guiBufferIndex(handle)
+  val at = guiBufferIndex(handle.id)
   if(at < 0) __fail("gui: this surface is closed")
   guiBuffers[at]
 }
@@ -371,13 +371,14 @@ export {
     if(width < 0 || height < 0) __fail("gui: negative surface drawing size")
     val wide = if(width == 0) columns else width
     val tall = if(height == 0) rows else height
-    guiDraw(canvas, GuiRaster(double(x), double(y), double(wide), double(tall), surface, sourceX, sourceY, columns, rows, smooth))
+    // Keep only the lookup key. After disposal there is no buffer to draw.
+    guiDraw(canvas, GuiRaster(double(x), double(y), double(wide), double(tall), surface.id, sourceX, sourceY, columns, rows, smooth))
     if(!guiContains(buffer.canvases, id)) buffer.canvases.push(id)
   }
 
   // A retained command stops painting when the surface is closed.
   def disposeSurface(surface: Surface): Unit = {
-    val at = guiBufferIndex(surface)
+    val at = guiBufferIndex(surface.id)
     if(at >= 0) {
       val buffer = guiBuffers[at]
       val last = guiBuffers.pop()
@@ -387,13 +388,16 @@ export {
     }
   }
 
+  instance Disposable<Surface> where {
+    def dispose(value: Surface): Unit = disposeSurface(value)
+  }
   extension (this: Surface) {
-    def close(): Unit = disposeSurface(this)
+    def close(): Unit = dispose(this)
   }
 }
 
 def guiPaintRaster(context: Long, x: Double, y: Double, width: Double, height: Double,
-  surface: Surface, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean): Unit = {
+  surface: Int, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean): Unit = {
   val index = guiBufferIndex(surface)
   if(index >= 0) {
     val buffer = guiBuffers[index]

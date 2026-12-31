@@ -5081,3 +5081,142 @@ fn closure_sets_and_specialized_runtime_calls_relocate_as_a_unit() {
         }
     }
 }
+
+#[test]
+fn resource_contracts_cross_binary_boundaries_and_invalidate_relays() {
+    for target in [
+        "linux-x86_64",
+        "wasm32-unknown-unknown",
+        "wasm32-wasip1",
+        "web",
+    ] {
+        let p = Project::new(&format!("resource-{target}"));
+        let publish = |module: &str, source: &str| {
+            let file = format!("{module}.kl");
+            p.write(&file, source);
+            let (code, _, err) = p.run(&[
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--emit-module",
+                &file,
+            ]);
+            assert_eq!(code, Some(0), "{target} {err}");
+            fs::remove_file(p.root.join(file)).unwrap();
+            assert!(p.root.join(format!("{module}.klo")).is_file());
+            if p.cache.exists() {
+                fs::remove_dir_all(&p.cache).unwrap();
+            }
+        };
+        let provider = r#"module provider
+export record Ticket { name: String }
+export instance Disposable<Ticket> where {
+  def dispose(t: Ticket): Unit = println(t.name)
+}
+mutable saved = Ticket { name = "old" }
+export def inspect(t: Ticket): String = { (); t.name }
+export def keep(t: Ticket): String = { saved = t; t.name }
+export extension (this: Ticket) {
+  def label(): String = this.name
+  def save(): String = keep(this)
+}
+export def apply(t: Ticket, f: (Ticket) => String): String = f(t)
+export def finish<'a>(x: 'a): Unit where Disposable<'a> = { auto resource = x; () }
+"#;
+        let relay = r#"module relay
+import provider
+export def observe(t: Ticket): String = inspect(t)
+export def leak(t: Ticket): String = keep(t)
+export def read(t: Ticket): String = t.label()
+export def store(t: Ticket): String = t.save()
+export def via(t: Ticket, f: (Ticket) => String): String = apply(t, f)
+"#;
+        publish("provider", provider);
+        publish("relay", relay);
+        let app = r#"import provider
+import relay
+def work(): String = {
+  auto t = Ticket { name = "ok" }
+  observe(t)
+}
+println(work())
+"#;
+        let build = |src: &str, ok: bool, expected: &str, cache: bool| {
+            p.write("main.kl", src);
+            let mut args = vec![
+                "build",
+                "--target",
+                target,
+                "--explain-rebuild",
+                "main.kl",
+                "-o",
+                if target == "web" { "app.wasm" } else { "app" },
+            ];
+            if !cache {
+                args.push("--no-cache");
+            }
+            let (status, _, log) = p.run(&args);
+            assert_eq!(status, Some(if ok { 0 } else { 1 }), "{target} {log}");
+            assert!(
+                log.contains(expected),
+                "{target} expected {expected}\n{log}"
+            );
+        };
+        build(
+            app,
+            true,
+            "reuse checked function __mod_relay__observe",
+            false,
+        );
+        build(
+            &app.replace("observe(t)", "leak(t)"),
+            false,
+            "resource",
+            false,
+        );
+        build(&app.replace("observe(t)", "read(t)"), true, "", false);
+        build(
+            &app.replace("observe(t)", "store(t)"),
+            false,
+            "resource",
+            false,
+        );
+        build(
+            &app.replace("observe(t)", "via(t, (x) => x.name)"),
+            true,
+            "",
+            false,
+        );
+        build(
+            &app.replace("observe(t)", "via(t, keep)"),
+            false,
+            "resource",
+            false,
+        );
+        build(
+            "import provider\nval t = Ticket { name = \"test\" }\nfinish(t)\nprintln(t.name)",
+            false,
+            "resource",
+            false,
+        );
+        build(app, true, "", true);
+        let changed = provider.replace("{ ();", "{ saved = t;");
+        p.write("provider.kl", &changed);
+        let (status, _, log) = p.run(&[
+            "build",
+            "--target",
+            target,
+            "--no-cache",
+            "--emit-module",
+            "provider.kl",
+        ]);
+        assert_eq!(status, Some(0), "{log}");
+        fs::remove_file(p.root.join("provider.kl")).unwrap();
+        build(app, false, "resource contract", true);
+        build(app, false, "resource contract", false);
+        publish("relay", relay);
+        build(app, false, "resource", false);
+        build(app, false, "resource", true);
+    }
+}

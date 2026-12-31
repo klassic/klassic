@@ -910,7 +910,8 @@ withFile(openFile("log.txt"), (f) => {
 at the end, and `updateFile` reads and writes anywhere. `withFile` closes the
 file when the callback finishes. You can also use a [`using` block](../tour/cleanup.md)
 such as `using (val f = openFile(path)) { f.readAll() }`. Both forms close
-the file on error too. When managing a file yourself, call `close()` to
+the file on error too. A local `auto f = openFile(path)` releases the file
+at the end of the enclosing block. For manual ownership, call `dispose(f)` to
 flush pending writes and release the file.
 
 | Method | |

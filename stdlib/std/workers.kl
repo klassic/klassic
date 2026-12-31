@@ -199,3 +199,7 @@ def workersRing(w: Workers): Unit = if(w.state[1] == 0) {
   w.state[1] = 1
   netRing(w.bell[0])
 }
+
+export instance Disposable<Workers> where {
+  def dispose(value: Workers): Unit = value.close()
+}

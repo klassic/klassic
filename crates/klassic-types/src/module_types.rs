@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModuleTypes {
     path: String,
+    pub(super) resources: resources::Interface,
     bindings: BTreeMap<String, StoredType>,
     records: BTreeMap<String, RecordSchema>,
     enums: Vec<(String, EnumSchema)>,
@@ -50,6 +51,10 @@ pub(super) fn freeze(mut scheme: StoredType) -> StoredType {
 }
 
 impl ModuleTypes {
+    pub fn resource_contracts(&self) -> Option<Vec<u8>> {
+        postcard::to_allocvec(&self.resources).ok()
+    }
+
     pub fn path(&self) -> &str {
         &self.path
     }
@@ -66,6 +71,7 @@ impl ModuleTypes {
             std::iter::empty::<(String, KnownType)>(),
             None,
             Some(&mut api),
+            dependencies,
         )?;
         Ok(api)
     }
@@ -79,6 +85,7 @@ impl ModuleTypes {
             std::iter::empty::<(String, KnownType)>(),
             None,
             None,
+            dependencies,
         )
     }
 

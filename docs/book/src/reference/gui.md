@@ -668,7 +668,7 @@ using (val layer = surface(pixels)) {
   Set `smooth = true` for interpolation.
 - A surface can outlive a canvas and can be shared by several canvases.
   `clear` and closing a window remove their drawings. Use `using` as above,
-  `layer.close()` or `disposeSurface(layer)` to release the buffer. Closing
+  a local `auto layer = surface(pixels)` or an explicit `dispose(layer)` to release the buffer. Closing
   twice is safe. Existing drawings stop painting the closed surface and new
   updates or draws on it report an error.
 

@@ -36,8 +36,8 @@ fn succeeds(source: &str, options: &[&str], expected: &str) {
 const HANDLE: &str = r#"import std.result
 
 record Handle { name: String }
-extension (this: Handle) {
-  def close(): Unit = println("close " + this.name)
+instance Disposable<Handle> where {
+  def dispose(h: Handle): Unit = println("close " + h.name)
 }
 
 def acquire(name: String): Handle = {
@@ -80,7 +80,7 @@ using (val output = createFile(path)) { output.write("first") }
 val input = openFile(path)
 val text = using (input) { input.readAll() }
 println(text)
-println(isErr(attempt(() => input.position())))
+
 
 def appendAndFail(): Int = using (val output = appendFile(path)) {
   output.write(" second")
@@ -89,7 +89,7 @@ def appendAndFail(): Int = using (val output = appendFile(path)) {
 println(attempt(() => appendAndFail()))
 println(using (val file = openFile(path)) { file.readAll() })
 "#;
-    succeeds(source, &[], "first\ntrue\nErr(interrupted)\nfirst second\n");
+    succeeds(source, &[], "first\nErr(interrupted)\nfirst second\n");
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn contextual_names_remain_values_in_collections() {
 #[test]
 fn a_failing_close_propagates_like_a_failing_finally() {
     let source = r#"import std.result
-extension (this: Int) { def close(): Unit = fail("close") }
+instance Disposable<Int> where { def dispose(x: Int): Unit = fail("close") }
 println(attempt(() => using (1) { 42 }))
 println(attempt(() => using (1) { fail("body") }))
 println(attempt(() => { fail("body") } finally { fail("close") }))
@@ -207,18 +207,18 @@ fn using_checks_scope_binding_type_and_the_close_call() {
             "using (val h: Handle = 42) { println(h.name) }",
             "type mismatch",
         ),
-        ("using (42) { println(1) }", "close"),
+        ("using (42) { println(1) }", "Disposable"),
         (
             "record Bad { close: Int }\nusing (Bad { close = 1 }) { println(1) }",
-            "close",
+            "Disposable",
         ),
         (
             "extension (this: Int) { def close(n: Int): Unit = println(n) }\nusing (1) { println(1) }",
-            "close",
+            "Disposable",
         ),
         (
             "extension (this: Int) { def close(): Int = this }\nusing (1) { println(1) }",
-            "Unit",
+            "Disposable",
         ),
     ] {
         let (status, stdout, stderr) = run(&(HANDLE.to_owned() + source + "\n"), &["check"]);
@@ -231,4 +231,166 @@ fn using_checks_scope_binding_type_and_the_close_call() {
             "{source}\nexpected {expected} in the diagnostic\n{stderr}"
         );
     }
+}
+
+#[test]
+fn auto_scope_and_generic_disposal() {
+    succeeds(
+        &(HANDLE.to_owned()
+            + r#"
+def scoped<'a>(resource: 'a): Int where Disposable<'a> = {
+  auto first = resource
+  auto second: Handle = acquire("two")
+  42
+}
+println(scoped(acquire("one")))
+def broken(): Int = {
+  auto a = acquire("ok")
+  auto b = acquire("missing")
+  1
+}
+println(attempt(() => broken()))
+"#),
+        &[],
+        "open one\nopen two\nclose two\nclose one\n42\nopen ok\nopen missing\nclose ok\nErr(not acquired)\n",
+    );
+}
+
+#[test]
+fn reject_resource_escape() {
+    for source in [
+        "val bad = using (val h = acquire(\"x\")) { h }",
+        "val bad = { auto h = acquire(\"x\"); val alias = h; alias }",
+        "val bad = { auto h = acquire(\"x\"); () => h.name }",
+        "val h = acquire(\"x\")\nusing (h) { () }\nprintln(h.name)",
+        "val h = acquire(\"x\")\nval alias = h\nusing (h) { () }",
+        "using (val h = acquire(\"x\")) { using(h) { () } }",
+        "mutable outside = acquire(\"x\")\nusing (val h = acquire(\"y\")) { outside = h }",
+        "def identity<'a>(v: 'a): 'a = v\nval bad = using (val h = acquire(\"y\")) { identity(h) }",
+        "def wrong(): Handle = { auto x = acquire(\"x\"); return x }",
+        "mutable outside = acquire(\"x\")\ndef keep(x: Handle): Unit = { outside = x }\nusing (val h = acquire(\"y\")) { keep(h) }",
+        "using (val h = acquire(\"x\")) { dispose(h) }",
+    ] {
+        let (status, _, err) = run(&(HANDLE.to_owned() + source), &["check"]);
+        assert!(
+            status == 1 && err.contains("resource") && err.contains("main.kl:"),
+            "{source}\n{status} {err}"
+        );
+    }
+}
+
+#[test]
+fn local_borrows_and_immediate_callbacks_are_safe() {
+    succeeds(
+        &(HANDLE.to_owned()
+            + r#"
+def read(h: Handle, n: Int): String = if(n == 0) h.name else read(h, n-1)
+def now(f: () => String): String = f()
+def apply(h: Handle, f: (Handle) => String): String = f(h)
+extension (this: Handle) { def label(): String = read(this, 2) }
+def work(): String = {
+  auto h = acquire("safe")
+  val here: Array<Handle> = Array#empty()
+  here.push(h)
+  val alias = h
+  now(() => alias.label()) + apply(h, (a) => a.name)
+}
+println(work())
+"#),
+        &[],
+        "open safe\nclose safe\nsafesafe\n",
+    );
+}
+
+#[test]
+fn resource_stores_callbacks_and_disposer_are_checked() {
+    let prelude = HANDLE.to_owned()
+        + r#"
+val kept: Array<Handle> = Array#empty()
+mutable later = () => "empty"
+def save(f: () => String): Unit = { later = f }
+def apply(h: Handle, f: (Handle) => Unit): Unit = f(h)
+def put(xs: Array<Handle>, x: Handle): Unit = xs.push(x)
+def relay(x: Handle): Unit = put(kept,x)
+record Boxed { item: Handle }
+extension (this: Handle) { def remember(): Unit = relay(this) }
+"#;
+    for body in [
+        "kept.push(h)",
+        "put(kept, h)",
+        "h.remember()",
+        "val xs: Array<Handle> = Array#empty(); xs.push(h); xs",
+        "save(() => h.name)",
+        "apply(h, (x) => kept.push(x))",
+        "Boxed { item = h }",
+        "[h]",
+        "val alias = h; later = () => alias.name",
+    ] {
+        let src = format!("{prelude}\nval answer = using (val h = acquire(\"x\")) {{ {body} }}");
+        let (code, _, err) = run(&src, &["check"]);
+        assert!(
+            code == 1 && err.contains("resource"),
+            "{body}: {code} {err}"
+        );
+    }
+    let src = r#"
+record Leaky { name: String }
+mutable saved = Leaky { name = "" }
+instance Disposable<Leaky> where { def dispose(x: Leaky): Unit = { saved = x } }
+using (val x = Leaky { name = "leak" }) { () }
+"#;
+    let (code, _, err) = run(src, &["check"]);
+    assert!(code == 1 && err.contains("resource"), "{code} {err}");
+}
+
+#[test]
+fn disposal_failure_still_unwinds_outer_resources() {
+    succeeds(
+        r#"import std.result
+record R { name: String }
+instance Disposable<R> where {
+  def dispose(h: R): Unit = {
+    println(h.name)
+    if(h.name == "inner") fail("dispose")
+  }
+}
+println(attempt(() => { auto x = R { name = "outer" }; auto y = R { name = "inner" }; fail("body") }))
+"#,
+        &[],
+        "inner\nouter\nErr(dispose)\n",
+    );
+}
+
+#[test]
+fn global_capture_and_loop_reentry_require_fresh_ownership() {
+    for source in [
+        "mutable keep=acquire(\"x\")\ndef alias():Handle = {val x=acquire(\"y\"); keep=x; x}\nusing(val x=alias()){()}",
+        "val y=using(val h=acquire(\"x\")){mutable x=acquire(\"y\"); val f=()=>x.name; x=h; f}",
+        "def own(x:Handle):Unit={auto y=x;()}\nval h=acquire(\"x\")\nval alias=h\nown(h)",
+        "val h = acquire(\"x\")\ndef get(): Handle = h\nusing(h){()}\nprintln(get().name)",
+        "val h = acquire(\"x\")\nforeach(n in [1 2]) {using(h){()}}",
+        "using(val x=acquire(\"x\")){thread(() => println(x.name))}",
+    ] {
+        let (code, _, err) = run(&(HANDLE.to_owned() + source), &["check"]);
+        assert!(
+            code == 1 && err.contains("resource"),
+            "{source}\n{code} {err}"
+        );
+    }
+}
+
+#[test]
+fn generic_method_obligations_follow_the_selected_instance() {
+    let source = HANDLE.to_owned()
+        + r#"
+typeclass View<'a> where { view: ('a) => String }
+mutable saved = Handle {name = "old"}
+instance View<Handle> where { def view(h: Handle): String = h.name }
+def render<'a>(x: 'a): String where View<'a> = view(x)
+println(using(val x=acquire("x")){render(x)})
+"#;
+    succeeds(&source, &[], "open x\nclose x\nx\n");
+    let changed = source.replace("= h.name }", "= {saved = h; h.name} }");
+    let (code, _, err) = run(&changed, &["check"]);
+    assert!(code == 1 && err.contains("resource"), "{code} {err}");
 }

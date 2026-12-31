@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-", env!("KLASSIC_ABI"));
-const MAGIC: &[u8] = b"Klassic module\x00\x04";
+const MAGIC: &[u8] = b"Klassic module\x00\x05";
 const LIMIT: usize = 128 * 1024 * 1024;
 // An archive is a symbol directory. A definition can have several
 // materializations (target ABI, collector convention or specialization).
@@ -532,6 +532,9 @@ impl<'a> ModuleStore for LibraryStore<'a> {
             .or_else(|| self.inputs.get(path))
             .map(CompiledModule::module_ir)
     }
+    fn resource_contracts(&self, path: &str) -> Option<Vec<u8>> {
+        self.inputs.get(path)?.types()?.resource_contracts()
+    }
     fn checked_unit(&self, path: &str) -> Option<&[u8]> {
         let module = self.inputs.get(path)?;
         if let Some(input) = &module.input {
@@ -801,6 +804,9 @@ export {
             ..config
         }));
         assert!(CompiledModule::read(&bytes, "other").is_err());
+        let mut previous = unit.encode().unwrap();
+        previous[MAGIC.len() - 1] = 4;
+        assert!(ModuleMetadata::read(previous.as_slice()).is_err());
         unit.version.push_str("-obsolete");
         let obsolete = unit.encode().unwrap();
         assert!(matches!(CompiledModule::read(&obsolete, "lib"),

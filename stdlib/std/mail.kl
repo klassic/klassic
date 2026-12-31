@@ -374,3 +374,7 @@ export def sendMail(url: String, message: Mail, roots: String = ""): Unit = {
   val mailer = connectMail(url, roots)
   mailer.send(message) cleanup mailer.close()
 }
+
+export instance Disposable<Mailer> where {
+  def dispose(value: Mailer): Unit = value.close()
+}

@@ -895,3 +895,11 @@ def mysqlCell(value: String?): Json = if(value == null) JNull else JStr(value)
 export def decodeRows(rows: List<MysqlRow>): List<'a> where JsonForm<'a> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => mysqlCell(value))), false)
+
+export instance Disposable<MysqlConnection> where {
+  def dispose(value: MysqlConnection): Unit = value.close()
+}
+
+export instance Disposable<MysqlPool> where {
+  def dispose(value: MysqlPool): Unit = value.close()
+}

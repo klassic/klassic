@@ -1356,3 +1356,7 @@ export extension (this: Http2Client) {
     this.connection.close()
   }
 }
+
+export instance Disposable<Http2Client> where {
+  def dispose(value: Http2Client): Unit = value.close()
+}
