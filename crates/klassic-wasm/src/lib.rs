@@ -301,14 +301,19 @@ pub fn emit(
     }
     link.functions.push_str(&link.lambdas);
     link.lambdas.clear();
-    if let Some(store) = store {
-        link.needed.extend(
-            store
-                .link_roots()
-                .iter()
-                .filter(|n| link.defs.contains_key(*n))
-                .cloned(),
-        );
+    if let Some(store) = store.filter(|_| link.publishing) {
+        let roots: BTreeSet<_> = store.link_roots().into_iter().collect();
+        // A constrained template still needs the instance evidence supplied
+        // by a caller. Publish its checked IR and each concrete specialization.
+        // Ordinary calls and initializers still contribute their own edges.
+        for item in top {
+            if let Expr::DefDecl { name, details, .. } = item
+                && details.constraints.is_empty()
+                && roots.contains(name)
+            {
+                link.needed.insert(name.clone());
+            }
+        }
     }
     let descriptions = link.descriptions();
     let mut done = BTreeSet::new();

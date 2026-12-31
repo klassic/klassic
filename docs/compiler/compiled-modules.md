@@ -135,6 +135,21 @@ specialization has its own code and relocation data. A client can request
 a new set of type arguments from the checked template. A call that was
 fully inlined does not also need a standalone callee at that site.
 
+A type class constraint on a Wasm template can still refer to a method
+with no selected implementation. For example, a list instance can pass
+the element's method to `map`. The publisher retains the checked
+template and emits the concrete instances requested by the module.
+The client supplies evidence for new instances during specialization.
+The linker still follows every call from a reachable definition.
+
+Top-level destructuring introduces a temporary whose identity uses the
+pattern's offset within the file. Local patterns use offsets within the
+enclosing definition. In both cases moving the file within the program
+preserves the Wasm names and the order of global bindings. Generated
+record copy methods and their default arguments have no source file.
+Their symbols use the shared object directory with the same key and
+ABI checks as other generated functions.
+
 Checked function records include numeric and dispatch decisions, normalized
 type variables, use sites and layout requirements. Native fragments carry
 text, symbols, branches, GC control flow, frame size, debug notes, return

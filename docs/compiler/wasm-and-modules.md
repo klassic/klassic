@@ -1,7 +1,7 @@
 # WebAssembly and separate compilation
 
-See the [verification report](verification.md) for measurements and
-outstanding gates, and [host and library compatibility](wasm-compatibility.md)
+See the [verification report](separate-verification.md) for measurements and
+acceptance checks, and [host and library compatibility](wasm-compatibility.md)
 for current features.
 
 Design proposal against c45f8c60. The milestones below describe intended

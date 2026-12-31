@@ -1214,7 +1214,7 @@ pub fn parse_source(source: &SourceFile) -> Result<Expr, Diagnostic> {
 
 /// Parse the tokens of `source`, which begins at `base`.
 fn parse_tokens(tokens: Vec<Token>, source: &SourceFile, base: usize) -> Result<Expr, Diagnostic> {
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new(tokens, base);
     parser
         .parse_program()
         .map_err(|error| habits::explain(error, &parser.tokens, source.text(), base))
@@ -2499,6 +2499,7 @@ struct Parser {
     // Temporary bindings inside a definition are local to that definition.
     // Moving it in the merged source must not change its generated names.
     definition_start: Option<usize>,
+    source_start: usize,
     /// The signs and opening parentheses that start an element of a
     /// collection, as in `[1 -1]` and `[a (b + c)]`.
     element_signs: klassic_span::collections::HashSet<usize>,
@@ -2608,8 +2609,9 @@ fn exit_target(kind: ExitKind, used: &[ExitKind], body: Expr) -> Expr {
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+    fn new(tokens: Vec<Token>, source_start: usize) -> Self {
         Self {
+            source_start,
             definition_start: None,
             element_signs: element_signs(&tokens),
             tokens,
@@ -4293,7 +4295,10 @@ impl Parser {
         match binding {
             Binding::Name(name, _) => name,
             Binding::Parts(pattern) => {
-                let offset = pattern.span().start - self.definition_start.unwrap_or(0);
+                // Top-level bindings belong to the file even when the parser
+                // receives spans shifted into a combined source view.
+                let offset =
+                    pattern.span().start - self.definition_start.unwrap_or(self.source_start);
                 let name = format!("__whole_{offset}");
                 parts.push((name.clone(), pattern));
                 name

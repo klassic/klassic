@@ -562,32 +562,40 @@ struct Tables<'a> {
     info: &'a DebugInfo,
     architecture: NativeArchitecture,
     image: Image,
+    // Emit files in first-use order. Index them separately so each line
+    // can reference its file without scanning the module list.
     files: Vec<&'a str>,
+    file_numbers: std::collections::HashMap<&'a str, u64>,
 }
 
 impl<'a> Tables<'a> {
     fn new(info: &'a DebugInfo, architecture: NativeArchitecture, image: Image) -> Self {
-        let mut files: Vec<&str> = Vec::new();
+        let mut files = Vec::new();
+        let mut file_numbers = std::collections::HashMap::new();
         let functions = info.functions.iter().map(|function| &function.place);
-        for place in functions.chain(info.lines.iter().map(|(_, place)| place)) {
-            if let Some(place) = place
-                && !files.contains(&place.file.as_str())
-            {
-                files.push(&place.file);
-            }
+        let lines = info.lines.iter().map(|(_, place)| place);
+        for place in functions.chain(lines).flatten() {
+            let file = place.file.as_str();
+            file_numbers.entry(file).or_insert_with(|| {
+                files.push(file);
+                files.len() as u64
+            });
         }
         Self {
             info,
             architecture,
             image,
             files,
+            file_numbers,
         }
     }
 
     /// The number of a file in the line table, which counts from 1.
     fn file(&self, place: &Place) -> u64 {
-        let at = self.files.iter().position(|file| *file == place.file);
-        at.map_or(0, |at| at as u64 + 1)
+        self.file_numbers
+            .get(place.file.as_str())
+            .copied()
+            .unwrap_or(0)
     }
 
     /// `.debug_line`, version 4.

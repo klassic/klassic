@@ -1,6 +1,6 @@
 # Compiler verification report
 
-Results are relative to c45f8c60. See the [dependency and performance report](module-verification.md)
+Results are relative to c45f8c60. See the [0.17 verification report](separate-verification.md)
 for the current implementation, measurements and acceptance checks.
 The measurements below cover the initial implementation in #1013.
 The [design](wasm-and-modules.md) and [porting guide](wasm-compatibility.md)

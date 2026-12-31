@@ -1,12 +1,69 @@
 # Separate compilation acceptance ledger
 
-Scope follows sections 3, 5, 6, 7, 8, 9 and 10 of One Language,
-Everywhere and the complete separate compilation goal. An open box
-means the named evidence is missing or partial. A successful PR does
-not close an unverified requirement. The starting point is main 0c62fd5d,
-which includes PRs #1014 and #1015. The branch was then rebased onto
-681f5ac2 after #1017, 316c4649 after #1018 and 66c5fc9e after #1019. [Prior measurements](module-verification.md)
-are a baseline only. Repeat them on the final build.
+This checklist covers One Language, Everywhere sections 2 through 10.
+The [0.17 verification report](separate-verification.md) includes the
+commands, performance criteria and measurements. The
+[release CI run](https://github.com/klassic/klassic/actions/runs/52769690510)
+tested 1ee6b58a, including [#1016](https://github.com/klassic/klassic/pull/1016).
+The follow-up uses 2a9d80f8 as its base. It corrects generated names, derived
+method ownership and Wasm template publication, and indexes native
+debug file numbers. See the report for the
+distinction between the release and the new checks.
+
+- [x] Shared compiler and phase boundaries. See the [phase contracts](module-boundary.md),
+  [published artifacts](compiled-modules.md) and [design and roadmap](wasm-and-modules.md).
+  The Rust CLI builds both backends without an external compiler or linker.
+- [x] Core Wasm, WASI Preview 1 and web. The [host contract](wasm-compatibility.md)
+  describes validation, GC, platform capabilities and unsupported operations.
+  The browser tests exercise the generated bindings and shared application logic.
+
+## Compilation and linking
+
+| Gate | Implementation and scope | Verification and result |
+|---|---|---|
+| [x] Independent module build | Build --emit-module creates a library with no program entry | Seven-target standalone module tests passed |
+| [x] Binary dependencies | Search project paths and explicit module roots for .klo | Seven-target build_cache tests passed with deleted sources, embedded file, no cache and separate compiler processes |
+| [x] Exported API | ModuleMetadata::read reads the version 4 prefix independently of implementation and code | Windows metadata tests read values, aliases, constrained generics, classes, instances, extensions, records and enums. Truncated, corrupt and incompatible modules fail before linking |
+| [x] ABI and toolchain | The build fingerprint covers compiler sources, runtime, standard library and locked dependencies. The prefix also checks options and the target. Code objects compare calling conventions and layouts | The toolchain/option unit test changes the encoded version and flags. The artifact test rejects a target mismatch. Both collector conventions, hidden slots and record edits passed on four native targets |
+| [x] Typed IR | Serialized node types, numeric flags, methods, overload selections, local type variables, class bounds and declaration schemes. The checked tree supplies generic templates independently of native specialization order. | Checked operators, shifted inference variables, open rows, class resolution and the independent interface reader passed. Publication and import validate every declaration against the checked section in format 4. |
+| [x] Relocatable code | Native fragments carry symbol, data, root, debug, trace, error, dispatch, runtime import and callback relocations. Wasm uses symbolic functions and initializers. | Seven-target binary links and source builds match. The native corpus checks compilation decisions, including callbacks and shared runtime calls. The Wasm tests move function indices, initializers, fields and constructors. |
+| [x] Link semantics | Graph resolution orders and deduplicates initializers, roots reachable definitions, resolves specialization requests and links a single runtime. | Seven-target source-free diamond tests verify one initializer, clean bytes, missing and cyclic imports. Duplicate library roots, unreachable host operations, inline relocation and reordered specializations have separate tests. |
+| [x] Language coverage | Reused checked definitions and target code for constrained generics, classes, instances, extensions, nested callbacks, recursion, records, enums, matching, inlining, collections, state, errors and GC. | Three-process comparison passed all 228 native, 194 WASI and 194 Core fixtures. The constrained list instance test passed with a new specialization and no provider source on all three Wasm targets. |
+| [x] Standard library | The inventory reads all 80 names from the runtime bundle. Each publication checks the declaration and typed definition correspondence. | Seven targets published and imported 554 libraries. All six unavailable pairs produced the expected diagnostics. No imported function was rechecked during inventory. |
+| [x] Native targets | CI builds and runs on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. Four-target fixtures compare binary-only links with clean bytes. | All four host jobs passed the 89 build_cache tests and native regression suites in the release run. |
+| [x] Wasm targets | Core, WASI Preview 1 and web link relocatable symbols and module initializers. | The release run passed 244 shared cases, host diagnostics, library publication, linkage and browser execution. |
+
+## Incremental builds
+
+| Gate | Implementation and scope | Verification and result |
+|---|---|---|
+| [x] Unchanged | The application can reuse compiled definitions when the output and any cached executable are gone. Independent syntax and checked-function hits are also required in the dependency audit. | 17 forced relinks passed. They cover bytes on seven targets, widgets on six and threaded widgets on four. No imported function was selected again and the images matched the clean builds. |
+| [x] Private edits | The linker can patch stable layouts. Otherwise a dependency walk loads unaffected definitions and links them into the new image. | Both private and signature changes in a separate module preserved application code. All 12 Notes and 14 KPaint checks passed, including fresh output comparisons. |
+| [x] Public body edits | Keys include selected inline bodies and concrete generic dependencies. Ordinary callers use the callee ABI. | All 30 edit scenarios in release CI preserved unrelated definitions. Four native backends also distinguish inlined from ordinary calls. |
+| [x] API and ABI edits | Reverse signature and instance edges distinguish the visible binding at each reader. Method resolution validates receiver and signature. Layout dependencies follow fields and cases. | The 100 and 1,000 module tests checked 72,468 reuse records across the five edit classes. Additional tests cover shadowing, negative lookups, instances and layout changes. |
+| [x] Graph edits | Source removal and rename, relocation to an explicit binary root and cyclic mixed imports | All seven targets diagnosed the missing binary and import cycle with the same cached and fresh error, preserved the previous output and linked identical bytes after relocation |
+| [x] External dependencies | The cache includes embedded files, directory contents, toolchain fingerprint and compilation options. A published library contains its embedded data. | The embedded file, moved binary, target mismatch, toolchain, option, and missing-resource tests pass. Published dependencies still load after removal of the source and resource. |
+| [x] Integrity | Streaming writes, chunked key comparison, checksums and atomic publication. Broken patches and bases fall back to validated inputs | build_cache covers concurrent writers, abandoned staging, damaged and truncated .klo inputs, duplicate roots, cache eviction and preservation of the last good output |
+| [x] Equivalence | Source-free chains and composite feature programs byte-identical to clean on seven targets | The source-free corpus, library clients, 30 dependency edits, 26 application edits and shared execution checks match. Diagnostics and stale outputs are checked in the 90 build_cache regressions. |
+| [x] Jobs | Concurrent native and Wasm library compilation, parallel parsing, native image validation and Wasm waves | Seven targets passed the 1/4-worker comparisons including diagnostics and failed multi-root publication at 76ca0878 |
+| [x] Visibility | Timings, explain, no-cache, clean | The build_controls, explicit_artifacts and compiled_modules tests passed on both hosts. They check reported reuse, cache removal, binary-only loads and preservation of published files |
+
+## Delivery and verification
+
+| Gate | Implementation and scope | Verification and result |
+|---|---|---|
+| [x] Rebuild latency | The report includes total wall time, median and p95, with launch also broken out separately. The maximum ratios excluding launch are 4.84% unchanged and 8.96% private. | Including launch, both 1,000-module measurements pass. At 100 modules Windows exceeds both thresholds and Linux exceeds the unchanged threshold. Excluding only the measured pre-main launch interval, all four combinations meet both thresholds. |
+| [x] Thresholds | 100 and 1,000 modules against c45f8c60. Limits are 110% for clean time, 105% for execution, 5% unchanged and 10% private, with no unrelated rebuilds. | Across both systems and sizes, clean time was at most 103.16% of baseline and execution at most 101.03%. All dependency edits preserved unrelated code. See the preceding row for launch accounting. |
+| [x] Language and hosts | Shared language suite, explicit platform diagnostics and generated web hosts. | 244 portable programs matched across native, Core and WASI. All four browser scenarios passed on Chrome, Firefox and WebKit. |
+| [x] Applications | CLI, Notes GUI, shared browser logic, 1,000 modules and KPaint. | 244 shared execution cases, 26 application edits and KPaint source-free pixels passed. The Windows CLI benchmark checks identical images on every warm build. |
+| [x] Engineering | Rust regression, CI corpus and the reproducible verification report. | 1,476 distinct tests passed, including the CLI suite rerun in a private network namespace. Formatting, strict Clippy, 90 cache cases and five debugger cases passed again after the file index change. |
+| [x] Delivery | PR #1016 merged as f0597d0f before the v0.17.0 tag at 1ee6b58a. | The release CI run passed. The follow-up PR checklist records the separate CI result for the additional regression tests and debug index. |
+
+## Historical results
+
+The rest of this file records the implementation work leading up to
+0.17.0. Open questions and measurements below refer to the indicated
+revisions. Use the checklist above for the current status.
 
 ## PR #1016 review checkpoint
 
@@ -75,9 +132,9 @@ The next audit tracks body generation separately from binary equality.
 - [x] Keep imported function, variable, extension and instance bodies outside ordinary source inference.
 - [x] Load checked IR with stable definitions for shared lowering.
 - [x] Emit symbolic references directly from the backend operations.
-- [ ] Recheck all gates below on the redesigned compiler.
+See the current checklist above for the subsequent verification.
 
-## Current verification
+## Verification before the client object fix
 
 At 1643cd1d the Linux standard library job detected a difference in the
 widgets executable with precompiled dependencies. The isolated fixture
@@ -102,48 +159,6 @@ rejects such decisions. It covers a source-free provider with standard
 library dependencies still supplied as source. A separate GUI test with
 precompiled standard library dependencies still selects functions for
 compilation. The current Linux run passed 88 cache tests and strict Clippy.
-
-## Compilation and linking
-
-| Gate | Implementation and current result | Required verification and remaining work |
-|---|---|---|
-| [x] Independent module build | Build --emit-module creates a library with no program entry | Seven-target standalone module tests passed |
-| [x] Binary dependencies | Search project paths and explicit module roots for .klo | Seven-target build_cache tests passed with deleted sources, embedded file, no cache and separate compiler processes |
-| [x] Exported API | ModuleMetadata::read reads the version 4 prefix independently of implementation and code | Windows metadata tests read values, aliases, constrained generics, classes, instances, extensions, records and enums. Truncated, corrupt and incompatible modules fail before linking |
-| [x] ABI and toolchain | The build fingerprint covers compiler sources, runtime, standard library and locked dependencies. The prefix also checks options and the target. Code objects compare calling conventions and layouts | The toolchain/option unit test changes the encoded version and flags. The artifact test rejects a target mismatch. Both collector conventions, hidden slots and record edits passed on four native targets |
-| [x] Typed IR | Serialized node types, numeric flags, methods, overload selections, local type variables, class bounds and declaration schemes. The checked tree supplies generic templates independently of native specialization order. | The checked operators, inference shifts, open rows, monomorphic readers and class tests pass. All 554 supported library publications at 71982d9b produced checked records without any skipped definitions. Repeat on version 3. |
-| [ ] Relocatable code | Native fragments carry symbol, data, root, debug, trace, error, dispatch, runtime import and callback relocations. Wasm uses symbolic functions and initializers. | Byte comparisons cover all seven targets. Verify the remaining library generation events including newly discovered closures. |
-| [x] Link semantics | Graph resolution orders and deduplicates initializers, roots reachable definitions, resolves specialization requests and links a single runtime. | Seven-target source-free diamond tests verify one initializer, clean bytes, missing and cyclic imports. Duplicate library roots, unreachable host operations, inline relocation and reordered specializations have separate tests. |
-| [ ] Language coverage | Reused checked definitions and target code for constrained generics, classes, instances, extensions, nested callbacks, recursion, records, enums, matching, inlining, collections, state, errors and GC. | The combined seven-target test, independent binary-only fixtures and operator edits passed. Verify scope beyond the currently exercised specializations. |
-| [ ] Standard library | 9f12a02c published 554 libraries over seven targets. All six unsupported imports have explicit target diagnostics. Browser and native clients matched clean images. | Repeat the inventory on the final version and verify remaining body-level cache misses. |
-| [ ] Native targets | CI builds and runs on Linux x86-64, Linux arm64, macOS arm64 and Windows x86-64. Four-target fixtures compare binary-only links with clean bytes. | Verify the current native execution jobs on all four hosts. |
-| [x] Wasm targets | Core, WASI Preview 1 and web link relocatable symbols and module initializers. | The 5302dd4b Wasm CI job passed the library inventory, shared execution suite and generated web clients in all three browsers. |
-
-## Incremental builds
-
-| Gate | Implementation and current result | Required verification and remaining work |
-|---|---|---|
-| [ ] Unchanged | Compiled library hit, incremental re-emission and deletion of original cache verified | Evict final image, prove module hits skip parsing, checking and generation |
-| [ ] Private edits | The linker can patch stable layouts. Otherwise a dependency walk loads unaffected definitions and links them into the new image. | Private caption edits and growing private bodies passed byte comparison on the full application matrix. Verify the broader library audit. |
-| [x] Public body edits | Keys include selected inline bodies and concrete generic dependencies. Ordinary callers use the callee ABI. | On 979d10bb the five edit scenarios on native, WASI and Core at both sizes all produced fresh bytes with zero unrelated compilations. Four native targets separately distinguish inlined and non-inlined public body edits. |
-| [ ] API and ABI edits | Reverse signature and instance edges distinguish the visible binding at each reader. Method resolution validates receiver and signature. Layout dependencies follow fields and cases. | 30 of 30 dependency edits passed at 979d10bb. Operator, shadowing, changed record layouts and negative method lookups have separate tests. Retest the remaining library clients. |
-| [x] Graph edits | Source removal and rename, relocation to an explicit binary root and cyclic mixed imports | All seven targets diagnosed the missing binary and import cycle with the same cached and fresh error, preserved the previous output and linked identical bytes after relocation |
-| [x] External dependencies | The cache includes embedded files, directory contents, toolchain fingerprint and compilation options. A published library contains its embedded data. | The embedded file, moved binary, target mismatch, toolchain, option, and missing-resource tests pass. Published dependencies still load after removal of the source and resource. |
-| [x] Integrity | Streaming writes, chunked key comparison, checksums and atomic publication. Broken patches and bases fall back to validated inputs | build_cache covers concurrent writers, abandoned staging, damaged and truncated .klo inputs, duplicate roots, cache eviction and preservation of the last good output |
-| [ ] Equivalence | Source-free chains and composite feature programs byte-identical to clean on seven targets | Compare cached, binary-only and fresh outputs, behavior and failures over all feature and target matrices |
-| [x] Jobs | Concurrent native and Wasm library compilation, parallel parsing, native image validation and Wasm waves | Seven targets passed the 1/4-worker comparisons including diagnostics and failed multi-root publication at 76ca0878 |
-| [x] Visibility | Timings, explain, no-cache, clean | The build_controls, explicit_artifacts and compiled_modules tests passed on both hosts. They check reported reuse, cache removal, binary-only loads and preservation of published files |
-
-## Delivery and verification
-
-| Gate | Implementation and current result | Required verification and remaining work |
-|---|---|---|
-| [ ] Rebuild latency | [Linux measurements](separate-linux.jsonl) for 91ed1fab. End-to-end warm and private medians were 4.41% and 8.57% at 100 modules, 1.35% and 2.40% at 1,000. See below for p95 | Same host, 10, 100, 1000 modules and real app, median and p95 through publication including link, account only for measured launch separately |
-| [ ] Thresholds | Prior figures in linked report | At 100 and 1000 require warm <=5%, private <=10%, zero unrelated rebuilds, clean regression <=10%, native runtime regression <=5% against c45f8c60 |
-| [ ] Language and hosts | At 9f12a02c Windows and Linux matched 244 common programs on the three backends. Twelve browser scenarios ran with Chrome, Firefox and WebKit. | Repeat native execution and browser verification on the final build. |
-| [ ] Applications | CLI, interactive Notes GUI, shared browser logic, a 1,000-module project and KPaint all ran. KPaint produced identical native, WASI and Core RGBA bytes with compiled dependencies. | At 979d10bb the two application edit tests passed 26 comparisons without unrelated recompilation. Include real application timings on the final build. |
-| [ ] Engineering | The 979d10bb build passed 77 cache tests on Windows and Linux. Formatting, Clippy, GC inventory and the Docs workflow passed. | Repeat full release tests and final report after the library changes. |
-| [ ] Delivery | PR #1016 rebased onto 66c5fc9e and pushed through 92284a30. | Verify hosted jobs for the final commit and reconcile this ledger with the original requirements. |
 
 ## Format revision and verification
 

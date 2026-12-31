@@ -3169,6 +3169,59 @@ fn explicit_artifacts_are_checked_inputs_and_survive_cache_eviction() {
 }
 
 #[test]
+fn wasm_publishes_constrained_templates_before_the_client_selects_an_instance() {
+    let library = r#"module render
+import std.list
+val (first, last) = (10, 20)
+export {
+  typeclass Render<a> where { render: (a) => String }
+  instance Render<Int> where {
+    def render(x: Int): String = "[" + (x + first) + "]"
+  }
+  instance Render<List<'a>> where Render<'a> {
+    def render(xs: List<'a>): String = xs.map(render).join("|")
+  }
+  def display(x: 'a): String where Render<'a> = render(x)
+}
+"#;
+    for target in ["wasm32-wasip1", "wasm32-unknown-unknown", "web"] {
+        let p = Project::new(&format!("templates-{target}"));
+        p.write("render.kl", library);
+        p.write("main.kl", "import render\nprintln(display([1, 2]))\n");
+        let build = |args: &[&str]| {
+            let common = [
+                "build",
+                "--no-cache",
+                "--explain-rebuild",
+                "--target",
+                target,
+            ];
+            let (status, _, log) = p.run(&[&common[..], args].concat());
+            assert_eq!(status, Some(0), "{target}: {log}");
+            log
+        };
+        let app = ["main.kl", "-o", "app.wasm"];
+        let output = p.root.join("app.wasm");
+        build(&app);
+        let clean = fs::read(&output).unwrap();
+        fs::remove_file(&output).unwrap();
+        build(&["--emit-module", "render.kl"]);
+        fs::remove_file(p.root.join("render.kl")).unwrap();
+        let log = build(&app);
+        assert!(clean == fs::read(&output).unwrap(), "{target}");
+        assert!(
+            log.contains("reuse Wasm initializer __mod_render____whole_"),
+            "{log}"
+        );
+        assert!(
+            log.contains("reuse Wasm object klassicSizedInstance__render__in_render__"),
+            "{log}"
+        );
+        assert!(!log.contains("check function __mod_render__"), "{log}");
+    }
+}
+
+#[test]
 fn precompiled_dispatch_closures_and_recursion_survive_module_relocation() {
     let library = r#"module corelib
 export {

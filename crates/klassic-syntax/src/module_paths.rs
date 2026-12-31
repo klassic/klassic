@@ -37,7 +37,7 @@ pub fn module_paths(text: &str) -> ModulePaths {
             span: Span::new(text.len(), text.len()),
         });
     }
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new(tokens, 0);
     parser.consume_separators();
     if matches!(parser.peek().kind, TokenKind::Module) {
         parser.bump();

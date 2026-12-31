@@ -1652,10 +1652,15 @@ fn compile_new_program(
         && let Expr::Block { expressions, .. } = &expr
     {
         for item in expressions {
-            if let Expr::DefDecl { name, body, .. } = item
-                && let Some((file, _)) = user_view.origin(body.span().start)
-            {
-                store.own_symbol(file.name(), name);
+            if let Expr::DefDecl { name, body, .. } = item {
+                let start = body.span().start;
+                if let Some((file, _)) = user_view.origin(start) {
+                    store.own_symbol(file.name(), name);
+                } else if start >= user_view.end() {
+                    // Derived methods such as record copy and its defaults
+                    // live beyond all source files. Match by symbol and ABI.
+                    store.shared_symbol(name);
+                }
             }
         }
     }

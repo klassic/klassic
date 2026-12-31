@@ -8,7 +8,7 @@ use super::{Diagnostic, Expr, Lexer, Parser, SourceFile, Span, TokenKind, visibi
 /// are left alone. The caller parses the result again before writing anything.
 pub fn explicit_exports(source: &SourceFile) -> Result<Option<String>, Diagnostic> {
     let text = source.text();
-    let mut parser = Parser::new(Lexer::new(source).lex()?);
+    let mut parser = Parser::new(Lexer::new(source).lex()?, 0);
     parser.consume_separators();
     if !matches!(parser.peek().kind, TokenKind::Module) {
         return Ok(None);

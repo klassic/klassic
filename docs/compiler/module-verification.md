@@ -1,5 +1,8 @@
 # Module reuse and compiler performance
 
+For the current checks and measurements see the [0.17 verification report](separate-verification.md).
+The results below predate published version 4 modules.
+
 This report follows [the initial WebAssembly and incremental build report](verification.md).
 It uses the same projects, hardware and thresholds. The compiler is built
 with Cargo's release profile. [Host requirements and limitations](wasm-compatibility.md)
