@@ -63,7 +63,8 @@ cargo test --test gc_generational an_old_mark_finishes_under_continuing_cross_ge
 The [overlap program](repro/mark-young-overlap.kl) keeps a 262,143-node
 tree while four mutators allocate strings and a fifth updates a promoted
 box. The [test](../../tests/gc_generational/old_lane.rs) checks its results
-against the evaluator and runs the executable with `--gc-verify`.
+against a default host build of the same program (Klassic has no
+interpreter) and runs the executable with `--gc-verify`.
 These are single x86-64 runs. Scheduling affects the counts.
 
 | Counter | Windows | Linux (WSL2) |
