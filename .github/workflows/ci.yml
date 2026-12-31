@@ -56,7 +56,11 @@ jobs:
           package-manager-cache: false
       - name: Build the shared compiler
         run: cargo build --locked --release --bin klassic
-      - name: Publish and consume the bundled modules without the cache
+      - name: Link portable examples from compiled Wasm modules without sources
+        run: |
+          python3 tools/test_module_programs.py target/release/klassic --target wasm32-wasip1
+          python3 tools/test_module_programs.py target/release/klassic --target wasm32-unknown-unknown
+      - name: Publish, import and relink the bundled modules
         run: >-
           python3 tools/test_stdlib_modules.py target/release/klassic
           linux-x86_64 aarch64-unknown-linux-gnu aarch64-apple-darwin

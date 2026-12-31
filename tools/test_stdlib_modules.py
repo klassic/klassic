@@ -29,10 +29,12 @@ def verify(compiler, target, jobs):
         project = Path(td)
         libs = project / "binary"
 
-        def build(*args, error=None):
-            p = subprocess.run([compiler, "build", "--target", target, "--no-cache",
+        def build(*args, error=None, cache=None):
+            flags = ["--no-cache"] if cache is None else []
+            env = None if cache is None else dict(os.environ, KLASSIC_CACHE=str(cache))
+            p = subprocess.run([compiler, "build", "--target", target, *flags,
                                 "--explain-rebuild", "--jobs", "1", *args],
-                               cwd=project, capture_output=True, timeout=360)
+                               cwd=project, env=env, capture_output=True, timeout=360)
             log = p.stderr.decode("utf8", "replace")
             if (error and (not p.returncode or error not in log)) or (not error and p.returncode):
                 raise AssertionError(f"{target} {args}\n{log[-1500:]}")
@@ -45,6 +47,9 @@ def verify(compiler, target, jobs):
             if name in unavailable:
                 assert not path.exists()
                 return 0
+            missing = [line for line in log.splitlines() if line.startswith("compile native body ")]
+            if missing:
+                raise AssertionError(f"{target} {name} could not publish code: {missing[:5]}")
             # Publication checks the bijection between declarations and
             # checked definitions. The disposable function cache cannot
             # establish whether the binary is usable.
@@ -76,6 +81,37 @@ def verify(compiler, target, jobs):
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             list(pool.map(verify_import, inventory()))
 
+        def verify_relink(entry, artifact, clean, symbol):
+            # Prove that the client can link individual objects even when
+            # its runtime and hidden arguments differ from the publisher's.
+            cache = project / (entry + ".cache")
+            args = ["--module-dir", libs, entry, "-o", artifact.name]
+            artifact.unlink()
+            build(*args, cache=cache)
+            assert artifact.read_bytes() == clean
+            artifact.unlink()
+            # Cache::keep can decline a large entry (its key includes all
+            # imported libraries). Remove every stored image and require an
+            # explicit image miss even when the cache declined to store it.
+            for path in cache.rglob("*"):
+                if path.is_file() and path.stat().st_size >= len(clean):
+                    with path.open("rb") as stream:
+                        stream.seek(-len(clean), os.SEEK_END)
+                        cached = stream.read() == clean
+                    if cached:
+                        path.unlink()
+            log = build(*args, cache=cache)
+            backend = "Wasm" if browser or target == "wasm32-wasip1" else "native"
+            if "whole-program cache miss" not in log or f"reuse {backend} object {symbol}" not in log:
+                raise AssertionError(f"{target} {entry} did not relink {symbol} objects")
+            repeated = [line for line in log.splitlines()
+                        if line.startswith(("plan native compile binary ", "check function __mod_std_"))
+                        or (line.startswith("plan Wasm ") and "__mod_std_" in line)]
+            if repeated:
+                raise AssertionError(f"{target} {entry} repeated library work: {repeated[:5]}")
+            if artifact.read_bytes() != clean:
+                raise AssertionError(f"{target} {entry} differs after relinking")
+
         def client(entry, required, *, expect_gui_code=False):
             args = [entry, "-o", "app.wasm"]
             build(*args)
@@ -92,6 +128,10 @@ def verify(compiler, target, jobs):
                 raise AssertionError(f"{target} {entry} recompiled every GUI function")
             if clean != artifact.read_bytes():
                 raise AssertionError(f"{target} {entry} differs after library substitution")
+            if "std.gui" in required:
+                verify_relink(entry, artifact, clean, "__mod_std_gui__")
+            elif "std.bytes" in required:
+                verify_relink(entry, artifact, clean, "__mod_std_bytes__")
 
         (project / "test.kl").write_text(
             'import std.bytes\nimport std.math\nprintln(bytesOf("Klassic").toList())\n'
