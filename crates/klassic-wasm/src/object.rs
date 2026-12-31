@@ -15,6 +15,7 @@ pub(super) struct Object {
     lambdas: String,
     imports: BTreeMap<String, usize>,
     calls: BTreeSet<String>,
+    initializers: BTreeSet<String>,
     table: Vec<String>,
     data: Vec<u8>,
 }
@@ -137,6 +138,7 @@ impl<'a> Linker<'a> {
         mem::swap(&mut self.lambdas, &mut obj.lambdas);
         mem::swap(&mut self.field_reads, &mut obj.field_reads);
         mem::swap(&mut self.needed, &mut obj.calls);
+        mem::swap(&mut self.initializers, &mut obj.initializers);
         mem::swap(&mut self.table, &mut obj.table);
         mem::swap(&mut self.imports, &mut obj.imports);
         mem::swap(&mut self.data, &mut obj.data);
@@ -270,9 +272,9 @@ impl<'a> Linker<'a> {
     ) -> Result<(Object, bool), Diagnostic> {
         let (params, body) = self.defs[name];
         let kind = if name.starts_with("__mod_std_") {
-            "std-wasm-object-2"
+            "std-wasm-object-3"
         } else {
-            "wasm-object-2"
+            "wasm-object-3"
         };
         let mut invalidated = false;
         let key = store.and_then(|store| {
@@ -364,9 +366,9 @@ impl<'a> Linker<'a> {
         explain: bool,
     ) -> Result<(Object, String, bool), Diagnostic> {
         let kind = if name.starts_with("__mod_std_") {
-            "std-wasm-init-1"
+            "std-wasm-init-2"
         } else {
-            "wasm-init-1"
+            "wasm-init-2"
         };
         let key = store.and_then(|_| {
             let mut abi = Dependencies::default();
@@ -412,7 +414,25 @@ impl<'a> Linker<'a> {
         self.functions = output;
     }
 
-    pub(super) fn relocate_initializer(&mut self, obj: Object) -> String {
+    pub(super) fn module_initializer(
+        &mut self,
+        name: &str,
+        value: &'a Expr,
+        store: Option<&dyn ModuleStore>,
+        explain: bool,
+        root: &mut Frame<'a>,
+    ) -> Result<String, Diagnostic> {
+        let (object, locals, hit) = self.initializer(name, value, store, explain)?;
+        self.check_requirements(&object, value)?;
+        if explain {
+            let action = if hit { "reuse" } else { "emit" };
+            klassic_syntax::build_log!("{action} Wasm initializer {name}");
+        }
+        root.locals.push_str(&locals);
+        Ok(self.relocate_initializer(object))
+    }
+
+    fn relocate_initializer(&mut self, obj: Object) -> String {
         let mut output = String::new();
         let mut lambdas = mem::take(&mut self.lambdas);
         self.link_section(obj, &mut output, Some(&mut lambdas));
@@ -422,6 +442,7 @@ impl<'a> Linker<'a> {
 
     fn link_section(&mut self, obj: Object, code: &mut String, lambdas: Option<&mut String>) {
         self.needed.extend(obj.calls);
+        self.initializers.extend(obj.initializers);
         self.imports.extend(obj.imports);
         let mut slots = Vec::with_capacity(obj.table.len());
         for symbol in obj.table {

@@ -60,6 +60,7 @@ struct Linker<'a> {
     table: Vec<String>,
     defs: BTreeMap<String, (&'a [String], &'a Expr)>,
     needed: BTreeSet<String>,
+    initializers: BTreeSet<String>,
     globals: BTreeMap<String, String>,
     data: Vec<u8>,
     functions: String,
@@ -208,47 +209,6 @@ fn host_location(expr: &Expr, host: &str, arity: usize) -> Option<Span> {
     found
 }
 
-// Before specialization, any instance can supply a method in generic code.
-// After dispatch is resolved only the selected functions can reach a library
-// initializer. In particular, a portable HTTP response must not initialize
-// a native socket pool just because a socket implements Disposable.
-fn live_library_globals<'a>(top: &'a [Expr], roots: &[String]) -> BTreeSet<&'a str> {
-    let mut declarations = BTreeMap::<&str, Vec<&Expr>>::new();
-    let mut pending = Vec::new();
-    for item in top {
-        match item {
-            Expr::DefDecl { name, .. } => declarations.entry(name).or_default().push(item),
-            Expr::VarDecl { name, .. } if name.starts_with("__mod_std_") => {
-                declarations.entry(name).or_default().push(item)
-            }
-            // These declarations emit no code. Concrete methods have
-            // separate definitions after specialization.
-            Expr::InstanceDeclaration { .. }
-            | Expr::TheoremDeclaration { .. }
-            | Expr::AxiomDeclaration { .. } => {}
-            // Initializers outside the standard library may have side effects.
-            _ => pending.push(item),
-        }
-    }
-    let mut live = BTreeSet::new();
-    for root in roots {
-        if let Some((key, items)) = declarations.remove_entry(root.as_str()) {
-            live.insert(key);
-            pending.extend(items);
-        }
-    }
-    while let Some(e) = pending.pop() {
-        if let Expr::Identifier { name, .. } | Expr::Assign { name, .. } = e
-            && let Some(items) = declarations.remove(name.as_str())
-        {
-            live.insert(name.as_str());
-            pending.extend(items);
-        }
-        e.for_each_child(&mut |child| pending.push(child));
-    }
-    live
-}
-
 pub fn emit(
     expr: Expr,
     target: WasmTarget,
@@ -322,36 +282,42 @@ pub fn emit(
         .filter(|_| link.publishing)
         .map(|s| s.link_roots())
         .unwrap_or_default();
-    let live = live_library_globals(top, &roots);
+    // Delay only standard-library initializers. User module initializers
+    // have observable effects even when nobody reads the variable.
+    // Discover globals through actual object relocations, including
+    // implicit operator and method dispatch. Preserve source order at run time.
+    let mut pending = BTreeMap::new();
     let mut root = Frame::default();
-    let mut entry = String::new();
-    for item in top {
+    let mut statements = vec![String::new(); top.len()];
+    for (index, item) in top.iter().enumerate() {
         if let Expr::VarDecl { name, value, .. } = item {
-            if name.starts_with("__mod_std_") && !live.contains(name.as_str()) {
+            if name.starts_with("__mod_std_") {
+                pending.insert(name.as_str(), (index, value.as_ref()));
                 continue;
             }
             let code = if name.starts_with("__mod_") {
-                let (object, locals, hit) = link.initializer(name, value, store, explain)?;
-                link.check_requirements(&object, value)?;
-                if explain {
-                    let action = if hit { "reuse" } else { "emit" };
-                    klassic_syntax::build_log!("{action} Wasm initializer {name}");
-                }
-                root.locals.push_str(&locals);
-                link.relocate_initializer(object)
+                link.module_initializer(name, value, store, explain, &mut root)?
             } else {
                 link.expr(value, &mut root)?
             };
-            writeln!(entry, "{code} global.set {}", link.globals[name]).unwrap();
+            writeln!(
+                statements[index],
+                "{code} global.set {}",
+                link.globals[name]
+            )
+            .unwrap();
         } else {
-            writeln!(entry, "{} drop", link.expr(item, &mut root)?).unwrap();
+            writeln!(statements[index], "{} drop", link.expr(item, &mut root)?).unwrap();
         }
-        entry.push_str("global.get $roots global.set $sp call $poll\n");
     }
-    link.functions.push_str(&link.lambdas);
-    link.lambdas.clear();
     if link.publishing {
         let roots: BTreeSet<_> = roots.into_iter().collect();
+        link.initializers.extend(
+            roots
+                .iter()
+                .filter(|s| pending.contains_key(s.as_str()))
+                .cloned(),
+        );
         // A constrained template still needs the instance evidence supplied
         // by a caller. Publish its checked IR and each concrete specialization.
         // Ordinary calls and initializers still contribute their own edges.
@@ -371,7 +337,21 @@ pub fn emit(
             .map_or(1, usize::from)
             .min(8)
     });
-    while !link.needed.is_empty() {
+    while !link.needed.is_empty() || !link.initializers.is_empty() {
+        while let Some(name) = link.initializers.pop_first() {
+            if let Some((index, value)) = pending.remove(name.as_str()) {
+                let code = link.module_initializer(&name, value, store, explain, &mut root)?;
+                writeln!(
+                    statements[index],
+                    "{code} global.set {}",
+                    link.globals[&name]
+                )
+                .unwrap();
+            }
+        }
+        if link.needed.is_empty() {
+            break;
+        }
         let names: Vec<_> = std::mem::take(&mut link.needed)
             .into_iter()
             .filter(|n| done.insert(n.clone()))
@@ -391,6 +371,14 @@ pub fn emit(
             }
             link.check_requirements(&object, link.defs[name].1)?;
             link.relocate(object);
+        }
+    }
+    link.functions.push_str(&link.lambdas);
+    let mut entry = String::new();
+    for statement in statements {
+        if !statement.is_empty() {
+            entry.push_str(&statement);
+            entry.push_str("global.get $roots global.set $sp call $poll\n");
         }
     }
     // Library objects are complete before layout, host resolution and
@@ -720,7 +708,7 @@ impl<'a> Linker<'a> {
         Ok(())
     }
 
-    fn variable(&self, name: &str, span: Span, frame: &Frame, op: &str) -> Code {
+    fn variable(&mut self, name: &str, span: Span, frame: &Frame, op: &str) -> Code {
         if let Some(id) = frame.variables.get(name) {
             if let Some(local) = id.strip_prefix('!') {
                 return Ok(if op == "get" {
@@ -732,6 +720,9 @@ impl<'a> Linker<'a> {
             return Ok(format!("local.{op} {id}"));
         }
         if let Some(id) = self.globals.get(name) {
+            if name.starts_with("__mod_std_") {
+                self.initializers.insert(name.to_owned());
+            }
             return Ok(format!("global.{op} {id}"));
         }
         Err(Diagnostic::compile(
