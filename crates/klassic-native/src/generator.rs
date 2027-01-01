@@ -4124,6 +4124,7 @@ impl<M: Machine> Emitter<M> {
         let mut quiet = HashSet::from_iter([
             labels.root_adopt,
             labels.root_pop,
+            labels.root_pop_n,
             labels.root_load,
             labels.root_store,
             self.barrier_trampoline_label(),
@@ -4146,18 +4147,12 @@ impl<M: Machine> Emitter<M> {
     /// Replace the RootCell pointer in x0 by the cell's value. Preserves every
     /// other register.
     fn emit_root_load(&mut self) {
-        let collector = &self.gc_gen.as_ref().expect("generational").collector;
-        let (slow, runtime) = (collector.labels.root_load, collector.data.runtime);
-        self.asm.load_root_cell(runtime, slow);
+        self.asm.load_root_cell(self.gen_labels().root_load);
     }
 
     /// The portable root barrier preserves the other portable registers.
     fn emit_root_cell_call(&mut self, label: Label) {
-        self.emit_root_cell_calls(label, 1);
-    }
-
-    fn emit_root_cell_calls(&mut self, label: Label, count: usize) {
-        self.asm.call_atomic_routine(label, count);
+        self.asm.call_atomic_routine(label);
     }
 
     fn adopt_binding_root(&mut self, offset: u32) {
@@ -4194,8 +4189,15 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn emit_pop_cells(&mut self, count: usize) {
-        if count != 0 {
-            self.emit_root_cell_calls(self.gen_labels().root_pop, count);
+        match count {
+            0 => {}
+            1 => self.emit_root_cell_call(self.gen_labels().root_pop),
+            _ => {
+                self.asm.push(Reg::X0);
+                self.asm.mov_imm64(Reg::X0, count as u64);
+                self.emit_root_cell_call(self.gen_labels().root_pop_n);
+                self.asm.pop(Reg::X0);
+            }
         }
     }
 

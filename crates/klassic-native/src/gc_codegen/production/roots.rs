@@ -1,4 +1,4 @@
-//! Frame roots (LIFO RootCells, processed lazily by the relocation scan
+//! Frame roots (LIFO FrameRoots, processed lazily by the relocation scan
 //! and guarded by a root load barrier) and the `--gc-log` heap walk.
 //!
 //! A cell holds the raw payload address (or null, or any non-heap word),
@@ -8,14 +8,14 @@
 //! exit. The collector recognises a reference by the heap range.
 use super::header::ObjectHeader;
 use super::{
-    HANDLE_CELL, HeapGeometry, Labels, ROOT_CELLS, ROOT_RESERVE, RT_CELL_LIMIT, RT_CELL_TOP,
-    RT_CELLS, RT_FRAME_ROOT, RT_HEALED, RT_HEAP_BASE, RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED,
-    RT_PHASE_OPEN, RT_ROOT_CELL, RT_ROOT_SCAN, RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
+    FrameRoot, HeapGeometry, Labels, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_HEALED, RT_HEAP_BASE,
+    RT_NEXT_PAGE, RT_OBJECTS, RT_PAGES_USED, RT_PHASE_OPEN, RT_ROOT_CELL, RT_ROOT_SCAN,
+    RT_SPACE_BASE, RT_SPACE_END, RT_VERIFIED, d,
     enums::heap_offset,
-    load_runtime, root_step,
+    load_runtime,
     threads::{TH_CELLS, TH_LIMIT, TH_ROOT_WMARK, TH_SELF, TH_TOP},
 };
-use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED, RootCell};
+use crate::gc_abi::{AllocationPage, OBJECT_PUBLISHED};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -68,12 +68,10 @@ fn satb_root<E: PortableAsm>(
     live: &[R],
     pop: bool,
 ) {
-    let g = &l.geo;
-    let Some(w) = &l.worker else {
+    if l.worker.is_none() {
         return;
-    };
+    }
     let skip = a.create_text_label();
-    let done = a.create_text_label();
     a.load_ptr(scratch, R::V3, d(super::lane::ROOTS_ANY_PENDING));
     a.test_reg_reg(scratch, scratch);
     a.jcc_label(C::Equal, skip);
@@ -91,6 +89,16 @@ fn satb_root<E: PortableAsm>(
         }
     }
     push_all(a, live);
+    record_root(a, l, cell);
+    pop_all(a, live);
+    a.bind_text_label(skip);
+}
+
+/// Save a pending snapshot word before clearing its cell. Keeps the cursor.
+fn record_root<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cell: R) {
+    let w = l.worker.as_ref().expect("pending snapshot");
+    let g = &l.geo;
+    let done = a.create_text_label();
     a.push_reg(cell);
     a.atomic_load_acquire(R::V0, cell);
     heap_offset(a, g, R::V0, R::V2, done);
@@ -108,8 +116,6 @@ fn satb_root<E: PortableAsm>(
     }
     a.bind_text_label(done);
     a.pop_reg(cell);
-    pop_all(a, live);
-    a.bind_text_label(skip);
 }
 
 /// Frame-root entry points. A cell is one word of reference bits that only
@@ -124,9 +130,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     let g = &l.geo;
     // root_adopt: V0 = slot address (clobbered); the slot holds a payload
     // address or null. The next cell above the top takes the value and the
-    // slot takes the cell. Cells are reused LIFO: only a push beyond the
-    // reserved cells goes through RESERVE (which never hands a cell out
-    // twice, so loops cannot exhaust the segment).
+    // slot takes the cell. Popped cells are reused in LIFO order.
     let saved = [R::V1, R::V2, R::V3];
     let reserve = a.create_text_label();
     let have = a.create_text_label();
@@ -134,7 +138,7 @@ pub(super) fn emit_roots<E: PortableAsm>(
     push_all(a, &saved);
     load_runtime(a, runtime);
     a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
-    a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+    a.add_reg_imm32(R::V1, d(size_of::<FrameRoot>()));
     a.load_mutator_word(R::V2, R::V3, d(RT_CELL_LIMIT), TH_LIMIT);
     a.cmp_reg_reg(R::V1, R::V2);
     a.jcc_label(C::AboveOrEqual, reserve);
@@ -147,61 +151,35 @@ pub(super) fn emit_roots<E: PortableAsm>(
     pop_all(a, &saved);
     a.ret();
     a.bind_text_label(reserve);
-    // Only the main thread's cells grow by RESERVE. Another thread has an
-    // array of its own with a cell for every word of its stack.
-    if a.mutator_uses_tls() {
+    // Only a non-main Windows thread can grow its committed prefix.
+    if let Some(commit) = l.mutators.as_ref().and_then(|hooks| hooks.commit_cells) {
+        let main = a.create_text_label();
         super::lea_rt(a, R::V1, super::RT_THREADS);
         a.load_mutator_word(R::V2, R::V3, 0, TH_SELF);
         a.cmp_reg_reg(R::V1, R::V2);
-        if let Some(commit) = l.mutators.as_ref().and_then(|hooks| hooks.commit_cells) {
-            let main = a.create_text_label();
-            a.jcc_label(C::Equal, main);
-            push_all(a, &[R::V0, R::V7]);
-            a.load_mutator_word(R::V7, R::V3, d(RT_CELL_LIMIT), TH_LIMIT);
-            a.mov_imm64(R::V1, super::threads::CELLS_STEP as u64);
-            a.call_label(commit);
-            a.test_reg_reg(R::V0, R::V0);
-            a.jcc_label(C::Equal, l.metadata_oom);
-            a.add_reg_imm32(R::V7, super::threads::CELLS_STEP);
-            a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V7);
-            pop_all(a, &[R::V0, R::V7]);
-            a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
-            a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
-            a.jmp_label(have);
-            a.bind_text_label(main);
-        } else {
-            a.jcc_label(C::NotEqual, l.fail);
-        }
-    }
-    // The main thread's stack can be larger than its cells last: 8 MiB of
-    // references.
-    if let Some(overflow) = l.stack_overflow {
+        a.jcc_label(C::Equal, main);
+        push_all(a, &[R::V0, R::V7]);
+        a.load_mutator_word(R::V7, R::V3, d(RT_CELL_LIMIT), TH_LIMIT);
+        a.mov_imm64(R::V1, super::threads::CELLS_STEP as u64);
+        a.call_label(commit);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, l.metadata_oom);
+        a.add_reg_imm32(R::V7, super::threads::CELLS_STEP);
+        a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V7);
+        pop_all(a, &[R::V0, R::V7]);
         a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
-        a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
-        a.load_mutator_word(R::V2, R::V3, d(RT_CELLS), TH_CELLS);
-        a.add_reg_imm32(R::V2, (ROOT_CELLS * size_of::<RootCell>() as u64) as i32);
-        a.cmp_reg_reg(R::V1, R::V2);
-        let last = a.create_text_label();
-        a.jcc_label(C::Below, last);
-        // With a frame record on top, as from a function that finds no room at
-        // its beginning. The calls are not listed: this is none of the places
-        // that the list knows.
+        a.add_reg_imm32(R::V1, d(size_of::<FrameRoot>()));
+        a.jmp_label(have);
+        a.bind_text_label(main);
+    }
+    if let Some(overflow) = l.stack_overflow {
+        // Reproduce the frame record expected by the overflow handler.
         pop_all(a, &saved);
         a.push_reg(R::V5);
         a.jmp_label(overflow);
-        a.bind_text_label(last);
+    } else {
+        a.jmp_label(l.fail);
     }
-    super::threads::ADOPT_SLOT.store(a, R::V0);
-    let others = [R::V6, R::V7, R::V8, R::V9, R::V10, R::V11];
-    push_all(a, &others);
-    root_step(a, l, RT_FRAME_ROOT, ROOT_RESERVE);
-    pop_all(a, &others);
-    super::threads::ADOPT_SLOT.load(a, R::V0);
-    a.load_ptr(R::V1, R::V3, d(RT_FRAME_ROOT + HANDLE_CELL));
-    a.mov_reg_reg(R::V2, R::V1);
-    a.add_reg_imm32(R::V2, d(size_of::<RootCell>()));
-    a.store_mutator_word(R::V3, d(RT_CELL_LIMIT), TH_LIMIT, R::V2);
-    a.jmp_label(have);
 
     // root_pop: clear the top frame cell and pop it.
     let saved = [R::V0, R::V1, R::V3];
@@ -215,10 +193,12 @@ pub(super) fn emit_roots<E: PortableAsm>(
     satb_root(a, l, R::V1, R::V0, &rest(&saved), true);
     a.mov_imm64(R::V0, 0);
     a.atomic_store_release(R::V1, R::V0);
-    a.sub_reg_imm8(R::V1, size_of::<RootCell>() as i8);
+    a.sub_reg_imm8(R::V1, size_of::<FrameRoot>() as i8);
     a.store_mutator_word(R::V3, d(RT_CELL_TOP), TH_TOP, R::V1);
     pop_all(a, &saved);
     a.ret();
+
+    emit_pop_n(a, l, runtime);
 
     // root_store: V0 = payload address or null, V1 = slot address.
     let saved = [R::V0, R::V1, R::V2, R::V6, R::V3];
@@ -293,6 +273,84 @@ pub(super) fn emit_roots<E: PortableAsm>(
     a.ret();
 }
 
+/// Pop V0 roots. Interrupting this routine with a new snapshot is impossible:
+/// there is no safepoint. Record the unvisited part before any word is lost,
+/// then clear all the cells and publish the top once.
+fn emit_pop_n<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, runtime: E::DataLabel) {
+    const STRIDE: i8 = size_of::<FrameRoot>() as i8;
+    let saved = [R::V0, R::V1, R::V2, R::V3];
+    let done = a.create_text_label();
+    let clear = a.create_text_label();
+    let each = a.create_text_label();
+    a.bind_text_label(l.root_pop_n);
+    push_all(a, &saved);
+    a.test_reg_reg(R::V0, R::V0);
+    a.jcc_label(C::Equal, done);
+    load_runtime(a, runtime);
+    a.load_mutator_word(R::V1, R::V3, d(RT_CELL_TOP), TH_TOP);
+    a.load_mutator_word(R::V2, R::V3, d(RT_CELLS), TH_CELLS);
+    a.sub_reg_reg(R::V1, R::V2);
+    a.shr_reg_imm8(R::V1, STRIDE.trailing_zeros() as u8);
+    a.cmp_reg_reg(R::V0, R::V1);
+    a.jcc_label(C::Above, l.fail);
+    a.shl_reg_imm8(R::V1, STRIDE.trailing_zeros() as u8);
+    a.add_reg_reg(R::V1, R::V2);
+    a.mov_reg_reg(R::V2, R::V1);
+    a.shl_reg_imm8(R::V0, STRIDE.trailing_zeros() as u8);
+    a.sub_reg_reg(R::V2, R::V0);
+    if l.worker.is_some() {
+        a.load_ptr(R::V0, R::V3, d(super::lane::ROOTS_ANY_PENDING));
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, clear);
+        let live = rest(&saved);
+        push_all(a, &live);
+        a.push_reg(R::V1);
+        // V1 descends over the intersection with the pending snapshot.
+        // The watermark is exclusive and can sit below the current top.
+        if a.mutator_uses_tls() {
+            let below_watermark = a.create_text_label();
+            a.load_mutator_word(R::V0, R::V3, 0, TH_ROOT_WMARK);
+            a.cmp_reg_reg(R::V1, R::V0);
+            a.jcc_label(C::Below, below_watermark);
+            a.mov_reg_reg(R::V1, R::V0);
+            // A newly attached thread has a zero watermark.
+            a.cmp_reg_reg(R::V2, R::V1);
+            let empty = a.create_text_label();
+            a.jcc_label(C::AboveOrEqual, empty);
+            a.sub_reg_imm8(R::V1, STRIDE);
+            a.bind_text_label(below_watermark);
+            a.mov_reg_reg(R::V0, R::V2);
+            a.add_reg_imm32(R::V0, STRIDE.into());
+            a.store_mutator_word(R::V3, 0, TH_ROOT_WMARK, R::V0);
+            a.bind_text_label(empty);
+        }
+        let record = a.create_text_label();
+        let recorded = a.create_text_label();
+        a.bind_text_label(record);
+        a.cmp_reg_reg(R::V2, R::V1);
+        a.jcc_label(C::AboveOrEqual, recorded);
+        a.push_reg(R::V2);
+        record_root(a, l, R::V1);
+        a.pop_reg(R::V2);
+        a.sub_reg_imm8(R::V1, STRIDE);
+        a.jmp_label(record);
+        a.bind_text_label(recorded);
+        a.pop_reg(R::V1);
+        pop_all(a, &live);
+    }
+    a.bind_text_label(clear);
+    a.mov_imm64(R::V0, 0);
+    a.bind_text_label(each);
+    a.atomic_store_release(R::V1, R::V0);
+    a.sub_reg_imm8(R::V1, STRIDE);
+    a.cmp_reg_reg(R::V1, R::V2);
+    a.jcc_label(C::Above, each);
+    a.store_mutator_word(R::V3, d(RT_CELL_TOP), TH_TOP, R::V1);
+    a.bind_text_label(done);
+    pop_all(a, &saved);
+    a.ret();
+}
+
 /// The frame-root part of a relocation scan pass (V3 = runtime, the scanner
 /// holds the collector lock or is the only thread): the cells that were
 /// live at the pause, from `root_scan` on. A cell that still names a
@@ -319,7 +377,7 @@ pub(super) fn scan_cells<E: PortableAsm>(
         done,
     );
     super::scan::spend(a, paused);
-    super::threads::advance(a, RT_ROOT_SCAN);
+    super::threads::advance(a, super::RT_ROOT_REC, RT_ROOT_SCAN);
     a.store_ptr(R::V3, d(RT_ROOT_CELL), R::V2);
     a.atomic_load_acquire(R::V0, R::V2);
     super::worker::remember_read(a, l);

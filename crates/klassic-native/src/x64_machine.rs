@@ -19,7 +19,7 @@
 
 use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
+use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, FRAME_LIMIT, FileKind, ForeignFunction,
@@ -2194,13 +2194,30 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
         self.add_reg_imm(dst, dst, offset);
     }
-    fn load_root_cell(&mut self, runtime: Address<Self>, slow: Label) {
-        // This stands wherever a variable is read, hence the short jumps.
-        self.asm().mov_data_addr(SCRATCH, runtime);
-        self.asm().load_ptr(SCRATCH, SCRATCH, 0);
-        self.asm().cmp_mem_imm8(SCRATCH, PHASE_OPEN as i32, 0);
+    fn load_root_cell(&mut self, slow: Label) {
+        use crate::x64_asm::LoadRecord;
+        let o = thread_offsets();
+        match self.generator.load_fast().record {
+            LoadRecord::Fs => {
+                self.asm().load_fs_u64(SCRATCH, o.phase_open);
+                self.asm().test_reg_reg(SCRATCH, SCRATCH);
+            }
+            LoadRecord::WindowsTeb(index) => {
+                self.asm().mov_data_addr(SCRATCH, index);
+                self.asm().load_u32_ptr(SCRATCH, SCRATCH, 0);
+                self.asm().load_windows_tls_slot(SCRATCH);
+                self.asm().cmp_mem_imm8(SCRATCH, o.phase_open, 0);
+            }
+            LoadRecord::Runtime(runtime) => {
+                // A single mutator has no TLS. Its record is at index zero.
+                self.asm().mov_data_addr(SCRATCH, runtime);
+                self.asm().load_ptr(SCRATCH, SCRATCH, 0);
+                self.asm()
+                    .cmp_mem_imm8(SCRATCH, o.threads + o.phase_open, 0);
+            }
+        }
         let closed = self.asm().short_jump(0x74); // je
-        self.call_atomic_routine(slow, 1);
+        self.call_atomic_routine(slow);
         let done = self.asm().short_jump(0xeb); // jmp
         self.asm().land_short_jump(closed);
         self.asm().load_ptr(R::Rax, R::Rax, 0);

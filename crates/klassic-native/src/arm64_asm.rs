@@ -8,7 +8,7 @@ use super::{gc_generational, os, os_linux};
 use crate::debug_info::DebugInfo;
 use crate::elf;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
+use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
@@ -2640,18 +2640,15 @@ impl Machine for Assembler {
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
         self.add_reg_imm(dst, Reg::X28, offset);
     }
-    fn load_root_cell(&mut self, runtime: PortDataAddr, slow: Label) {
+    fn load_root_cell(&mut self, slow: Label) {
         let closed = self.new_label();
         let done = self.new_label();
-        self.word(0xc8df_fc00 | Reg::X16 as u32); // ldar x16, [x0]
-        self.load_port_address(Reg::X17, runtime);
-        self.ldr_imm(Reg::X17, Reg::X17, 0);
-        self.ldr_imm(Reg::X17, Reg::X17, PHASE_OPEN as u32);
+        self.ldr_imm(Reg::X17, Reg::X28, thread_offsets().phase_open as u32);
         self.branch(closed, BranchKind::CompareZero(Reg::X17));
-        self.call_atomic_routine(slow, 1);
+        self.call_atomic_routine(slow);
         self.branch(done, BranchKind::Unconditional);
         self.bind(closed);
-        self.mov_reg(Reg::X0, Reg::X16);
+        self.ldr_imm(Reg::X0, Reg::X0, 0);
         self.bind(done);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {

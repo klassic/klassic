@@ -700,6 +700,7 @@ pub(super) fn emit_spawn(a: &mut Assembler, t: Mutators, l: &Labels<Label>, data
     // current until the child is published. The heap base is constant;
     // the child's load fast path reads its own copy.
     for (field, current) in [
+        (o.phase_open, o.runtime_phase_open),
         (o.load_bad, o.runtime_load_bad),
         (o.store_bad, o.runtime_store_bad),
         (o.field_color, o.runtime_field_color),

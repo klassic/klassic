@@ -404,9 +404,7 @@ fn layout(g: &HeapGeometry, sampling: bool, verify: bool) -> Layout {
     let pages = round_up(stats::SNAPSHOT_END as u64, 4096);
     let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
     let roots = round_up(young_slots + g.pages * 8, 64);
-    let roots_bytes = size_of::<RootStorage>() as u64
-        + ROOT_CELLS * size_of::<RootCell>() as u64
-        + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
+    let roots_bytes = ROOT_CELLS * size_of::<FrameRoot>() as u64;
     let rbits = round_up(roots + roots_bytes, 64);
     let mbits = round_up(rbits + g.rbits_words * 8, 64);
     let ystack = round_up(mbits + g.mark_words * 8, 64);
@@ -545,6 +543,17 @@ mod tests {
                 4096
             )
         );
+    }
+
+    #[test]
+    fn frame_arrays_use_one_word_per_slot() {
+        let layout = HeapGeometry::new(MIN_HARD_MAX).unwrap().layout;
+        assert_eq!(layout.roots_bytes, 8 * MIB);
+        assert_eq!(layout.rbits, layout.roots + layout.roots_bytes);
+        let offsets = thread_offsets();
+        assert_eq!(offsets.cell_bytes, 8);
+        assert_eq!(offsets.cells_step, 512 * 1024);
+        assert_eq!(size_of::<RootCell>(), 32);
     }
 
     #[test]

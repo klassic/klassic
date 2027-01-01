@@ -740,12 +740,10 @@ pub(crate) trait Machine: Sized + CipherInstructions {
         self.branch(label, BranchKind::Link);
         self.restore_link();
     }
-    /// Call a routine that uses atomic operations, `count` times.
-    fn call_atomic_routine(&mut self, label: Label, count: usize) {
+    /// Call a routine that uses atomic operations.
+    fn call_atomic_routine(&mut self, label: Label) {
         self.push_group(Self::ATOMIC_TEMPORARIES);
-        for _ in 0..count {
-            self.shared().call_label(label);
-        }
+        self.shared().call_label(label);
         self.pop_group(Self::ATOMIC_TEMPORARIES);
     }
     fn load_local(&mut self, reg: Reg, offset: u32);
@@ -1071,8 +1069,7 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     /// are kept. Only when no relocation phase is open is the cell sure to be
     /// current, otherwise `slow` reads it. A phase opens only while the
     /// threads are stopped, so the cell may be read before or after the test.
-    /// `runtime` holds the address of the collector's runtime block.
-    fn load_root_cell(&mut self, runtime: Address<Self>, slow: Label);
+    fn load_root_cell(&mut self, slow: Label);
     /// The generational heap-field load: x8 = field address, x0 = payload
     /// address or null on return. `slow` is the wrapper around `field_load`.
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>);
