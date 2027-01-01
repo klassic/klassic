@@ -2842,6 +2842,10 @@ fn inline_module_imports(
     let prepare = |parsed: Expr, base: usize, view: &mut UserSourceView| {
         require_module_header(&parsed)?;
         duplicates::reject_duplicates(&parsed, base)?;
+        // Match CompiledModule::prepare. Derive while the original
+        // method names and declaration visibility are still available.
+        let mut parsed = parsed;
+        operator_instances::derive(&mut parsed)?;
         let parsed = rewrite_expression(parsed);
         view.note_functions(&parsed);
         Ok::<_, Diagnostic>(parsed)

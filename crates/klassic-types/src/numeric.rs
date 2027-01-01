@@ -290,7 +290,13 @@ impl TypeChecker {
     }
 
     pub(super) fn node_type(&self, expr: &Expr) -> Option<Type> {
-        self.numeric.get(expr).map(|ty| self.resolve(ty))
+        // A private associated type is visible at the original expression,
+        // independently of which other definitions were rechecked last.
+        let ty = self.numeric.get(expr)?;
+        let previous = self.projection_site.replace(Some(expr.span()));
+        let result = self.resolve(ty);
+        self.projection_site.set(previous);
+        Some(result)
     }
 
     /// Whether `pred` holds for `ty` or a type a value of it can contain.

@@ -398,7 +398,7 @@ struct TypeChecker {
     /// `def f(x: 'a)`. An annotation in the body means the same ones.
     signature_variables: HashMap<String, Type>,
     /// The numbers of the bindings that are methods of type classes.
-    projection_site: Option<Span>,
+    projection_site: std::cell::Cell<Option<Span>>,
     projections: RefCell<Vec<(String, Vec<Type>)>>,
     projection_cycle: Cell<bool>,
     class_methods: HashSet<u32>,
@@ -1562,12 +1562,13 @@ impl TypeChecker {
                     && args.iter().all(|arg| free_vars(arg).is_empty())
                 {
                     let bound = Constraint::of_class(class, args.clone());
-                    if let Some((head, instance)) = self
-                        .selected_instance(&bound, self.projection_site.unwrap_or(Span::new(0, 0)))
-                        && let Some((_, ty)) = instance
-                            .associated_types
-                            .iter()
-                            .find(|(key, _)| key == member)
+                    if let Some((head, instance)) = self.selected_instance(
+                        &bound,
+                        self.projection_site.get().unwrap_or(Span::new(0, 0)),
+                    ) && let Some((_, ty)) = instance
+                        .associated_types
+                        .iter()
+                        .find(|(key, _)| key == member)
                         && let Some(mapping) = match_types(&head, &args)
                     {
                         let key = (name.clone(), args.clone());
@@ -2451,7 +2452,7 @@ impl TypeChecker {
                     }
                     let candidate = candidate.filter(|_| !hit);
                     self.restored_methods = hit;
-                    self.projection_site = Some(expression.span());
+                    self.projection_site.set(Some(expression.span()));
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
