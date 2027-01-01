@@ -196,8 +196,9 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    // Which pages move depends on when marks end: on a busy machine the holder
-    // is on none of them in 1 run of 180. Each run has to be correct.
+    // Mark timing can leave no sparse page worth moving, or move one
+    // without the holder. Check correctness on every run and require a
+    // move with a remapped slot in the same run.
     let remapped = (0..3).any(|_| {
         let run = run_built(&executable, &[], Some(std::time::Duration::from_secs(30)));
         let stderr = String::from_utf8_lossy(&run.stderr);
@@ -207,8 +208,7 @@ fn an_old_holder_on_a_moving_page_keeps_its_only_young_referent() {
         eprintln!("{gc:?}");
         assert_eq!(gc["full_collections"], 0, "{gc:?}");
         assert_eq!(gc["unmarked_copied"], 0, "{gc:?}");
-        assert!(gc["old_sparse_cycles"] > 0, "{gc:?}");
-        gc["remset_remapped"] > 0
+        gc["old_sparse_cycles"] > 0 && gc["remset_remapped"] > 0
     });
     let _ = fs::remove_file(executable);
     assert!(remapped, "no remembered slot was on a page that moved");

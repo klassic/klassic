@@ -589,9 +589,17 @@ fn run_built(
 ) -> HarnessRun {
     let target = NativeTargetContext::for_target(NativeTarget::LinuxX86_64);
     let mut generator = X64Runtime::new(target.platform);
-    generator.gc_options.verify = verify;
-    generator.gc_options.discard_retired = discard;
-    generator.gc_options.epoch_stress = epoch_stress;
+    // Resolve the flags and heap layout together, as in a native build.
+    // Verification needs its own object-start bitmap.
+    generator.gc_options =
+        crate::gc_options::GcOptions::from_config(&crate::NativeCompilerConfig {
+            target: NativeTarget::LinuxX86_64,
+            gc_verify: verify,
+            gc_discard_retired: discard,
+            gc_epoch_stress: epoch_stress,
+            ..Default::default()
+        })
+        .unwrap();
     let program = GcTestProgram {
         body,
         arg,

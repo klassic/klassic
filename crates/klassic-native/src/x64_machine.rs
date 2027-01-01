@@ -1412,6 +1412,11 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         true
     }
     fn push_group(&mut self, regs: &[Reg]) {
+        // Preserve alignment across nested save groups. Put the unused
+        // word below the saves so the last register stays on top.
+        if !regs.len().is_multiple_of(2) {
+            self.sub_sp_imm(8);
+        }
         for &reg in regs {
             self.asm().push_reg(r(reg));
         }
@@ -1419,6 +1424,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn pop_group(&mut self, regs: &[Reg]) {
         for &reg in regs.iter().rev() {
             self.asm().pop_reg(r(reg));
+        }
+        if !regs.len().is_multiple_of(2) {
+            self.add_sp_imm(8);
         }
     }
     fn sub_sp_imm(&mut self, imm: u32) {
@@ -2242,5 +2250,38 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             self.ret();
         }
         self.generator.emit_generational_runtime();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_groups_preserve_stack_alignment() {
+        fn check<const WINDOWS: bool>() {
+            let regs = [Reg::X0, Reg::X1, Reg::X2];
+            for n in 0..=regs.len() {
+                let mut machine = X64::<WINDOWS>::default();
+                let start = machine.code_end();
+                machine.push_group(&regs[..n]);
+                let mut expected = Vec::new();
+                if n % 2 == 1 {
+                    // lea rsp, [rsp - 8]
+                    expected.extend([0x48, 0x8d, 0x64, 0x24, 0xf8]);
+                }
+                expected.extend_from_slice(&[0x50, 0x51, 0x52][..n]);
+                assert_eq!(&machine.asm().text[start..], &expected);
+                machine.pop_group(&regs[..n]);
+                expected.extend([0x58, 0x59, 0x5a][..n].iter().rev());
+                if n % 2 == 1 {
+                    // lea rsp, [rsp + 8]
+                    expected.extend([0x48, 0x8d, 0x64, 0x24, 0x08]);
+                }
+                assert_eq!(&machine.asm().text[start..], &expected);
+            }
+        }
+        check::<false>();
+        check::<true>();
     }
 }
