@@ -24,12 +24,22 @@ pub(super) fn explain_counts(program: &Expr, error: &mut Diagnostic) {
 }
 
 fn explain(program: &Expr, error: &mut Diagnostic) {
-    let Some((count, span)) = expected_count(&error.message).zip(error.span) else {
+    let Some(((count, given), span)) = expected_count(&error.message).zip(error.span) else {
         return;
     };
     let Some(called) = called_at(program, span) else {
         return;
     };
+    // A generic sibling can be absent from the environment until its
+    // declaration is checked. Its written parameter count is already known.
+    if let Called::Function(name) = &called
+        && let Expr::Block {expressions,..} = program
+        && let by = format!("{name}By")
+        && expressions.iter().any(|expr|matches!(expr,Expr::DefDecl{name,details,..} if *name==by && details.params.len()==given))
+    {
+        error.message += &format!("; `{by}` takes {given}");
+        return;
+    }
     let mut known = Vec::new();
     declarations(program, &called, count, &mut known);
     if known.is_empty() {
@@ -45,17 +55,17 @@ fn explain(program: &Expr, error: &mut Diagnostic) {
 }
 
 /// The 2 of "function expects 2 arguments but got 1".
-fn expected_count(message: &str) -> Option<usize> {
+fn expected_count(message: &str) -> Option<(usize, usize)> {
     let (_, rest) = message.split_once(" expects ")?;
     let (count, rest) = rest.split_once(' ')?;
     let (noun, given) = rest.split_once(" but got ")?;
     // Something else may be said about it already.
     let given = given.split(TYPE_OF_CALLED).next()?;
-    given.parse::<usize>().ok()?;
+    let given = given.parse::<usize>().ok()?;
     if !matches!(noun, "argument" | "arguments" | "field" | "fields") {
         return None;
     }
-    count.parse().ok()
+    Some((count.parse().ok()?, given))
 }
 
 enum Called {
@@ -210,8 +220,11 @@ mod tests {
     #[test]
     fn counts_are_read_from_messages() {
         let count = |message| expected_count(message);
-        assert_eq!(count("function expects 2 arguments but got 1"), Some(2));
-        assert_eq!(count("record `P` expects 1 field but got 3"), Some(1));
+        assert_eq!(
+            count("function expects 2 arguments but got 1"),
+            Some((2, 1))
+        );
+        assert_eq!(count("record `P` expects 1 field but got 3"), Some((1, 3)));
         assert_eq!(
             count("function expects 2 arguments but got 1; `f(a, b)`"),
             None

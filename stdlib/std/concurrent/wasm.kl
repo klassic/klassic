@@ -26,25 +26,25 @@ export extension (this: Lock) {
 // a channel and a later callback can drain it. Waiting for the same
 // event loop would deadlock, so blocking operations fail explicitly.
 export {
-  record Channel<'a> { place: Long; items: Array<'a>; state: Array<Int> }
+  record Channel<A> { place: Long; items: Array<A>; state: Array<Int> }
 
-  def channel(capacity: Int = 0): Channel<'a> = {
+  def channel<A>(capacity: Int = 0): Channel<A> = {
     if(capacity < 0) __fail("a channel cannot have the capacity #{capacity}")
     Channel { place = 0L; items = Array#empty(); state = Array#fromList([0, 0, capacity]) }
   }
 }
 
-export extension <a>(this: Channel<a>) {
+export extension<A>(this: Channel<A>) {
   def size(): Int = this.items.size() - this.state[0]
   def isClosed(): Boolean = this.state[1] == 1
 
-  def send(value: a): Unit = {
+  def send(value: A): Unit = {
     if(this.isClosed()) __fail("the channel is closed")
     if(this.state[2] > 0 && this.size() >= this.state[2]) __fail("a WebAssembly channel cannot block on send")
     this.items.push(value)
   }
 
-  def receive(): Option<a> = {
+  def receive(): Option<A> = {
     if(this.size() == 0) {
       if(!this.isClosed()) __fail("a WebAssembly channel cannot block on receive")
       None
@@ -66,10 +66,10 @@ export extension <a>(this: Channel<a>) {
     }
   }
 
-  def receiveWithin(millis: Int): Option<a> =
+  def receiveWithin(millis: Int): Option<A> =
     if(this.size() == 0 && millis <= 0) None else this.receive()
 
-  def foreach(f: (a) => Unit): Unit = {
+  def foreach(f: (A) => Unit): Unit = {
     mutable more = true
     while(more) {
       this.receive() match {

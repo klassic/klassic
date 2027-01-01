@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-", env!("KLASSIC_ABI"));
-const MAGIC: &[u8] = b"Klassic module\x00\x05";
+const MAGIC: &[u8] = b"Klassic module\x00\x07";
 const LIMIT: usize = 128 * 1024 * 1024;
 // An archive is a symbol directory. A definition can have several
 // materializations (target ABI, collector convention or specialization).
@@ -55,7 +55,7 @@ impl ModuleMetadata {
             return Err("damaged module interface".into());
         }
         let header: Self = postcard::from_bytes(&encoded).map_err(|_| bad)?;
-        if header.version != VERSION || header.interface.version != 1 {
+        if header.version != VERSION || header.interface.version != Interface::VERSION {
             return Err("incompatible compiler version, rebuild the module".into());
         }
         if header.types.path() != header.interface.path {
@@ -435,7 +435,7 @@ impl<'a> LibraryStore<'a> {
     fn capture(&self, name: &str, kind: &str, key: &[u8], bytes: &[u8]) {
         // CheckedUnit is authoritative. Function-cache candidates have
         // process-specific inference inputs and are never link inputs.
-        if matches!(kind, "checked-7" | "std-checked-7") {
+        if matches!(kind, "checked-9" | "std-checked-9") {
             return;
         }
         if let Some(unit) = &self.output {
@@ -805,8 +805,10 @@ export {
         }));
         assert!(CompiledModule::read(&bytes, "other").is_err());
         let mut previous = unit.encode().unwrap();
-        previous[MAGIC.len() - 1] = 4;
-        assert!(ModuleMetadata::read(previous.as_slice()).is_err());
+        for version in [5, 6] {
+            previous[MAGIC.len() - 1] = version;
+            assert!(ModuleMetadata::read(previous.as_slice()).is_err());
+        }
         unit.version.push_str("-obsolete");
         let obsolete = unit.encode().unwrap();
         assert!(matches!(CompiledModule::read(&obsolete, "lib"),

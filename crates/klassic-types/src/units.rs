@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn format(name: &str) -> &'static str {
     if name.starts_with("__mod_std_") {
-        "std-checked-7"
+        "std-checked-9"
     } else {
-        "checked-7"
+        "checked-9"
     }
 }
 pub(super) type Saved = (String, &'static str, Vec<u8>, Vec<u8>);
@@ -54,7 +54,7 @@ struct Facts {
 struct MethodBinding {
     ty: Type,
     quantified: Vec<Type>,
-    bounds: Vec<(String, Vec<Type>)>,
+    bounds: Vec<Constraint>,
 }
 
 impl MethodBinding {
@@ -70,7 +70,7 @@ impl MethodBinding {
             bounds: binding
                 .constraints
                 .into_iter()
-                .map(|c| (c.class_name, c.arguments.iter().map(bind).collect()))
+                .map(|c| c.map_types(bind))
                 .collect(),
         })
     }
@@ -88,11 +88,7 @@ impl MethodBinding {
                     _ => None,
                 })
                 .collect::<Option<_>>()?,
-            constraints: self
-                .bounds
-                .into_iter()
-                .map(|(class, args)| Constraint::of_class(&class, args.iter().map(bind).collect()))
-                .collect(),
+            constraints: self.bounds.into_iter().map(|c| c.map_types(bind)).collect(),
         })
     }
 }
@@ -195,6 +191,9 @@ fn signature(
             c.class_name.clone(),
             c.arguments.iter().map(bind).collect::<Option<_>>()?,
         ));
+        for (name, ty) in &c.equalities {
+            result.push((format!("{}.{name}", c.class_name), vec![bind(ty)?]));
+        }
     }
     Some(result)
 }
@@ -425,15 +424,20 @@ impl TypeChecker {
             if result.contains_key(&name) {
                 continue;
             }
-            let class = self.typeclasses.get(&name).map(|info| {
-                (
-                    &info.type_params,
-                    info.methods
+            let class = self.typeclasses.get(&name);
+            if let Some(info) = class {
+                pending.extend(
+                    info.prerequisites
                         .iter()
-                        .map(|m| (&m.name, &m.ty))
-                        .collect::<Vec<_>>(),
-                )
-            });
+                        .map(|rule| rule.class_name.clone()),
+                );
+                pending.extend(info.methods.iter().flat_map(|method| {
+                    method
+                        .constraints
+                        .iter()
+                        .map(|rule| rule.class_name.clone())
+                }));
+            }
             let mut visible = Vec::new();
             for instance in &self.instances {
                 if instance.provided.class_name != name
@@ -441,21 +445,32 @@ impl TypeChecker {
                 {
                     continue;
                 }
-                let mut rules = vec![instance.provided.clone()];
-                rules.extend(instance.requirements.iter().cloned());
-                let map = number(&super::free_vars_in_constraints(&rules), false)?;
-                let mut normalized = Vec::new();
-                for rule in rules {
-                    pending.insert(rule.class_name.clone());
-                    let arguments: Vec<_> = rule
-                        .arguments
-                        .into_iter()
-                        .map(|ty| replace_generic_vars(&self.normalize_constraint_type(ty), &map))
-                        .collect();
-                    normalized.push((rule.class_name, arguments));
-                }
-                visible.push(normalized);
+                let mut instance = instance.clone();
+                pending.extend(
+                    instance
+                        .requirements
+                        .iter()
+                        .map(|rule| rule.class_name.clone()),
+                );
+                instance.provided.arguments = instance
+                    .provided
+                    .arguments
+                    .into_iter()
+                    .map(|ty| self.normalize_constraint_type(ty))
+                    .collect();
+                instance.freeze_variables();
+                let owner = instance.private_to.as_ref().map(|(path, _)| path);
+                visible.push(
+                    postcard::to_allocvec(&(
+                        &instance.provided,
+                        &instance.requirements,
+                        &instance.associated_types,
+                        owner,
+                    ))
+                    .ok()?,
+                );
             }
+            visible.sort();
             result.insert(name, postcard::to_allocvec(&(class, visible)).ok()?);
         }
         Some(result)
@@ -500,11 +515,11 @@ impl TypeChecker {
                 constraints,
                 private_to: None,
                 ..
-            } if constraints.is_empty() => (&for_type_annotation.annotation, methods),
+            } if constraints.is_empty() => (for_type_annotation, methods),
             _ => return None,
         };
-        let ty = self.parse_annotation_with_named_vars(receiver, &mut HashMap::default());
-        let mut signature = vec![self.resolve(&ty)];
+        let head = self.instance_arguments(receiver, &mut HashMap::default());
+        let mut signature: Vec<_> = head.iter().map(|ty| self.resolve(ty)).collect();
         for method in methods.iter() {
             let Expr::DefDecl { details, body, .. } = method else {
                 return None;
@@ -1219,7 +1234,7 @@ impl TypeChecker {
                 signature(&binding.ty, &binding.generalized_vars, &binding.constraints)?;
                 self.collect_layouts(&binding.ty, &mut layouts)?;
                 for c in &binding.constraints {
-                    for ty in &c.arguments {
+                    for ty in c.types() {
                         self.collect_layouts(ty, &mut layouts)?;
                     }
                 }

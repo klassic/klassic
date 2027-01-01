@@ -10,109 +10,109 @@ import std.option.{some, none}
 // `Err` need no import; this module has the functions and methods.
 
 export {
-  def ok(value: 'a): Result<'a, 'e> = Ok(value)
+  def ok<A, E>(value: A): Result<A, E> = Ok(value)
 
-  def err(message: 'e): Result<'a, 'e> = Err(message)
+  def err<E, A>(message: E): Result<A, E> = Err(message)
 
   // attempt(() => ...): Ok(value), or Err(message) if a run-time error stops
   // the block, such as a missing file, text that is not a number, an overflow or
   // a failed assertion. A `cleanup` clause inside the block still runs.
-  def attempt(f: () => 'a): Result<'a, String> = {
-    mutable result: List<'a> = []
+  def attempt<A>(f: () => A): Result<A, String> = {
+    mutable result: List<A> = []
     val message = __attempt(() => { result = [f()] })
     if(isEmpty(result)) Err(message) else Ok(head(result))
   }
 
   // fail(message): stop with a run-time error of one's own, which an `attempt`
   // around it turns into Err(message).
-  def fail(message: String): 'a = __fail(message)
+  def fail<A>(message: String): A = __fail(message)
 
   // unwrap(r): Ok(v) -> v; Err(m) stops with the message m.
-  def unwrap(r: Result<'a, String>): 'a = r match {
+  def unwrap<A>(r: Result<A, String>): A = r match {
     case Ok(v) => v
     case Err(m) => __fail(m)
   }
 
-  def isOk(r: Result<'a, 'e>): Boolean = r match {
+  def isOk<A, E>(r: Result<A, E>): Boolean = r match {
     case Ok(v) => true
     case Err(m) => false
   }
 
-  def isErr(r: Result<'a, 'e>): Boolean = r match {
+  def isErr<A, E>(r: Result<A, E>): Boolean = r match {
     case Ok(v) => false
     case Err(m) => true
   }
 
-  def unwrapOr(r: Result<'a, 'e>, fallback: 'a): 'a = r match {
+  def unwrapOr<A, E>(r: Result<A, E>, fallback: A): A = r match {
     case Ok(v) => v
     case Err(m) => fallback
   }
 
   // getOrElse: alias of unwrapOr — Ok(v) -> v, Err -> fallback.
-  def getOrElse(r: Result<'a, 'e>, fallback: 'a): 'a = unwrapOr(r, fallback)
+  def getOrElse<A, E>(r: Result<A, E>, fallback: A): A = unwrapOr(r, fallback)
 
   // exists(r, p): Ok(v) -> p(v), Err -> false.
-  def exists(r: Result<'a, 'e>, p: ('a) => Boolean): Boolean = r match {
+  def exists<A, E>(r: Result<A, E>, p: (A) => Boolean): Boolean = r match {
     case Ok(v) => p(v)
     case Err(m) => false
   }
 
   // contains(r, x): Ok(v) -> v == x, Err -> false.
-  def contains(r: Result<'a, 'e>, x: 'a): Boolean = r match {
+  def contains<A, E>(r: Result<A, E>, x: A): Boolean = r match {
     case Ok(v) => v == x
     case Err(m) => false
   }
 
-  def map(r: Result<'a, 'e>, f: ('a) => 'b): Result<'b, 'e> = r match {
+  def map<A, E, B>(r: Result<A, E>, f: (A) => B): Result<B, E> = r match {
     case Ok(v) => Ok(f(v))
     case Err(m) => Err(m)
   }
 
   // flatMap(r, f): Ok(v) -> f(v) (f returns Result), Err(e) -> Err(e)
-  def flatMap(r: Result<'a, 'e>, f: ('a) => Result<'b, 'e>): Result<'b, 'e> = r match {
+  def flatMap<A, E, B>(r: Result<A, E>, f: (A) => Result<B, E>): Result<B, E> = r match {
     case Ok(v) => f(v)
     case Err(m) => Err(m)
   }
 
   // andThen: alias for flatMap
-  def andThen(r: Result<'a, 'e>, f: ('a) => Result<'b, 'e>): Result<'b, 'e> = r match {
+  def andThen<A, E, B>(r: Result<A, E>, f: (A) => Result<B, E>): Result<B, E> = r match {
     case Ok(v) => f(v)
     case Err(m) => Err(m)
   }
 
   // mapErr(r, g): Err(e) -> Err(g(e)), Ok stays
-  def mapErr(r: Result<'a, 'e>, g: ('e) => 'f): Result<'a, 'f> = r match {
+  def mapErr<A, E, F>(r: Result<A, E>, g: (E) => F): Result<A, F> = r match {
     case Ok(v) => Ok(v)
     case Err(m) => Err(g(m))
   }
 
   // orElse(r, h): Err(e) -> h(e) (h returns Result), Ok stays
-  def orElse(r: Result<'a, 'e>, h: ('e) => Result<'a, 'f>): Result<'a, 'f> = r match {
+  def orElse<A, E, F>(r: Result<A, E>, h: (E) => Result<A, F>): Result<A, F> = r match {
     case Ok(v) => Ok(v)
     case Err(m) => h(m)
   }
 
   // filter(r, p, errVal): Ok(v) and !p(v) -> Err(errVal), else unchanged
-  def filter(r: Result<'a, 'e>, p: ('a) => Boolean, errVal: 'e): Result<'a, 'e> = r match {
+  def filter<A, E>(r: Result<A, E>, p: (A) => Boolean, errVal: E): Result<A, E> = r match {
     case Ok(v) => if(p(v)) Ok(v) else Err(errVal)
     case Err(m) => Err(m)
   }
 
   // fold(r, onOk, onErr): applies onOk to Ok value or onErr to Err message
-  def fold(r: Result<'a, 'e>, onOk: ('a) => 'b, onErr: ('e) => 'b): 'b = r match {
+  def fold<A, E, B>(r: Result<A, E>, onOk: (A) => B, onErr: (E) => B): B = r match {
     case Ok(v) => onOk(v)
     case Err(m) => onErr(m)
   }
 
   // toOption(r): Ok(v) -> Some(v), Err -> None
-  def toOption(r: Result<'a, 'e>): Option<'a> = r match {
+  def toOption<A, E>(r: Result<A, E>): Option<A> = r match {
     case Ok(v) => some(v)
     case Err(m) => none
   }
 }
 
 // Method-style dispatch. Mirrors the function helpers above.
-export extension <a, e>(this: Result<a, e>) {
+export extension<A, E>(this: Result<A, E>) {
   def isOk() = this match {
     case Ok(v) => true
     case Err(m) => false

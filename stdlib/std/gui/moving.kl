@@ -237,7 +237,7 @@ export def moveRow(list: Widget, row: Int, place: Int): Unit = {
   guiRowsChanged(id)
 }
 
-def guiMoveOne<a>(all: Array<a>, from: Int, into: Int): Unit = {
+def guiMoveOne<A>(all: Array<A>, from: Int, into: Int): Unit = {
   val moved = all[from]
   mutable at = from
   while(at < into) {

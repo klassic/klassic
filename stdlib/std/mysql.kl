@@ -54,8 +54,8 @@ val mysqlPacket: Int = 16777215
 // Statements that are kept ready for each connection.
 val mysqlKept: Int = 100
 
-def mysqlFail(what: String): 'a = __fail("MySQL: " + what)
-def mysqlSenseless(): 'a = mysqlFail("the server sent something that makes no sense")
+def mysqlFail<A>(what: String): A = __fail("MySQL: " + what)
+def mysqlSenseless<A>(): A = mysqlFail("the server sent something that makes no sense")
 
 // ---------- addresses ----------------------------------------------------------
 
@@ -235,7 +235,7 @@ def mysqlError(body: String): (Long, String) = {
   (number, mysqlTake(r, mysqlLeft(r)) + " (error #{number}#{if(state == "") "" else ", SQLSTATE " + state})")
 }
 
-def mysqlRefused(body: String): 'a = {
+def mysqlRefused<A>(body: String): A = {
   val (_, message) = mysqlError(body)
   mysqlFail(message)
 }
@@ -369,7 +369,7 @@ def mysqlGreet(plain: Connection, state: Array<Int>, to: MysqlAddress): Connecti
 
 // After an error on the way nobody knows what the next byte means, so the connection
 // cannot be used again.
-def mysqlBroken(net: Connection, state: Array<Int>, f: () => 'a): 'a =
+def mysqlBroken<A>(net: Connection, state: Array<Int>, f: () => A): A =
   attempt(f) match {
     case Ok(value) => value
     case Err(message) => {
@@ -492,7 +492,7 @@ def mysqlBinary(r: MysqlReader, column: MysqlColumn): String? = {
 
 // Do `f` while nobody else uses the connection. A second user is an error rather than
 // somebody who waits: inside `each`, that would be forever.
-def mysqlUse(db: MysqlConnection, f: () => 'a): 'a = {
+def mysqlUse<A>(db: MysqlConnection, f: () => A): A = {
   val problem = db.lock.hold(() => {
     if(db.state[1] == 1) "the connection is closed"
     else if(db.state[0] == 1) "the connection is in use; another thread, or a statement inside `each`, needs one of its own"
@@ -705,7 +705,7 @@ def mysqlRun(db: MysqlConnection, sql: String, values: List<String?>, f: (MysqlR
   }
 })
 
-def mysqlTransaction(db: MysqlConnection, f: () => 'a): 'a = {
+def mysqlTransaction<A>(db: MysqlConnection, f: () => A): A = {
   if(db.state[2] == 1) mysqlFail("a transaction is open already")
   def none(_row: MysqlRow): Unit = ()
   mysqlRun(db, "start transaction", [], none)
@@ -837,7 +837,7 @@ export def mysqlPool(url: String, size: Int = 10): MysqlPool = {
 // and closes it.
 def mysqlIsAlive(db: MysqlConnection): Boolean = db.state[1] == 0 && !db.net.ready(0)
 
-def mysqlWith(pool: MysqlPool, f: (MysqlConnection) => 'a): 'a =
+def mysqlWith<A>(pool: MysqlPool, f: (MysqlConnection) => A): A =
   pool.idle.receive() match {
     case None => mysqlFail("the pool is closed")
     case Some(kept) => {
@@ -892,14 +892,14 @@ def mysqlCell(value: String?): Json = if(value == null) JNull else JStr(value)
 // The records that the rows stand for, of the type that the place of the call asks
 // for: `val users: List<User> = decodeRows(db.query("select * from users"))`. The
 // column `first_name` fills `first_name` or `firstName`.
-export def decodeRows(rows: List<MysqlRow>): List<'a> where JsonForm<'a> =
+export def decodeRows<A, using JsonForm<A>>(rows: List<MysqlRow>): List<A> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => mysqlCell(value))), false)
 
-export instance Disposable<MysqlConnection> where {
+export instance Disposable<MysqlConnection> {
   def dispose(value: MysqlConnection): Unit = value.close()
 }
 
-export instance Disposable<MysqlPool> where {
+export instance Disposable<MysqlPool> {
   def dispose(value: MysqlPool): Unit = value.close()
 }

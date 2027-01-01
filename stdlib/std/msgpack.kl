@@ -9,13 +9,13 @@ import std.time.{formatIso}
 // rules of `encode` and `decode` of std.json.
 
 export {
-  def encodeMsgpack(value: 'a): Array<Byte> where JsonForm<'a> = jsonToMsgpack(toJson(value))
+  def encodeMsgpack<A, using JsonForm<A>>(value: A): Array<Byte> = jsonToMsgpack(toJson(value))
 
   // A run-time error if `bytes` are not one value of MessagePack, or not one of this type.
-  def decodeMsgpack(bytes: Array<Byte>): 'a where JsonForm<'a> = fromJson(msgpackToJson(bytes))
+  def decodeMsgpack<A, using JsonForm<A>>(bytes: Array<Byte>): A = fromJson(msgpackToJson(bytes))
 }
 
-def msgpackFail(what: String): 'a = __fail("this is not MessagePack: " + what)
+def msgpackFail<A>(what: String): A = __fail("this is not MessagePack: " + what)
 
 // ---------- writing --------------------------------------------------------------------------
 

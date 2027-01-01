@@ -48,7 +48,9 @@ impl BuildSession<'_> {
         };
         if let Some(ir) = store.module_ir(path) {
             match postcard::take_from_bytes::<Interface>(ir) {
-                Ok((api, body)) if api.version == 1 && api.path == path => {
+                Ok((api, body))
+                    if api.version == crate::interface::Interface::VERSION && api.path == path =>
+                {
                     let tree = with_span_base(base, || postcard::from_bytes(body)).map_err(|_| {
                         Diagnostic::compile(
                             klassic_span::Span::new(base, base),
@@ -90,7 +92,7 @@ impl BuildSession<'_> {
         key.extend_from_slice(file.text().as_bytes());
         if let Some(bytes) = store.read(kind, &key)
             && let Ok((api, body)) = postcard::take_from_bytes::<Interface>(&bytes)
-            && api.version == 1
+            && api.version == crate::interface::Interface::VERSION
             && api.path == path
             && let Ok(tree) = with_span_base(base, || postcard::from_bytes(body))
         {

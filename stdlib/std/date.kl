@@ -160,7 +160,7 @@ export def formatDuration(millis: Long): String =
 
 // The milliseconds that `1h 30m`, `90s`, `1.5h` or `250ms` stand for, for settings.
 export def parseDuration(text: String): Long = {
-  def fail(): 'a = __fail("`#{text}` is not a length of time like `1h 30m` or `250ms`")
+  def fail<A>(): A = __fail("`#{text}` is not a length of time like `1h 30m` or `250ms`")
   val negative = startsWith(text, "-")
   mutable rest = trim(if(negative) substring(text, 1, length(text)) else text)
   mutable sum = 0.0
@@ -188,7 +188,7 @@ export def parseDuration(text: String): Long = {
   if(negative) -millis else millis
 }
 
-export instance JsonForm<Date> where {
+export instance JsonForm<Date> {
   def toJson(value: Date): Json = JStr(value.toString())
   def readJson(json: Json, place: List<String>): Date = json match {
     case JStr(text) => attempt(() => parseDate(text)) match {

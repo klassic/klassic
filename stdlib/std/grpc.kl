@@ -24,7 +24,7 @@ val grpcCodes = ["OK" "CANCELLED" "UNKNOWN" "INVALID_ARGUMENT" "DEADLINE_EXCEEDE
 
 export {
   // End a call with the code `code`, such as "NOT_FOUND". In the function of a server, the client gets both.
-  def grpcFail(code: String, message: String): 'a =
+  def grpcFail<A>(code: String, message: String): A =
     if(contains(grpcCodes, code) && code != "OK") __fail(code + ": " + message) else __fail("`#{code}` is not a code of gRPC")
 
   // The code of the error `message`, "UNKNOWN" if it has none.
@@ -210,13 +210,13 @@ def grpcBegin(client: GrpcClient, name: String, timeout: Int): GrpcCall = {
 }
 
 // The result of `f`, whose failure is one of the connection.
-def grpcTried(f: () => 'a): Result<'a, String> = attempt(f) match {
+def grpcTried<A>(f: () => A): Result<A, String> = attempt(f) match {
   case Ok(value) => Ok(value)
   case Err("the answer did not come in time") => Err("DEADLINE_EXCEEDED: the answer did not come in time")
   case Err(message) => Err(if(grpcCode(message) == "UNKNOWN") "UNAVAILABLE: " + message else message)
 }
 
-def grpcOf(result: Result<'a, String>): 'a = result match {
+def grpcOf<A>(result: Result<A, String>): A = result match {
   case Ok(value) => value
   case Err(message) => __fail(message)
 }
@@ -276,7 +276,7 @@ def grpcOnly(c: GrpcCall): Array<Byte> = {
 }
 
 // Give the call up if `f` fails.
-def grpcHolding(c: GrpcCall, f: () => 'a): 'a = attempt(f) match {
+def grpcHolding<A>(c: GrpcCall, f: () => A): A = attempt(f) match {
   case Ok(value) => {
     c.connection.stop(c.call)
     value
@@ -289,7 +289,7 @@ def grpcHolding(c: GrpcCall, f: () => 'a): 'a = attempt(f) match {
 
 // Call `method`, as "demo.Book/Find", with `request` and wait for the answer, for at most `timeout`
 // milliseconds unless that is 0.
-export def callGrpc(client: GrpcClient, method: String, request: 'a, timeout: Int = 30000): 'b where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpc<A, B, using JsonForm<A>, JsonForm<B>>(client: GrpcClient, method: String, request: A, timeout: Int = 30000): B = {
   val message = encodeProto(client.schema, grpcMethod(client.schema, method)._2.input, request)
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
@@ -299,7 +299,7 @@ export def callGrpc(client: GrpcClient, method: String, request: 'a, timeout: In
 }
 
 // The same for a method that answers with any number of messages: `each` gets them as they come.
-export def callGrpcEach(client: GrpcClient, method: String, request: 'a, each: ('b) => Unit, timeout: Int = 0): Unit where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcEach<A, B, using JsonForm<A>, JsonForm<B>>(client: GrpcClient, method: String, request: A, each: (B) => Unit, timeout: Int = 0): Unit = {
   val message = encodeProto(client.schema, grpcMethod(client.schema, method)._2.input, request)
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
@@ -313,7 +313,7 @@ export def callGrpcEach(client: GrpcClient, method: String, request: 'a, each: (
 }
 
 // The same for a method that takes any number of messages: `write` sends them with the function that it gets.
-export def callGrpcMany(client: GrpcClient, method: String, write: (('a) => Unit) => Unit, timeout: Int = 0): 'b where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcMany<A, B, using JsonForm<A>, JsonForm<B>>(client: GrpcClient, method: String, write: ((A) => Unit) => Unit, timeout: Int = 0): B = {
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => {
     write((message) => grpcSend(c, encodeProto(client.schema, c.method.input, message), false))
@@ -326,11 +326,11 @@ def grpcEnd(c: GrpcCall): Unit = grpcOf(grpcTried(() => c.connection.send(c.call
 
 // The two sides of a call in which both send any number of messages. `send` sends one, `end` says that
 // no more follow, and `receive` waits for the next one of the server, null behind the last.
-export record GrpcTalk<a, b> { send: (a) => Unit; end: () => Unit; receive: () => b? }
+export record GrpcTalk<A, B> { send: (A) => Unit; end: () => Unit; receive: () => B? }
 
 // The same for a method where both sides send any number of messages, in any order. `talk` does it; the call ends
 // with it. One thread may send while another receives.
-export def callGrpcTalk(client: GrpcClient, method: String, talk: (GrpcTalk<'a, 'b>) => 'c, timeout: Int = 0): 'c where JsonForm<'a>, JsonForm<'b> = {
+export def callGrpcTalk<A, B, C, using JsonForm<A>, JsonForm<B>>(client: GrpcClient, method: String, talk: (GrpcTalk<A, B>) => C, timeout: Int = 0): C = {
   val c = grpcBegin(client, method, timeout)
   grpcHolding(c, () => talk(GrpcTalk { send = (message) => grpcSend(c, encodeProto(client.schema, c.method.input, message), false); end = () => grpcEnd(c); receive = () => {
     val some = grpcTake(c.input)
@@ -359,25 +359,25 @@ def grpcSingle(next: () => Array<Byte>?): Array<Byte> = {
   first
 }
 
-def grpcRead(schema: ProtoSchema, name: String, message: Array<Byte>): 'a where JsonForm<'a> = attempt(() => protoToJson(schema, name, message)) match {
+def grpcRead<A, using JsonForm<A>>(schema: ProtoSchema, name: String, message: Array<Byte>): A = attempt(() => protoToJson(schema, name, message)) match {
   case Ok(json) => fromJson(json)
   case Err(problem) => grpcFail("INVALID_ARGUMENT", problem)
 }
 
 export {
   // A method that answers one message with another.
-  def answering(f: ('a) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+  def answering<A, B, using JsonForm<A>, JsonForm<B>>(f: (A) => B): GrpcMethod =
     GrpcMethod { run = (schema, method, next, send) => send(encodeProto(schema, method.output, f(grpcRead(schema, method.input, grpcSingle(next))))); many = false }
 
   // A method that answers with any number of messages: `f` sends them with its second argument.
-  def answeringEach(f: ('a, ('b) => Unit) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+  def answeringEach<A, B, using JsonForm<A>, JsonForm<B>>(f: (A, (B) => Unit) => Unit): GrpcMethod =
     GrpcMethod { run = (schema, method, next, send) => f(grpcRead(schema, method.input, grpcSingle(next)), (answer) => send(encodeProto(schema, method.output, answer))); many = false }
 }
 
 // A method that takes any number of messages. It runs once the client has sent the last one.
-export def answeringMany(f: (List<'a>) => 'b): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+export def answeringMany<A, B, using JsonForm<A>, JsonForm<B>>(f: (List<A>) => B): GrpcMethod =
   GrpcMethod { run = (schema, method, next, send) => {
-    val all: Array<'a> = Array#empty()
+    val all: Array<A> = Array#empty()
     mutable goesOn = true
     while(goesOn) {
       val message = next()
@@ -388,7 +388,7 @@ export def answeringMany(f: (List<'a>) => 'b): GrpcMethod where JsonForm<'a>, Js
 
 // A method where both sides send any number of messages, in any order. The answer ends when `f` does,
 // so `end` has nothing to do here.
-export def answeringTalk(f: (GrpcTalk<'b, 'a>) => Unit): GrpcMethod where JsonForm<'a>, JsonForm<'b> =
+export def answeringTalk<B, A, using JsonForm<A>, JsonForm<B>>(f: (GrpcTalk<B, A>) => Unit): GrpcMethod =
   GrpcMethod { run = (schema, method, next, send) => f(GrpcTalk { send = (answer) => send(encodeProto(schema, method.output, answer)); end = () => (); receive = () => {
     val message = next()
     if(message == null) null else grpcRead(schema, method.input, message)
@@ -439,6 +439,6 @@ export def grpcHandler(schema: ProtoSchema, methods: Map<String, GrpcMethod>, mo
   }
 }
 
-export instance Disposable<GrpcClient> where {
+export instance Disposable<GrpcClient> {
   def dispose(value: GrpcClient): Unit = value.close()
 }

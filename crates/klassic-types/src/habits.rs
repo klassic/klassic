@@ -77,6 +77,7 @@ pub(super) fn variable(name: &str) -> Option<&'static str> {
 /// want the arguments in groups.
 pub(super) fn curried_call(mut error: Diagnostic, callee: &Expr, rest: &[Expr]) -> Diagnostic {
     if let Expr::Call {
+        type_args: _,
         callee: function,
         arguments: first,
         span,

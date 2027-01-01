@@ -11,7 +11,7 @@ pub(super) struct Exports {
     pub types: HashSet<String>,
     pub functions: Vec<String>,
     pub constructors: HashSet<String>,
-    pub methods: HashMap<String, Vec<String>>,
+    pub methods: HashMap<String, Vec<(String, Vec<String>)>>,
 }
 
 pub(super) fn of(module: &EmbeddedModule) -> &'static Exports {
@@ -70,6 +70,7 @@ fn collect(module: &EmbeddedModule) -> Exports {
             }
             Expr::ExtensionDeclaration {
                 receiver_type,
+                type_params,
                 methods,
                 ..
             } => {
@@ -79,7 +80,7 @@ fn collect(module: &EmbeddedModule) -> Exports {
                             .methods
                             .entry(name)
                             .or_default()
-                            .push(receiver_type.text.clone());
+                            .push((receiver_type.text.clone(), type_params.to_vec()));
                     }
                 }
             }

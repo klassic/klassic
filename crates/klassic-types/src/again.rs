@@ -188,6 +188,12 @@ impl TypeChecker {
             let class = &constraint.class_name;
             let arguments = constraint.arguments.iter();
             all.extend(arguments.map(|argument| (class.clone(), write(argument))));
+            all.extend(
+                constraint
+                    .equalities
+                    .iter()
+                    .map(|(member, ty)| (format!("{class}.{member}"), write(ty))),
+            );
         }
         Some(all)
     }

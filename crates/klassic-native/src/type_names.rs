@@ -435,15 +435,59 @@ impl Renamer<'_, '_> {
     fn visit(&mut self, expr: &mut Expr) {
         let around = self.parameters.len();
         self.parameters.extend(expr.type_params().iter().cloned());
-        expr.for_each_annotation_mut(&mut |annotation: &mut TypeAnnotation| {
-            let span = annotation.span;
-            self.text(&mut annotation.text, span);
-        });
+        // Each method introduces its own binders. Do not rename a bound
+        // type just because an imported declaration has the same spelling.
+        if let Expr::TypeClassDeclaration {
+            type_params,
+            methods,
+            ..
+        } = expr
+        {
+            self.parameters
+                .extend_from_slice(type_params.associated_types());
+            for method in methods {
+                let outer = self.parameters.len();
+                self.parameters.extend_from_slice(&method.type_params);
+                self.text(&mut method.annotation.text, method.annotation.span);
+                self.constraints(&mut method.constraints);
+                for constraint in &mut method.constraints {
+                    for arg in constraint
+                        .arguments
+                        .iter_mut()
+                        .chain(constraint.equalities.iter_mut().map(|(_, ty)| ty))
+                    {
+                        self.text(&mut arg.text, arg.span);
+                    }
+                }
+                self.parameters.truncate(outer);
+            }
+            for constraint in type_params.constraints_mut() {
+                for arg in constraint
+                    .arguments
+                    .iter_mut()
+                    .chain(constraint.equalities.iter_mut().map(|(_, ty)| ty))
+                {
+                    self.text(&mut arg.text, arg.span);
+                }
+            }
+        } else {
+            expr.for_each_annotation_mut(&mut |annotation: &mut TypeAnnotation| {
+                let span = annotation.span;
+                self.text(&mut annotation.text, span);
+            });
+        }
+        if let Expr::TypeClassDeclaration { type_params, .. }
+        | Expr::EnumDeclaration { type_params, .. }
+        | Expr::RecordDeclaration { type_params, .. } = expr
+        {
+            self.constraints(type_params.constraints_mut());
+        }
         match expr {
             // The parser encodes the C ABI in the third operand of
             // __extern. Only {Record} refers to a declaration. The
             // library, symbol and primitive type letters are opaque.
             Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,

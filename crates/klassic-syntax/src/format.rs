@@ -525,6 +525,18 @@ impl<'a> Roles<'a> {
                 TokenKind::LBrace => braces += 1,
                 TokenKind::RBrace => braces = braces.checked_sub(1)?,
                 TokenKind::Semicolon if braces > 0 => {}
+                TokenKind::Assign
+                    if {
+                        // Only a named argument after a comma can introduce an
+                        // equality. An assignment on the next line after a
+                        // shift must not turn the second '<' into a type list.
+                        let mut previous = (index..at)
+                            .rev()
+                            .filter_map(|i| self.kind(i))
+                            .filter(|kind| !matches!(kind, TokenKind::Newline));
+                        matches!(previous.next(), Some(TokenKind::Identifier(_)))
+                            && matches!(previous.next(), Some(TokenKind::Comma))
+                    } => {}
                 TokenKind::Identifier(_)
                 | TokenKind::Comma
                 | TokenKind::Colon
@@ -532,6 +544,7 @@ impl<'a> Roles<'a> {
                 | TokenKind::Hash
                 | TokenKind::Star
                 | TokenKind::Question
+                | TokenKind::Newline
                 | TokenKind::FatArrow => {}
                 _ => return None,
             }
@@ -563,6 +576,14 @@ fn space(before: &Piece, piece: &Piece) -> usize {
         (_, GenericClose) | (GenericOpen, _) => 0,
         (_, Colon) => 0,
         (Colon | Binary, _) | (_, Binary | BinaryStart) => 1,
+        (Keyword, GenericOpen)
+            if matches!(
+                before.kind,
+                Some(TokenKind::Extension | TokenKind::Instance)
+            ) =>
+        {
+            0
+        }
         (Keyword, GenericOpen) => 1,
         (_, GenericOpen) => 0,
         (ConditionKeyword, ConditionOpen) => 0,
@@ -820,6 +841,25 @@ mod tests {
             "module demo\nexport {\n  def f(x: Int): Int = x\n}\nexport val x: Int = f(1)\n";
         assert_eq!(formatted(text), expected);
         assert_eq!(formatted(expected), expected);
+    }
+
+    #[test]
+    fn constraints_and_explicit_arguments() {
+        let shifted = "value += (byte & 127) << shift\ngoesOn = byte > 127\n";
+        assert_eq!(formatted(shifted), shifted);
+        assert_eq!(
+            formatted("def square<A,using Mul<A,A,Output=A>>(x:A):A=mul(x,x)"),
+            "def square<A, using Mul<A, A, Output = A>>(x: A): A = mul(x, x)\n"
+        );
+        let text = "def render<A,using Show<List<A>>>(xs:List<A>):String=show<List<A>>(xs)";
+        let expected =
+            "def render<A, using Show<List<A>>>(xs: List<A>): String = show<List<A>>(xs)\n";
+        assert_eq!(formatted(text), expected);
+        assert_eq!(formatted(expected), expected);
+        assert_eq!(
+            formatted("instance<A,using Show<A>> Show<List<A>> {}"),
+            "instance<A, using Show<A>> Show<List<A>> {}\n"
+        );
     }
 
     #[test]

@@ -254,7 +254,7 @@ export extension (this: Tracer) {
 export extension (this: Span) {
   // Say something about the span: a text, a number, a boolean or a list of them. The
   // names in use are at https://opentelemetry.io/docs/specs/semconv/.
-  def set(key: String, value: 'a): Unit where JsonForm<'a> = if(this.isKept) this.setJson(key, toJson(value))
+  def set<A, using JsonForm<A>>(key: String, value: A): Unit = if(this.isKept) this.setJson(key, toJson(value))
   def setJson(key: String, value: Json): Unit = if(this.isKept) this.tracer.lock.hold(() => { this.attributes.push((key, value)) })
 
   // Something that happened at this moment.
@@ -280,6 +280,6 @@ export extension (this: Span) {
   def headers(): Map<String, String> = %["traceparent": this.header()]
 }
 
-export instance Disposable<Tracer> where {
+export instance Disposable<Tracer> {
   def dispose(value: Tracer): Unit = value.close()
 }

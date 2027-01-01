@@ -267,7 +267,7 @@ def wsSend(s: WebSocket, kind: Int, bytes: Array<Byte>): Unit = {
 }
 
 // End with `code` because of what the other side did.
-def wsRefuse(s: WebSocket, code: Int, reason: String): 'a = {
+def wsRefuse<A>(s: WebSocket, code: Int, reason: String): A = {
   if(s.state[5] == 1) {
     s.state[4] = -1
     wsTellClose(s, code, reason)
@@ -461,6 +461,6 @@ export extension (this: WebSocket) {
   def closeCode(): Int = this.state[2]
 }
 
-export instance Disposable<WebSocket> where {
+export instance Disposable<WebSocket> {
   def dispose(value: WebSocket): Unit = value.close()
 }

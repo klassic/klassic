@@ -306,6 +306,7 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn noted_lookup(&self, call: &Expr) -> Option<Expr> {
         let noted = self.noted_find?;
         let Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,
@@ -357,6 +358,7 @@ impl<M: Machine> Emitter<M> {
                 |(argument, param)| matches!(argument, Expr::Identifier { name, .. } if name == param),
             );
         (passes_on && matches!(builtin.as_str(), "Map#get" | "Map#getOrElse")).then(|| Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(crate::en_ident(builtin, *span)),
             arguments,
             span: *span,

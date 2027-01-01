@@ -1,0 +1,46 @@
+typeclass Convert<From, To> {
+  def convert(value: From): To
+}
+
+instance Convert<Int, String> {
+  def convert(value: Int): String = "item #{value}"
+}
+instance Convert<Int, Double> {
+  def convert(value: Int): Double = 2.5
+}
+
+def change<A, B, using Convert<A, B>>(value: A): B = convert(value)
+val text: String = change(42)
+println(text)
+println(convert<Int, Double>(42))
+
+typeclass Add<Left, Right> {
+  type Output
+  def add(x: Left, y: Right): Output
+}
+instance Add<Int, Double> {
+  type Output = Double
+  def add(x: Int, y: Double): Double = double(x) + y
+}
+
+def plus<A, B, using Add<A, B>>(x: A, y: B): Add<A, B>.Output = add(x, y)
+println(plus(2, 0.5))
+
+typeclass Mul<Left, Right> {
+  type Output
+  def mul(left: Left, right: Right): Output
+}
+
+instance Mul<Int, Int> {
+  type Output = Int
+  def mul(left: Int, right: Int): Int = left * right
+}
+
+def square<A, using Mul<A, A, Output = A>>(x: A): A = mul(x, x)
+
+typeclass Numeric<A, using Mul<A, A, Output = A>> {}
+instance Numeric<Int> {}
+
+def viaNumeric<A, using Numeric<A>>(x: A): A = mul(x, x)
+println(square(5))
+println(viaNumeric(6))

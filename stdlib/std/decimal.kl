@@ -191,7 +191,7 @@ def naturalDivide(a: Array<Long>, b: Array<Long>): (Array<Long>, Array<Long>) = 
 
 // ---------- reading and writing ------------------------------------------------
 
-def decimalRefuse(text: String): 'a = __fail("\"#{text}\" is not a decimal number")
+def decimalRefuse<A>(text: String): A = __fail("\"#{text}\" is not a decimal number")
 
 // The parts of a number that is written with or without a sign, a point and an
 // exponent.
@@ -514,7 +514,7 @@ export extension (this: Decimal) {
 
 // In JSON a decimal number is text, which keeps all its digits; a number is read as
 // well.
-export instance JsonForm<Decimal> where {
+export instance JsonForm<Decimal> {
   def toJson(value: Decimal): Json = JStr(value.text)
   def readJson(json: Json, place: List<String>): Decimal = json match {
     case JStr(text) if isDecimal(text) => decimal(text)

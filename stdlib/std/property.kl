@@ -78,7 +78,7 @@ def propertyAround(n: Long, lo: Long, hi: Long): Long = {
 }
 
 // `value` is one of those that the report shows, unless it is a part of another one.
-def propertyShow(v: Values, value: 'a): 'a = {
+def propertyShow<A>(v: Values, value: A): A = {
   if(v.state[0] == 0) v.shown.push("#{value}")
   value
 }
@@ -88,7 +88,7 @@ def propertyShowText(v: Values, text: String): String = {
   text
 }
 
-def propertyWhole(v: Values, make: () => 'a): 'a = {
+def propertyWhole<A>(v: Values, make: () => A): A = {
   v.state[0] = v.state[0] + 1
   val value = make()
   v.state[0] = v.state[0] - 1
@@ -190,21 +190,21 @@ export extension (this: Values) {
 
   // A list with `least` to `most` values made by `item`, such as
   // `v.list(() => v.int(0, 9))`.
-  def list(item: () => 'a, least: Int = 0, most: Int = 30): List<'a> = propertyWhole(this, () => {
-    val items: Array<'a> = Array#empty()
+  def list<A>(item: () => A, least: Int = 0, most: Int = 30): List<A> = propertyWhole(this, () => {
+    val items: Array<A> = Array#empty()
     propertyParts(this, least, most, () => items.push(item()))
     items.toList()
   })
 
   // One of `choices`; the first is the simplest.
-  def oneOf(choices: List<'a>): 'a = {
+  def oneOf<A>(choices: List<A>): A = {
     if(isEmpty(choices)) __fail("there is nothing to choose from")
     propertyShow(this, choices[int(propertyPick(this, long(size(choices) - 1)))])
   }
 
   // What `make` makes out of other values, shown as one: a value of a type of the
   // program, for example, `v.made(() => User { name = v.text(); age = v.int(0, 120) })`.
-  def made(make: () => 'a): 'a = propertyWhole(this, make)
+  def made<A>(make: () => A): A = propertyWhole(this, make)
 
   // Go on only with values that fit; others are taken instead. It is better to make
   // values that fit at once where that is possible.

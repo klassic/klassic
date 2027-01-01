@@ -3,10 +3,10 @@ module std.diff
 // What changed between two texts or two lists, as `diff` and `git diff` show it.
 
 export {
-  enum Change<a> {
-    case Same(value: a)
-    case Removed(value: a)
-    case Added(value: a)
+  enum Change<A> {
+    case Same(value: A)
+    case Removed(value: A)
+    case Added(value: A)
   }
 
   // The way with the fewest changes is found by the algorithm of Eugene W. Myers, "An
@@ -129,9 +129,9 @@ def diffSlide(items: Array<Int>, changed: Array<Boolean>): Unit = {
   }
 }
 
-def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
-  mutable numbers: Map<'a, Int> = %[]
-  def numbered(items: Array<'a>): Array<Int> = {
+def diffWork<A>(before: Array<A>, after: Array<A>): DiffWork = {
+  mutable numbers: Map<A, Int> = %[]
+  def numbered(items: Array<A>): Array<Int> = {
     val found: Array<Int> = Array#empty()
     foreach(item in items) {
       if(!Map#containsKey(numbers, item)) numbers = Map#put(numbers, item, Map#size(numbers))
@@ -184,11 +184,11 @@ def diffWork(before: Array<'a>, after: Array<'a>): DiffWork = {
 
 // The items of both lists in order, each with what became of it. There are as few
 // changes as possible.
-export def changes(before: List<'a>, after: List<'a>): List<Change<'a>> = {
+export def changes<A>(before: List<A>, after: List<A>): List<Change<A>> = {
   val a = Array#fromList(before)
   val b = Array#fromList(after)
   val w = diffWork(a, b)
-  val found: Array<Change<'a>> = Array#empty()
+  val found: Array<Change<A>> = Array#empty()
   mutable i = 0
   mutable j = 0
   while(i < a.size() || j < b.size()) {

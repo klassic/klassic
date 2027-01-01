@@ -22,9 +22,9 @@ export {
 
   // The value of a text with one document, of the type that the place of the call
   // asks for. One that does not fit is a run-time error, as for `decode`.
-  def decodeYaml(text: String): 'a where JsonForm<'a> = fromJson(yamlOnly(text))
+  def decodeYaml<A, using JsonForm<A>>(text: String): A = fromJson(yamlOnly(text))
 
-  def encodeYaml(value: 'a): String where JsonForm<'a> = formatYaml(toJson(value))
+  def encodeYaml<A, using JsonForm<A>>(value: A): String = formatYaml(toJson(value))
 }
 
 // ---------- reading ---------------------------------------------------------
@@ -46,7 +46,7 @@ export {
 // A few lines of aliases to aliases can stand for more than a memory holds.
 val yamlMostValues = 10000000
 
-def yamlFail(input: YamlInput, message: String): 'a = {
+def yamlFail<A>(input: YamlInput, message: String): A = {
   val before = String#byteSlice(input.text, 0, input.marks[0])
   val line = String#byteLastIndexOf(before, "\n") + 1
   val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1

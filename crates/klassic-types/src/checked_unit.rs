@@ -46,14 +46,19 @@ fn method_signature(receiver: &Type, name: &str) -> Option<Vec<u8>> {
 
 fn instance_signature(checker: &TypeChecker, bound: &Constraint, site: Span) -> Option<Vec<u8>> {
     let (head, selected) = checker.selected_instance(bound, site)?;
-    let mut constraints = vec![Constraint::of_class(&bound.class_name, head)];
-    constraints.extend(selected.requirements.clone());
-    let scheme = module_types::freeze(StoredType {
-        ty: Type::Unit,
-        generalized_vars: vec![],
-        constraints,
-    });
-    postcard::to_allocvec(&scheme).ok()
+    let mut selected = selected.clone();
+    selected.provided.arguments = head;
+    selected.freeze_variables();
+    let owner = selected.private_to.as_ref().map(|(path, _)| path);
+    let class = checker.typeclasses.get(&bound.class_name);
+    postcard::to_allocvec(&(
+        class,
+        &selected.provided,
+        &selected.requirements,
+        &selected.associated_types,
+        owner,
+    ))
+    .ok()
 }
 
 impl Requirements {
@@ -113,25 +118,29 @@ impl Requirements {
                 pending.push(replace_constraint_generics(bound, map));
             }
         }
+        self.record_choices(checker, usage.span, pending);
+    }
+
+    fn record_choices(&mut self, checker: &TypeChecker, site: Span, mut pending: Vec<Constraint>) {
         while let Some(mut bound) = pending.pop() {
             bound.origin = None;
             if !free_vars_in_constraints(std::slice::from_ref(&bound)).is_empty()
                 || self
                     .evidence
                     .iter()
-                    .any(|(span, c, _)| *span == usage.span && *c == bound)
+                    .any(|(span, c, _)| *span == site && *c == bound)
             {
                 continue;
             }
-            let Some(signature) = instance_signature(checker, &bound, usage.span) else {
+            let Some(signature) = instance_signature(checker, &bound, site) else {
                 continue;
             };
             pending.extend(
                 checker
-                    .instance_requirements(&bound, usage.span)
+                    .instance_requirements(&bound, site)
                     .unwrap_or_default(),
             );
-            self.evidence.push((usage.span, bound, signature));
+            self.evidence.push((site, bound, signature));
         }
     }
 
@@ -139,7 +148,7 @@ impl Requirements {
         let binding = checker.lookup(name)?;
         let mut constraints = binding.constraints.clone();
         for c in &mut constraints {
-            c.arguments = c.arguments.iter().map(|t| checker.resolve(t)).collect();
+            *c = checker.resolve_constraint(c);
         }
         let ty = module_types::freeze(StoredType {
             ty: checker.resolve(&binding.ty),
@@ -270,7 +279,11 @@ impl Definition {
     fn map_types(&mut self, mut apply: impl FnMut(&mut Type)) {
         apply(&mut self.scheme.ty);
         for bound in &mut self.scheme.constraints {
-            for arg in &mut bound.arguments {
+            for arg in bound
+                .arguments
+                .iter_mut()
+                .chain(bound.equalities.iter_mut().map(|(_, t)| t))
+            {
                 apply(arg);
             }
         }
@@ -441,6 +454,17 @@ impl CheckedUnit {
         for (item, name, scheme, mutable, member) in declarations {
             unit.required.observe(item, prefix, checker)?;
             unit.required.site.get_or_insert(item.span());
+            // A generic relay may use a prerequisite to establish an
+            // associated equality before a concrete instance is chosen.
+            for bound in &scheme.constraints {
+                if let Some(info) = checker.typeclasses.get(&bound.class_name) {
+                    unit.required.classes.insert(
+                        bound.class_name.clone(),
+                        postcard::to_allocvec(info)
+                            .map_err(|_| type_error(item.span(), "invalid class"))?,
+                    );
+                }
+            }
             let mut def = Definition {
                 code: item.clone(),
                 scheme,
@@ -466,6 +490,10 @@ impl CheckedUnit {
             }
             walk(item, &mut |node| {
                 unit.required.member(checker, node);
+                if let Some(bound) = checker.explicit_obligation(node) {
+                    unit.required
+                        .record_choices(checker, node.span(), vec![bound]);
+                }
                 def.nodes
                     .push((checker.node_type(node), checker.numeric.flags(node)));
                 if let Some(receiver) = checker.receivers.get(&node.span()) {

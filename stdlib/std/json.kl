@@ -358,31 +358,31 @@ export {
   //
   // `place` says where in the document `json` is, the innermost part first, for the
   // message of a mistake.
-  typeclass JsonForm<'a> where {
-    toJson: ('a) => Json
-    readJson: (Json, List<String>) => 'a
+  typeclass JsonForm<A> {
+    def toJson(value: A): Json
+    def readJson(json: Json, place: List<String>): A
   }
 
   // The JSON text for a value.
-  def encode(value: 'a): String where JsonForm<'a> = stringify(toJson(value))
+  def encode<A, using JsonForm<A>>(value: A): String = stringify(toJson(value))
 
   // The value in a JSON text, of the type that the place of the call asks for:
   // `val user: User = decode(text)`. A text that does not fit is a run-time error
   // that says where, "$.friends[2].age needs a whole number, not null".
-  def decode(text: String): 'a where JsonForm<'a> = readJson(jsonDocument(text), [])
+  def decode<A, using JsonForm<A>>(text: String): A = readJson(jsonDocument(text), [])
 
   // The same for JSON that is parsed already.
-  def fromJson(json: Json): 'a where JsonForm<'a> = readJson(json, [])
+  def fromJson<A, using JsonForm<A>>(json: Json): A = readJson(json, [])
 }
 
 // The values that the rows of a table stand for. `names` are those of its columns,
 // and a column `first_name` is also `firstName`. Text in a cell can stand for a
 // number, true or false, or JSON; `emptyIsNull` says whether an empty one is null
 // where a value may be missing.
-export def fromRows(names: List<String>, rows: List<List<Json>>, emptyIsNull: Boolean): List<'a> where JsonForm<'a> = {
+export def fromRows<A, using JsonForm<A>>(names: List<String>, rows: List<List<Json>>, emptyIsNull: Boolean): List<A> = {
   val columns: Array<String> = Array#fromList(names)
   val others: Array<String> = Array#fromList(map(names)((name) => jsonJoined(name)))
-  val values: Array<'a> = Array#empty()
+  val values: Array<A> = Array#empty()
   foreach(row in rows) {
     mutable members: Map<String, Json> = %[]
     mutable i = 0
@@ -407,7 +407,7 @@ def jsonJoined(name: String): String = {
 
 export {
   // Refuse what is at `place`: `needs` is what should be there, "a color".
-  def jsonMismatch(json: Json, place: List<String>, needs: String): 'a = {
+  def jsonMismatch<A>(json: Json, place: List<String>, needs: String): A = {
     val text = stringify(json)
     val shown = if(length(text) > 40) substring(text, 0, 37) + "..." else text
     __fail("#{jsonPlaceText(place)} needs #{needs}, not #{shown}")
@@ -488,14 +488,14 @@ def jsonParts(json: Json, place: List<String>, count: Int): List<Json> = {
 export def jsonBelow(place: List<String>, name: String): List<String> = cons("." + name)(place)
 def jsonAt(place: List<String>, i: Int): List<String> = cons("[#{i}]")(place)
 
-def jsonIsThere(value: 'b): 'b? = value
+def jsonIsThere<B>(value: B): B? = value
 
-export instance JsonForm<Json> where {
+export instance JsonForm<Json> {
   def toJson(value: Json): Json = value
   def readJson(json: Json, place: List<String>): Json = json
 }
 
-export instance JsonForm<String> where {
+export instance JsonForm<String> {
   def toJson(value: String): Json = JStr(value)
   def readJson(json: Json, place: List<String>): String = json match {
     case JStr(s) => s
@@ -503,7 +503,7 @@ export instance JsonForm<String> where {
   }
 }
 
-export instance JsonForm<Boolean> where {
+export instance JsonForm<Boolean> {
   def toJson(value: Boolean): Json = JBool(value)
   def readJson(json: Json, place: List<String>): Boolean = json match {
     case JBool(b) => b
@@ -519,119 +519,119 @@ export instance JsonForm<Boolean> where {
 }
 
 export {
-  instance JsonForm<Int8> where {
+  instance JsonForm<Int8> {
     def toJson(value: Int8): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): Int8 = int8(jsonWhole(json, place, -128L, 127L))
   }
 
-  instance JsonForm<Int16> where {
+  instance JsonForm<Int16> {
     def toJson(value: Int16): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): Int16 = int16(jsonWhole(json, place, -32768L, 32767L))
   }
 
-  instance JsonForm<Int> where {
+  instance JsonForm<Int> {
     def toJson(value: Int): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): Int = int(jsonWhole(json, place, -2147483648L, 2147483647L))
   }
 
-  instance JsonForm<Long> where {
+  instance JsonForm<Long> {
     def toJson(value: Long): Json = JNum(value)
     def readJson(json: Json, place: List<String>): Long = jsonWhole(json, place, -9223372036854775808L, 9223372036854775807L)
   }
 
-  instance JsonForm<UInt8> where {
+  instance JsonForm<UInt8> {
     def toJson(value: UInt8): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): UInt8 = uint8(jsonWhole(json, place, 0L, 255L))
   }
 
-  instance JsonForm<UInt16> where {
+  instance JsonForm<UInt16> {
     def toJson(value: UInt16): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): UInt16 = uint16(jsonWhole(json, place, 0L, 65535L))
   }
 
-  instance JsonForm<UInt32> where {
+  instance JsonForm<UInt32> {
     def toJson(value: UInt32): Json = JNum(long(value))
     def readJson(json: Json, place: List<String>): UInt32 = uint32(jsonWhole(json, place, 0L, 4294967295L))
   }
 
-  instance JsonForm<Float> where {
+  instance JsonForm<Float> {
     def toJson(value: Float): Json = JReal(double(value))
     def readJson(json: Json, place: List<String>): Float = float32(jsonNumberOf(json, place))
   }
 
-  instance JsonForm<Double> where {
+  instance JsonForm<Double> {
     def toJson(value: Double): Json = JReal(value)
     def readJson(json: Json, place: List<String>): Double = jsonNumberOf(json, place)
   }
 
-  instance JsonForm<'a?> where JsonForm<'a> {
-    def toJson(value: 'a?): Json = if(value == null) JNull else toJson(value)
-    def readJson(json: Json, place: List<String>): 'a? = if(jsonIsNothing(json, place)) null else jsonIsThere(readJson(json, place))
+  instance<A, using JsonForm<A>> JsonForm<A?> {
+    def toJson(value: A?): Json = if(value == null) JNull else toJson(value)
+    def readJson(json: Json, place: List<String>): A? = if(jsonIsNothing(json, place)) null else jsonIsThere(readJson(json, place))
   }
 }
 
-export instance JsonForm<Option<'a>> where JsonForm<'a> {
-  def toJson(value: Option<'a>): Json = value match {
+export instance<A, using JsonForm<A>> JsonForm<Option<A>> {
+  def toJson(value: Option<A>): Json = value match {
     case Some(there) => toJson(there)
     case None => JNull
   }
-  def readJson(json: Json, place: List<String>): Option<'a> = if(jsonIsNothing(json, place)) None else Some(readJson(json, place))
+  def readJson(json: Json, place: List<String>): Option<A> = if(jsonIsNothing(json, place)) None else Some(readJson(json, place))
 }
 
-export instance JsonForm<List<'a>> where JsonForm<'a> {
-  def toJson(value: List<'a>): Json = {
+export instance<A, using JsonForm<A>> JsonForm<List<A>> {
+  def toJson(value: List<A>): Json = {
     val items: Array<Json> = Array#empty()
     foreach(item in value) items.push(toJson(item))
     JArr(items.toList())
   }
-  def readJson(json: Json, place: List<String>): List<'a> = {
-    val items: Array<'a> = Array#empty()
+  def readJson(json: Json, place: List<String>): List<A> = {
+    val items: Array<A> = Array#empty()
     foreach(item in jsonItemsOf(json, place)) items.push(readJson(item, jsonAt(place, items.size())))
     items.toList()
   }
 }
 
-export instance JsonForm<Array<'a>> where JsonForm<'a> {
-  def toJson(value: Array<'a>): Json = toJson(value.toList())
-  def readJson(json: Json, place: List<String>): Array<'a> = {
-    val items: Array<'a> = Array#empty()
+export instance<A, using JsonForm<A>> JsonForm<Array<A>> {
+  def toJson(value: Array<A>): Json = toJson(value.toList())
+  def readJson(json: Json, place: List<String>): Array<A> = {
+    val items: Array<A> = Array#empty()
     foreach(item in jsonItemsOf(json, place)) items.push(readJson(item, jsonAt(place, items.size())))
     items
   }
 }
 
-export instance JsonForm<Set<'a>> where JsonForm<'a> {
-  def toJson(value: Set<'a>): Json = toJson(Set#toList(value))
-  def readJson(json: Json, place: List<String>): Set<'a> = {
-    val items: List<'a> = readJson(json, place)
+export instance<A, using JsonForm<A>> JsonForm<Set<A>> {
+  def toJson(value: Set<A>): Json = toJson(Set#toList(value))
+  def readJson(json: Json, place: List<String>): Set<A> = {
+    val items: List<A> = readJson(json, place)
     Set#fromList(items)
   }
 }
 
-export instance JsonForm<Map<String, 'a>> where JsonForm<'a> {
-  def toJson(value: Map<String, 'a>): Json = {
+export instance<A, using JsonForm<A>> JsonForm<Map<String, A>> {
+  def toJson(value: Map<String, A>): Json = {
     mutable members: Map<String, Json> = %[]
     foreach((name, each) in value) members = Map#put(members, name, toJson(each))
     JObj(members)
   }
-  def readJson(json: Json, place: List<String>): Map<String, 'a> = {
-    mutable values: Map<String, 'a> = %[]
+  def readJson(json: Json, place: List<String>): Map<String, A> = {
+    mutable values: Map<String, A> = %[]
     foreach((name, each) in jsonMembersOf(json, place)) values = Map#put(values, name, readJson(each, jsonBelow(place, name)))
     values
   }
 }
 
-export instance JsonForm<('a, 'b)> where JsonForm<'a>, JsonForm<'b> {
-  def toJson(value: ('a, 'b)): Json = JArr([toJson(value._1), toJson(value._2)])
-  def readJson(json: Json, place: List<String>): ('a, 'b) = {
+export instance<A, B, using JsonForm<A>, JsonForm<B>> JsonForm<(A, B)> {
+  def toJson(value: (A, B)): Json = JArr([toJson(value._1), toJson(value._2)])
+  def readJson(json: Json, place: List<String>): (A, B) = {
     val parts = jsonParts(json, place, 2)
     (readJson(parts[0], jsonAt(place, 0)), readJson(parts[1], jsonAt(place, 1)))
   }
 }
 
-export instance JsonForm<('a, 'b, 'c)> where JsonForm<'a>, JsonForm<'b>, JsonForm<'c> {
-  def toJson(value: ('a, 'b, 'c)): Json = JArr([toJson(value._1), toJson(value._2), toJson(value._3)])
-  def readJson(json: Json, place: List<String>): ('a, 'b, 'c) = {
+export instance<A, B, C, using JsonForm<A>, JsonForm<B>, JsonForm<C>> JsonForm<(A, B, C)> {
+  def toJson(value: (A, B, C)): Json = JArr([toJson(value._1), toJson(value._2), toJson(value._3)])
+  def readJson(json: Json, place: List<String>): (A, B, C) = {
     val parts = jsonParts(json, place, 3)
     (readJson(parts[0], jsonAt(place, 0)), readJson(parts[1], jsonAt(place, 1)), readJson(parts[2], jsonAt(place, 2)))
   }

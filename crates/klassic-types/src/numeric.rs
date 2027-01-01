@@ -416,6 +416,39 @@ impl TypeChecker {
         })
     }
 
+    /// A class parameter may be absent from the method type. Preserve the
+    /// explicit application in that case, including when restoring a .klo.
+    pub(super) fn explicit_obligation(&self, call: &Expr) -> Option<Constraint> {
+        let Expr::Call {
+            callee, type_args, ..
+        } = call
+        else {
+            return None;
+        };
+        if type_args.is_empty() || !self.numeric.class_methods.contains(&key(callee)) {
+            return None;
+        }
+        let Expr::Identifier { name, .. } = &**callee else {
+            return None;
+        };
+        let binding = self
+            .overloaded_methods
+            .get(name)
+            .or_else(|| self.lookup(name))?;
+        let class = &binding.constraints.first()?.class_name;
+        if self
+            .class_arguments(class, name, &self.node_type(callee)?)
+            .is_some()
+        {
+            return None;
+        }
+        let args = type_args
+            .iter()
+            .map(|arg| self.normalize_constraint_type(parse_schema_type_annotation(&arg.text, &[])))
+            .collect();
+        Some(Constraint::of_class(class, args))
+    }
+
     /// The types that a type class method is about where it is used as a
     /// function of the type `used`: what stands for the parameters of its
     /// class.
@@ -908,7 +941,7 @@ const BUILTIN_TYPES: &[&str] = &[
 ];
 
 /// How many type parameters a type of the language has, if it has some.
-fn builtin_parameters(name: &str) -> Option<usize> {
+pub(super) fn builtin_parameters(name: &str) -> Option<usize> {
     match name {
         "List" | "Set" | "Array" => Some(1),
         "Map" => Some(2),
@@ -917,7 +950,7 @@ fn builtin_parameters(name: &str) -> Option<usize> {
 }
 
 /// The number of type arguments at the beginning of `text`, as in `<Int, a>`.
-fn argument_count(text: &str) -> usize {
+pub(super) fn argument_count(text: &str) -> usize {
     let Some(list) = text.trim_start().strip_prefix('<') else {
         return 0;
     };
@@ -979,8 +1012,17 @@ pub(super) fn reject_unknown_types<'a>(
             Expr::DefDecl { .. }
             | Expr::TypeAlias { .. }
             | Expr::ExtensionDeclaration { .. }
-            | Expr::TypeClassDeclaration { .. } => {
+            | Expr::InstanceDeclaration { .. } => {
                 found.parameters.extend(expr.type_params().iter().cloned());
+            }
+            Expr::TypeClassDeclaration {
+                name, type_params, ..
+            } => {
+                found.declared.insert(name.clone());
+                found.parameters.extend(type_params.iter().cloned());
+                found
+                    .parameters
+                    .extend_from_slice(type_params.associated_types());
             }
             _ => {}
         }
@@ -989,11 +1031,54 @@ pub(super) fn reject_unknown_types<'a>(
             expr,
             Expr::EnumDeclaration { .. } | Expr::RecordDeclaration { .. } | Expr::TypeAlias { .. }
         );
+        let obligations: &[TypeClassConstraint] = match expr {
+            Expr::DefDecl { details, .. } => &details.constraints,
+            Expr::RecordDeclaration { type_params, .. }
+            | Expr::EnumDeclaration { type_params, .. }
+            | Expr::TypeClassDeclaration { type_params, .. } => type_params.constraints(),
+            Expr::InstanceDeclaration { constraints, .. } => constraints,
+            _ => &[],
+        };
         expr.for_each_annotation(&mut |annotation| {
             if annotation.text.contains('[') {
                 found.in_brackets.push(annotation.span);
             }
+            let method_params = if let Expr::TypeClassDeclaration { methods, .. } = expr {
+                methods
+                    .iter()
+                    .find(|m| {
+                        m.annotation.span == annotation.span
+                            || m.constraints.iter().any(|c| {
+                                c.arguments.contains(annotation)
+                                    || c.equalities.iter().any(|(_, ty)| ty == annotation)
+                            })
+                    })
+                    .map(|m| m.type_params.as_slice())
+                    .unwrap_or_default()
+            } else {
+                &[]
+            };
+            if !expr.type_params().is_empty()
+                && obligations.iter().any(|c| {
+                    c.arguments.contains(annotation)
+                        || c.equalities.iter().any(|(_, ty)| ty == annotation)
+                })
+            {
+                for name in bare_variables(&annotation.text) {
+                    if !found
+                        .parameters
+                        .iter()
+                        .chain(method_params)
+                        .any(|parameter| parameter == name)
+                    {
+                        found.used.push((name.to_owned(), annotation.span));
+                    }
+                }
+            }
             for name in type_names(&annotation.text) {
+                if method_params.iter().any(|p| p == name) {
+                    continue;
+                }
                 // `string` is a slip, and not a type parameter.
                 let may_be_open = name.starts_with(char::is_lowercase)
                     && !declares_type
@@ -1091,6 +1176,7 @@ fn type_names(text: &str) -> impl Iterator<Item = &str> {
         let is_letter = word.len() == 1 && word.starts_with(|ch: char| ch.is_ascii_lowercase());
         let is_slip = crate::habits::type_name(word).is_some();
         (word.starts_with(char::is_uppercase) || is_letter || is_slip)
+            && !text[..start].ends_with('.')
             && !text[..start].ends_with('\'')
             && !after.starts_with(':')
     })
@@ -1130,7 +1216,7 @@ pub fn quote_variables(expr: &mut Expr) {
     visit(expr, &mut Vec::new());
 }
 
-fn type_words(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn type_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
 }
 
@@ -1235,6 +1321,7 @@ fn call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
 
 fn apply(callee: Expr, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(callee),
         arguments,
         span,
@@ -1388,23 +1475,19 @@ fn dispatch_candidates(expr: &Expr, checker: &mut TypeChecker) -> Candidates {
                 for method in declared {
                     let mut function = method.clone();
                     if let Expr::DefDecl { name, details, .. } = &mut function {
+                        details
+                            .type_params
+                            .splice(0..0, for_type_annotation.type_params.iter().cloned());
                         let own_constraints = &mut details.constraints;
                         let method = name.clone();
                         *name =
                             format!("klassicSizedInstance__{method}__for_{class}__{head}__{owner}");
                         own_constraints.extend(constraints.iter().cloned());
                         let mut variables = HashMap::default();
-                        let instance = split_top_level(&for_type_annotation.text, ',')
+                        let instance = checker
+                            .instance_arguments(for_type_annotation, &mut variables)
                             .into_iter()
-                            .map(|text| {
-                                let written = TypeAnnotation {
-                                    text,
-                                    span: for_type_annotation.span,
-                                };
-                                let ty = checker
-                                    .parse_annotation_with_named_vars(&written, &mut variables);
-                                checker.resolve(&checker.normalize_constraint_type(ty))
-                            })
+                            .map(|ty| checker.resolve(&checker.normalize_constraint_type(ty)))
                             .collect();
                         methods
                             .entry((String::new(), method))
@@ -1540,13 +1623,26 @@ impl Dispatch<'_> {
 
     /// The function a name stands for that is a method of a type class.
     fn named(&self, expr: &Expr) -> Option<(usize, Expr)> {
-        let Expr::Identifier { name, .. } = expr else {
+        let (callee, explicit) = match expr {
+            Expr::Call { callee, .. } => (
+                &**callee,
+                Some(self.checker.explicit_obligation(expr)?.arguments),
+            ),
+            _ => (expr, None),
+        };
+        let Expr::Identifier { name, .. } = callee else {
             return None;
         };
-        if !self.checker.numeric.class_methods.contains(&key(expr)) {
+        if !self.checker.numeric.class_methods.contains(&key(callee)) {
             return None;
         }
-        self.find_instance(name, &self.checker.node_type(expr)?, expr.span())
+        let candidates = self.methods.get(&(String::new(), name.to_owned()))?;
+        let class = &candidates.first()?.instance.as_ref()?.0;
+        let args = explicit.or_else(|| {
+            self.checker
+                .class_arguments(class, name, &self.checker.node_type(callee)?)
+        })?;
+        self.find_instance(class, candidates, args, callee.span())
     }
 
     /// Whether `visit` would change `expr`.
@@ -1581,7 +1677,15 @@ impl Dispatch<'_> {
         if let Some((index, function)) = self.named(expr)
             && let Expr::DefDecl { name, .. } = &function
         {
-            *expr = identifier(name.clone(), expr.span());
+            if let Expr::Call {
+                callee, type_args, ..
+            } = expr
+            {
+                **callee = identifier(name.clone(), callee.span());
+                *type_args = Default::default();
+            } else {
+                *expr = identifier(name.clone(), expr.span());
+            }
             self.used.push((index, function));
             return;
         }
@@ -1605,11 +1709,13 @@ impl Dispatch<'_> {
 
     /// The instance method that `method` stands for as a function of the type
     /// `used`, once that says which instance it is.
-    fn find_instance(&self, method: &str, used: &Type, span: Span) -> Option<(usize, Expr)> {
-        let candidates = self.methods.get(&(String::new(), method.to_string()))?;
-        // The method belongs to one class.
-        let class = &candidates.first()?.instance.as_ref()?.0;
-        let arguments = self.checker.class_arguments(class, method, used)?;
+    fn find_instance(
+        &self,
+        class: &str,
+        candidates: &[Candidate],
+        arguments: Vec<Type>,
+        span: Span,
+    ) -> Option<(usize, Expr)> {
         if arguments
             .iter()
             .any(|argument| self.checker.is_open(argument))
@@ -1631,7 +1737,15 @@ impl Dispatch<'_> {
             .filter_map(|candidate| Some((candidate.instance.as_ref()?.1.clone(), candidate)))
             .filter(|(provided, _)| match_types(provided, &arguments).is_some())
             .collect();
-        let (_, candidate) = most_specific(&matching)?;
+        let (_, candidate) = if matching.len() > 1 {
+            let bound = Constraint::of_class(class, arguments);
+            let (selected, _) = self.checker.selected_instance(&bound, span)?;
+            matching.iter().find(|(head, _)| {
+                match_types(&selected, head).is_some() && match_types(head, &selected).is_some()
+            })?
+        } else {
+            most_specific(&matching)?
+        };
         Some((candidate.index, candidate.function.clone()))
     }
 }
@@ -2129,6 +2243,7 @@ impl Lowering<'_> {
                     answer = next;
                 }
                 call = Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(call),
                     arguments: now,
                     span,

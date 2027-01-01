@@ -15,11 +15,11 @@ export {
 
   // The value of a document, of the type that the place of the call asks for. One
   // that does not fit is a run-time error, as for `decode`.
-  def decodeToml(text: String): 'a where JsonForm<'a> = fromJson(tomlDocument(text))
+  def decodeToml<A, using JsonForm<A>>(text: String): A = fromJson(tomlDocument(text))
 
   // A document for a value, whose type has to be a record, a map or another that
   // has members.
-  def encodeToml(value: 'a): String where JsonForm<'a> = formatToml(toJson(value))
+  def encodeToml<A, using JsonForm<A>>(value: A): String = formatToml(toJson(value))
 }
 
 // ---------- reading ---------------------------------------------------------
@@ -44,7 +44,7 @@ val tomlByKey = 2
 
 def tomlNewTable(origin: Int): TomlNode = TomlTable(Array#new(1, Map#empty()), Array#new(1, origin))
 
-def tomlFail(input: TomlInput, message: String): 'a = {
+def tomlFail<A>(input: TomlInput, message: String): A = {
   val before = String#byteSlice(input.text, 0, input.place[0])
   val line = String#byteLastIndexOf(before, "\n") + 1
   val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1

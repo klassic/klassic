@@ -40,7 +40,7 @@ export record Certificate {
 // The value of tag `tag` in the bytes from `from` to `to`.
 export record DerItem { tag: Int; start: Int; from: Int; to: Int }
 
-def derFail(): 'a = __fail("the certificate is damaged")
+def derFail<A>(): A = __fail("the certificate is damaged")
 
 // The item at `at`, which must end by `end`.
 def derItem(bytes: Array<Byte>, at: Int, end: Int): DerItem = {

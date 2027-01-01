@@ -146,6 +146,7 @@ fn uncurry_recursive_functions(expr: &Expr) -> Option<Expr> {
             current = *callee;
         }
         *call = Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(root),
             arguments,
             span: call_span,
@@ -214,6 +215,7 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
         innermost = body;
     }
     let call = Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::Identifier {
             name: format!("{name}{UNCURRIED}"),
             span: *span,
@@ -334,6 +336,7 @@ fn annotate_start_values(
         let enclosing = own.as_deref().or(enclosing);
         expr.for_each_child_mut(&mut |child| visit(child, enclosing, types, declare));
         let Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,

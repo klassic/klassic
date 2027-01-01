@@ -6,8 +6,8 @@ import std.sorting.{sortArray, sortArrayBy}
 // `a[i] = v`, `push`, `pop`, `size`, `isEmpty` and `toList`.
 
 // A new array of `n` elements, `f(0)`, `f(1)` and so on.
-export def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
-  val made: Array<'a> = Array#empty()
+export def tabulate<A>(n: Int, f: (Int) => A): Array<A> = {
+  val made: Array<A> = Array#empty()
   mutable i = 0
   while(i < n) {
     made.push(f(i))
@@ -16,17 +16,17 @@ export def tabulate(n: Int, f: (Int) => 'a): Array<'a> = {
   made
 }
 
-def copyArray(a: Array<'a>): Array<'a> = tabulate(Array#size(a), (i) => a[i])
+def copyArray<A>(a: Array<A>): Array<A> = tabulate(Array#size(a), (i) => a[i])
 
 // Exchange two elements.
-export def swap(a: Array<'a>, i: Int, j: Int): Unit = {
+export def swap<A>(a: Array<A>, i: Int, j: Int): Unit = {
   val held = a[i]
   a[i] = a[j]
   a[j] = held
 }
 
 // Give every element the same value.
-export def fill(a: Array<'a>, value: 'a): Unit = {
+export def fill<A>(a: Array<A>, value: A): Unit = {
   mutable i = 0
   while(i < Array#size(a)) {
     a[i] = value
@@ -34,7 +34,7 @@ export def fill(a: Array<'a>, value: 'a): Unit = {
   }
 }
 
-def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
+def insertInto<A>(a: Array<A>, place: Int, value: A): Unit = {
   val size = Array#size(a)
   if(place < 0 || place > size) {
     __fail("array: there is no place #{place} to insert at in an array of #{size}")
@@ -48,7 +48,7 @@ def insertInto(a: Array<'a>, place: Int, value: 'a): Unit = {
   a[place] = value
 }
 
-def removeFrom(a: Array<'a>, place: Int): 'a = {
+def removeFrom<A>(a: Array<A>, place: Int): A = {
   val gone = a[place]
   mutable i = place + 1
   while(i < Array#size(a)) {
@@ -59,11 +59,11 @@ def removeFrom(a: Array<'a>, place: Int): 'a = {
   gone
 }
 
-def clearArray(a: Array<'a>): Unit = while(Array#size(a) > 0) {
+def clearArray<A>(a: Array<A>): Unit = while(Array#size(a) > 0) {
   a.pop()
 }
 
-def reverseArray(a: Array<'a>): Unit = {
+def reverseArray<A>(a: Array<A>): Unit = {
   mutable i = 0
   mutable j = Array#size(a) - 1
   while(i < j) {
@@ -73,15 +73,15 @@ def reverseArray(a: Array<'a>): Unit = {
   }
 }
 
-def foldArray(a: Array<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Array#toList(a))(init)(f)
+def foldArray<A, B>(a: Array<A>, init: B, f: (B, A) => B): B = foldLeft(Array#toList(a))(init)(f)
 
-def filterArray(a: Array<'a>, p: ('a) => Boolean): Array<'a> = {
-  val made: Array<'a> = Array#empty()
+def filterArray<A>(a: Array<A>, p: (A) => Boolean): Array<A> = {
+  val made: Array<A> = Array#empty()
   foreach(x in a) { if(p(x)) made.push(x) }
   made
 }
 
-def indexInArray(a: Array<'a>, value: 'a): Int = {
+def indexInArray<A>(a: Array<A>, value: A): Int = {
   mutable i = 0
   while(i < Array#size(a)) {
     if(a[i] == value) return i
@@ -92,7 +92,7 @@ def indexInArray(a: Array<'a>, value: 'a): Int = {
 
 def joinArray(a: Array<String>, separator: String): String = join(Array#toList(a), separator)
 
-def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
+def findInArray<A>(a: Array<A>, p: (A) => Boolean): Int = {
   mutable i = 0
   while(i < Array#size(a)) {
     if(p(Array#get(a, i))) return i
@@ -101,17 +101,17 @@ def findInArray(a: Array<'a>, p: ('a) => Boolean): Int = {
   -1
 }
 
-export extension <a>(this: List<a>) {
-  def toArray(): Array<a> = Array#fromList(this)
+export extension<A>(this: List<A>) {
+  def toArray(): Array<A> = Array#fromList(this)
 }
 
-export extension <a>(this: Array<a>) {
+export extension<A>(this: Array<A>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def copy() = copyArray(this)
   def swap(i: Int, j: Int) = swap(this, i, j)
-  def fill(value: a) = fill(this, value)
+  def fill(value: A) = fill(this, value)
   // Put `value` before the element at `place`; the size is the place at the end.
-  def insertAt(place: Int, value: a) = insertInto(this, place, value)
+  def insertAt(place: Int, value: A) = insertInto(this, place, value)
   // Take the element at `place` out, which is the result.
   def removeAt(place: Int) = removeFrom(this, place)
   def clear() = clearArray(this)
@@ -122,17 +122,17 @@ export extension <a>(this: Array<a>) {
   // A new array of the elements for which `p` holds.
   def filter(p) = filterArray(this, p)
   // The first place of `value`, or -1.
-  def indexOf(value: a): Int = indexInArray(this, value)
-  def contains(value: a): Boolean = indexInArray(this, value) >= 0
+  def indexOf(value: A): Int = indexInArray(this, value)
+  def contains(value: A): Boolean = indexInArray(this, value) >= 0
   // The index of the first element for which `p` holds, or -1 if there is none.
-  def findIndex(p: (a) => Boolean): Int = findInArray(this, p)
+  def findIndex(p: (A) => Boolean): Int = findInArray(this, p)
   // The first element for which `p` holds, or `null`.
-  def find(p: (a) => Boolean): a? = {
+  def find(p: (A) => Boolean): A? = {
     val i = findInArray(this, p)
     if(i < 0) null else this[i]
   }
-  def any(p: (a) => Boolean): Boolean = findInArray(this, p) >= 0
-  def all(p: (a) => Boolean): Boolean = findInArray(this, (x) => !p(x)) < 0
+  def any(p: (A) => Boolean): Boolean = findInArray(this, p) >= 0
+  def all(p: (A) => Boolean): Boolean = findInArray(this, (x) => !p(x)) < 0
   // Sort in place by `before(x, y)`, or by the value `key(x)`, ascending. The
   // key of each element is computed once.
   def sortWith(before) = sortArray(this, before)

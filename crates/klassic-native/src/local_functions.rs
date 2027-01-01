@@ -303,6 +303,7 @@ fn replace_calls(expr: &mut Expr, wanted: &str, function: &Expr) -> bool {
     let mut changed = false;
     expr.for_each_child_mut(&mut |child| changed |= replace_calls(child, wanted, function));
     let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,
@@ -410,6 +411,7 @@ fn rewrite_uses(expr: &mut Expr, locals: &Locals, passed: &BTreeSet<String>) {
         span,
     };
     let call = |callee: &str, arguments, span| Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(read(&callee.to_string(), span)),
         arguments,
         span,

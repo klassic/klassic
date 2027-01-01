@@ -38,7 +38,7 @@ export record Mail {
 // `offers` holds what the server can do, in capital letters.
 export record Mailer { net: Array<Connection>; host: String; offers: Array<String> }
 
-def mailFail(what: String): 'a = __fail("mail: " + what)
+def mailFail<A>(what: String): A = __fail("mail: " + what)
 
 def mailSlice(text: String, from: Int, to: Int): String = String#byteSlice(text, from, to)
 
@@ -375,6 +375,6 @@ export def sendMail(url: String, message: Mail, roots: String = ""): Unit = {
   mailer.send(message) cleanup mailer.close()
 }
 
-export instance Disposable<Mailer> where {
+export instance Disposable<Mailer> {
   def dispose(value: Mailer): Unit = value.close()
 }

@@ -6,38 +6,38 @@
 // `std.*` module and is imported (`import std.list.{range, filter}`).
 
 // Scope-bound resources use the same evidence as an explicit dispose(x).
-typeclass Disposable<'a> where {
-  dispose: ('a) => Unit
+typeclass Disposable<A> {
+  def dispose(value: A): Unit
 }
 
 // Option/Maybe ADT. Lives in the prelude so `Some(v)` / `None` need no
 // import; the helpers and extension methods are in `std.option`.
-enum Option<a> {
-  case Some(value: a)
+enum Option<A> {
+  case Some(value: A)
   case None
 }
 
 // What can fail answers one of these; `std.result` has the helpers for it.
-enum Result<a, e> {
-  case Ok(value: a)
-  case Err(message: e)
+enum Result<A, E> {
+  case Ok(value: A)
+  case Err(message: E)
 }
 
 // Mutable arrays. The compiler makes their values and gives them a
 // representation of their own; `a[i]` is `Array#get(a, i)`, and `a[i] = v`
 // is `Array#set(a, i, v)`.
-enum Array<a> { case __Array(_elements: a) }
-extension <a>(this: Array<a>) {
+enum Array<A> { case __Array(_elements: A) }
+extension<A>(this: Array<A>) {
   def size() = Array#size(this)
   def isEmpty() = Array#size(this) == 0
-  def push(value: a) = Array#push(this, value)
+  def push(value: A) = Array#push(this, value)
   def pop() = Array#pop(this)
   def toList() = Array#toList(this)
 }
 
 // Tuples: `(a, b)` is `__Tuple2(a, b)`, in types and patterns too.
-enum __Tuple2<a, b> { case __Tuple2(_1: a, _2: b) }
-enum __Tuple3<a, b, c> { case __Tuple3(_1: a, _2: b, _3: c) }
-enum __Tuple4<a, b, c, d> { case __Tuple4(_1: a, _2: b, _3: c, _4: d) }
-enum __Tuple5<a, b, c, d, e> { case __Tuple5(_1: a, _2: b, _3: c, _4: d, _5: e) }
-enum __Tuple6<a, b, c, d, e, f> { case __Tuple6(_1: a, _2: b, _3: c, _4: d, _5: e, _6: f) }
+enum __Tuple2<A, B> { case __Tuple2(_1: A, _2: B) }
+enum __Tuple3<A, B, C> { case __Tuple3(_1: A, _2: B, _3: C) }
+enum __Tuple4<A, B, C, D> { case __Tuple4(_1: A, _2: B, _3: C, _4: D) }
+enum __Tuple5<A, B, C, D, E> { case __Tuple5(_1: A, _2: B, _3: C, _4: D, _5: E) }
+enum __Tuple6<A, B, C, D, E, F> { case __Tuple6(_1: A, _2: B, _3: C, _4: D, _5: E, _6: F) }

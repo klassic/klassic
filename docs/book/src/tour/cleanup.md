@@ -37,13 +37,13 @@ open a file.
 
 ## Other resources
 
-The prelude defines `typeclass Disposable<'a> where { dispose: ('a) => Unit }`.
+The prelude defines `typeclass Disposable<A> { def dispose(value: A): Unit }`.
 Both forms require a unique instance. You can omit the binding in a
 `using` block when the body needs no name for the value.
 
 ```klassic
 record Trace { name: String }
-instance Disposable<Trace> where {
+instance Disposable<Trace> {
   def dispose(item: Trace): Unit = println("close " + item.name)
 }
 
@@ -69,7 +69,7 @@ alone do not provide an instance. Export the instance for use across modules.
 For generic code, write the constraint on the function.
 
 ```klassic
-def finish<'a>(item: 'a): Unit where Disposable<'a> = {
+def finish<A, using Disposable<A>>(item: A): Unit = {
   auto owned = item
   ()
 }

@@ -473,10 +473,12 @@ pub(crate) fn map_children(expr: Expr, f: &mut impl FnMut(Expr) -> Expr) -> Expr
             span,
         },
         Expr::Call {
+            type_args,
             callee,
             arguments,
             span,
         } => Expr::Call {
+            type_args,
             callee: Box::new(f(*callee)),
             arguments: arguments.into_iter().map(&mut *f).collect(),
             span,

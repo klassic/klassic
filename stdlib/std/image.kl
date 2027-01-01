@@ -22,7 +22,7 @@ export {
   record Pixel { red: Int; green: Int; blue: Int; alpha: Int }
 }
 
-def imageFail(what: String): 'a = __fail("the image " + what)
+def imageFail<A>(what: String): A = __fail("the image " + what)
 
 def imageRoom(width: Int, height: Int): Array<Byte> = {
   if(width < 1 || height < 1) __fail("an image cannot be #{width} by #{height} pixels")
@@ -715,7 +715,7 @@ export {
   record JpegBits { bytes: Array<Byte>; state: Array<Long> }
 }
 
-def jpegDamaged(what: String): 'a = imageFail("is damaged: " + what)
+def jpegDamaged<A>(what: String): A = imageFail("is damaged: " + what)
 
 def jpegFill(bits: JpegBits): Unit = {
   val bytes = bits.bytes

@@ -6,7 +6,7 @@ val netLayerBytes: Int = 20000
 
 // ---------- memory ------------------------------------------------------------
 
-def netFail(what: String, result: Long): 'a = __fail("#{what}: #{netSystemReason(int(0L - result))}")
+def netFail<A>(what: String, result: Long): A = __fail("#{what}: #{netSystemReason(int(0L - result))}")
 
 export {
   // Memory of `bytes` zeros. What allocates it releases it.
@@ -883,14 +883,14 @@ export extension (this: Datagram) {
   def bytes(): Array<Byte> = bytesOf(this.text)
 }
 
-export instance Disposable<Listener> where {
+export instance Disposable<Listener> {
   def dispose(value: Listener): Unit = value.close()
 }
 
-export instance Disposable<Connection> where {
+export instance Disposable<Connection> {
   def dispose(value: Connection): Unit = value.close()
 }
 
-export instance Disposable<UdpSocket> where {
+export instance Disposable<UdpSocket> {
   def dispose(value: UdpSocket): Unit = value.close()
 }

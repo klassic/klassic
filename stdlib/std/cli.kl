@@ -85,7 +85,7 @@ export {
   def command(name: String, help: String = "", version: String = ""): CliCommand = CliCommand { name; help; version; options = []; places = []; commands = []; action = [] }
 }
 
-def cliAdd(xs: List<'a>, x: 'a): List<'a> = xs + [x]
+def cliAdd<A>(xs: List<A>, x: A): List<A> = xs + [x]
 
 def cliSpaces(count: Int): String = "".padStart(count, " ")
 
@@ -306,7 +306,7 @@ def cliCheckName(c: CliCommand, name: String, short: String): Unit = {
   foreach(a in c.places) if(a.name == name) __fail("two parts of `#{c.name}` are called `#{name}`")
 }
 
-def cliStop(text: String, code: Int): 'a = {
+def cliStop<A>(text: String, code: Int): A = {
   if(code == 0) print(text) else printlnError(text)
   Process#exit(code)
   __fail(text)

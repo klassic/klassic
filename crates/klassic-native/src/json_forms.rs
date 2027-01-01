@@ -436,7 +436,7 @@ fn instance(shape: &Shape, names: &Names) -> String {
     let variables: Vec<String> = shape
         .type_params
         .iter()
-        .map(|param| format!("'{param}"))
+        .map(|param| param.trim_start_matches('\'').to_string())
         .collect();
     let mut whole = shape.name.to_owned();
     if shape.is_record {
@@ -449,7 +449,7 @@ fn instance(shape: &Shape, names: &Names) -> String {
             .iter()
             .map(|variable| format!("{class}<{variable}>"))
             .collect();
-        needs = format!(" {}", each.join(", "));
+        needs = format!("<{}, using {}>", variables.join(", "), each.join(", "));
     }
     let read = |fields: &[Field]| -> String {
         let read: Vec<String> = fields
@@ -502,7 +502,7 @@ fn instance(shape: &Shape, names: &Names) -> String {
         String::new()
     };
     format!(
-        "{again}instance {class}<{whole}> where{needs} {{\n  \
+        "{again}instance{needs} {class}<{whole}> {{\n  \
          def {to_json}(value: {whole}): {json} = {to}\n  \
          def {read_json}(json: {json}, place: List<String>): {whole} = {from}\n}}\n"
     )

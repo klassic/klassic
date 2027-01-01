@@ -39,11 +39,7 @@ pub(super) fn freeze(mut scheme: StoredType) -> StoredType {
         }
     }
     for bound in &mut scheme.constraints {
-        bound.arguments = bound
-            .arguments
-            .iter()
-            .map(|ty| rewrite_var_ids(ty, &types, &rows))
-            .collect();
+        *bound = bound.map_types(|ty| rewrite_var_ids(ty, &types, &rows));
         // The use site supplies the diagnostic range in a client.
         bound.origin = None;
     }
@@ -199,7 +195,7 @@ impl ModuleTypes {
             if let Some(b) = checker.lookup(name) {
                 let mut constraints = b.constraints.clone();
                 for c in &mut constraints {
-                    c.arguments = c.arguments.iter().map(|t| checker.resolve(t)).collect();
+                    *c = checker.resolve_constraint(c);
                 }
                 api.bindings.insert(
                     klassic_syntax::written_name(name.strip_prefix(prefix).unwrap_or(name))
@@ -221,15 +217,7 @@ impl ModuleTypes {
                 instance += 1;
                 if visible(item.span()) && info.private_to.is_none() {
                     let mut info = info.clone();
-                    let mut bounds = vec![info.provided];
-                    bounds.append(&mut info.requirements);
-                    info.requirements = freeze(StoredType {
-                        ty: Type::Unit,
-                        generalized_vars: vec![],
-                        constraints: bounds,
-                    })
-                    .constraints;
-                    info.provided = info.requirements.remove(0);
+                    info.freeze_variables();
                     api.instances.push(info);
                 }
                 continue;
@@ -291,5 +279,28 @@ impl ModuleTypes {
             }
         }
         Ok(api)
+    }
+}
+
+impl InstanceInfo {
+    /// The head, conditions and associated definitions share a single
+    /// variable namespace. Number them together, including phantom binders.
+    pub(super) fn freeze_variables(&mut self) {
+        let mut constraints = vec![self.provided.clone()];
+        constraints.append(&mut self.requirements);
+        for (name, ty) in &self.associated_types {
+            constraints.push(Constraint::of_class(name, vec![ty.clone()]));
+        }
+        let mut frozen = freeze(StoredType {
+            ty: Type::Unit,
+            generalized_vars: vec![],
+            constraints,
+        })
+        .constraints;
+        for (_, ty) in self.associated_types.iter_mut().rev() {
+            *ty = frozen.pop().unwrap().arguments.remove(0);
+        }
+        self.provided = frozen.remove(0);
+        self.requirements = frozen;
     }
 }

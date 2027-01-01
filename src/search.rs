@@ -480,10 +480,10 @@ mod tests {
     fn questions_find_what_is_meant() {
         let cases = [
             ("current date", "std.date: def today("),
-            ("unique elements", "std.list: def distinct("),
+            ("unique elements", "std.list: def distinct<A>("),
             ("read lines of a file", "std.file: def readLines("),
             ("parse int", "method of String: def parseInt("),
-            ("sort by", "std.list: def sortBy("),
+            ("sort by", "std.list: def sortBy<A, Key>("),
             ("random number", "std.random"),
             ("http server", "std.http: def serve("),
             ("mutex", "std.concurrent: def lock("),

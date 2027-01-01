@@ -800,6 +800,11 @@ fn hover(context: &Context, document: &Document, params: &Json) -> Option<Json> 
                 ""
             };
             match (ty, declared) {
+                (_, Some(item))
+                    if is_function(item.name.kind) && heading(item).contains(", using ") =>
+                {
+                    code(&heading(item))
+                }
                 (Some(ty), _) => code(&format!("{keyword}{}: {ty}", word.text)),
                 (None, Some(declared)) => code(&heading(declared)),
                 (None, None) => return None,
@@ -1136,6 +1141,25 @@ fn enclosing_call(text: &str) -> Option<Call> {
         text[..*at].trim_end_matches(' ')
     } else {
         &text[..*at]
+    };
+    let callee = if callee.ends_with('>') {
+        let mut depth = 0usize;
+        let start = callee.char_indices().rev().find_map(|(i, ch)| {
+            match ch {
+                '>' if !callee[..i].ends_with(['=', '-']) => depth += 1,
+                '<' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+            None
+        })?;
+        &callee[..start]
+    } else {
+        callee
     };
     let name = callee.len() - callee.trim_end_matches(is_name).len();
     // `if(`, `foreach(` and `def f(` are no calls.
@@ -1517,6 +1541,13 @@ mod tests {
 
     use super::{offset_in_line, path_of, position, uri_of};
     use crate::json::Json;
+
+    #[test]
+    fn explicit_generic_call_help() {
+        let call = super::enclosing_call("convert<List<Int>, String>(42, ").unwrap();
+        assert_eq!(call.callee, "convert".len());
+        assert_eq!(call.argument, 1);
+    }
 
     #[test]
     fn positions_count_utf16_units() {

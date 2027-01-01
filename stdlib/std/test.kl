@@ -9,19 +9,19 @@ import std.result.{attempt}
 export {
   // The two values have to be equal. Of texts with several lines the message has only
   // what differs.
-  def assertEquals(a: 'a, b: 'a): Unit = if(a != b) {
+  def assertEquals<A>(a: A, b: A): Unit = if(a != b) {
     val one = toString(a)
     val other = toString(b)
     __fail(if(one.contains("\n") || other.contains("\n")) "the texts differ\n" + unifiedDiff(one + "\n", other + "\n", "first", "second").trim() else one + " is not " + other)
   }
 
-  def assertNotEquals(a: 'a, b: 'a): Unit = if(a == b) __fail("both are " + toString(a))
+  def assertNotEquals<A>(a: A, b: A): Unit = if(a == b) __fail("both are " + toString(a))
 
   // For numbers that calculations bring only near to each other.
   def assertNear(a: Double, b: Double, within: Double = 1.0e-9): Unit = if(!(a - b <= within && b - a <= within)) __fail(toString(a) + " is not within " + toString(within) + " of " + toString(b))
 
   // `body` has to stop with a run-time error, whose message is the answer.
-  def assertFails(body: () => 'a): String = attempt(body) match {
+  def assertFails<A>(body: () => A): String = attempt(body) match {
     case Err(message) => message
     case Ok(value) => __fail("no error, but the value " + toString(value))
   }

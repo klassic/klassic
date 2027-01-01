@@ -8,7 +8,7 @@ import std.compress.{huffmanLengths}
 //   val small = zstd(bytes)
 //   val again = unzstd(small)
 
-def zstdFail(what: String): 'a = __fail("the compressed data is damaged: #{what}")
+def zstdFail<A>(what: String): A = __fail("the compressed data is damaged: #{what}")
 
 // ---------- tables of the format -----------------------------------------------
 

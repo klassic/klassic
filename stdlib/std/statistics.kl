@@ -90,15 +90,15 @@ export {
 }
 
 // The values that come up most often, in the order in which they come up first.
-export def modes(xs: List<'a>): List<'a> = {
-  mutable counts: Map<'a, Int> = %[]
+export def modes<A>(xs: List<A>): List<A> = {
+  mutable counts: Map<A, Int> = %[]
   mutable most = 0
   foreach(x in xs) {
     val n = 1 + (if(Map#containsKey(counts, x)) counts[x] else 0)
     counts = Map#put(counts, x, n)
     if(n > most) most = n
   }
-  val found: Array<'a> = Array#empty()
+  val found: Array<A> = Array#empty()
   foreach(x in xs) if(counts[x] == most) {
     found.push(x)
     counts = Map#put(counts, x, 0)

@@ -353,7 +353,7 @@ export extension (this: BodyReader) {
 }
 
 // Send a request and have `use` read the answer.
-def httpExchangeStream(c: Connection, state: Array<Int>, method: String, url: HttpUrl, headers: Map<String, String>, body: String, write: ((BodyWriter) => Unit)?, use: (Response, BodyReader) => 'a): 'a = {
+def httpExchangeStream<A>(c: Connection, state: Array<Int>, method: String, url: HttpUrl, headers: Map<String, String>, body: String, write: ((BodyWriter) => Unit)?, use: (Response, BodyReader) => A): A = {
   httpWriteRequest(c, state, method, url, headers, body, write)
   val answer = httpReadAnswer(c, state, method)
   val over = Array#new(1, 0)
@@ -411,7 +411,7 @@ export def request(method: String, url: String, headers: Map<String, String> = %
 // the status and the headers, but an empty `body`, the second gives the body piece by
 // piece. The connection is closed when `use` is done, whether it has read all or not. `write`
 // writes the body of the request in the same way.
-export def requestStream(method: String, url: String, use: (Response, BodyReader) => 'a, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((BodyWriter) => Unit)? = null): 'a = {
+export def requestStream<A>(method: String, url: String, use: (Response, BodyReader) => A, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((BodyWriter) => Unit)? = null): A = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
   val c = httpConnect(target, timeout)
@@ -509,10 +509,10 @@ def httpGet(url: String, headers: Map<String, String>, send: (String, Map<String
 }
 
 // The same for an answer that `use` reads while it arrives.
-export def getStream(url: String, use: (Response, BodyReader) => 'a, headers: Map<String, String> = %[], timeout: Int = 30000): 'a =
+export def getStream<A>(url: String, use: (Response, BodyReader) => A, headers: Map<String, String> = %[], timeout: Int = 30000): A =
   httpGetStream(url, use, headers, (at, given, sent) => requestStream("GET", at, given, sent, timeout = timeout))
 
-def httpGetStream(url: String, use: (Response, BodyReader) => 'a, headers: Map<String, String>, send: (String, (Response, BodyReader) => Result<'a, String>, Map<String, String>) => Result<'a, String>): 'a = {
+def httpGetStream<A>(url: String, use: (Response, BodyReader) => A, headers: Map<String, String>, send: (String, (Response, BodyReader) => Result<A, String>, Map<String, String>) => Result<A, String>): A = {
   mutable at = url
   mutable left = 10
   mutable sent = headers
@@ -735,7 +735,7 @@ val httpTwoOwn: List<String> = ["connection", "keep-alive", "proxy-connection", 
 
 // Send a request over a connection that speaks HTTP/2, and have `use` read the answer. `state[1]` becomes 1 once
 // the server may have done something for it.
-def httpShare(client: Http2Client, state: Array<Int>, method: String, url: HttpUrl, headers: Map<String, String>, body: String, write: ((BodyWriter) => Unit)?, timeout: Int, use: (Response, BodyReader) => 'a): 'a = {
+def httpShare<A>(client: Http2Client, state: Array<Int>, method: String, url: HttpUrl, headers: Map<String, String>, body: String, write: ((BodyWriter) => Unit)?, timeout: Int, use: (Response, BodyReader) => A): A = {
   val host = if(contains(url.host, ":")) "[" + url.host + "]" else url.host
   mutable authority = if(url.port == (if(url.secure) 443 else 80)) host else "#{host}:#{url.port}"
   val others: Array<(String, String)> = Array#empty()
@@ -819,7 +819,7 @@ def httpTakeShared(s: Session, server: String): SharedConnection? = {
 
 // Have `exchange` send a request and read the answer over a connection of the session, or `share` over one
 // that speaks HTTP/2.
-def httpSendBy(s: Session, method: String, url: String, given: Map<String, String>, timeout: Int, exchange: (Connection, Array<Int>, HttpUrl, Map<String, String>) => 'a, share: (Http2Client, Array<Int>, HttpUrl, Map<String, String>) => 'a): 'a = {
+def httpSendBy<A>(s: Session, method: String, url: String, given: Map<String, String>, timeout: Int, exchange: (Connection, Array<Int>, HttpUrl, Map<String, String>) => A, share: (Http2Client, Array<Int>, HttpUrl, Map<String, String>) => A): A = {
   if(!httpIsToken(method)) __fail("`#{method}` is not a method")
   val target = httpUrl(url)
   val cookies = if(httpHas(given, "cookie")) "" else httpCookies(s, target)
@@ -883,7 +883,7 @@ export extension (this: Session) {
   def post(url: String, body: String, contentType: String = "application/json"): Response =
     httpSend(this, "POST", url, %["Content-Type": contentType], body, 30000)
 
-  def requestStream(method: String, url: String, use: (Response, BodyReader) => 'a, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((BodyWriter) => Unit)? = null): 'a =
+  def requestStream<A>(method: String, url: String, use: (Response, BodyReader) => A, headers: Map<String, String> = %[], body: String = "", timeout: Int = 30000, write: ((BodyWriter) => Unit)? = null): A =
     httpSendBy(this, method, url, headers, timeout, (c, state, target, sent) =>
       httpExchangeStream(c, state, method, target, sent, body, write, (answer, reader) => {
         httpKeep(this, target, answer.headers)
@@ -894,7 +894,7 @@ export extension (this: Session) {
           use(answer, reader)
     }))
 
-  def getStream(url: String, use: (Response, BodyReader) => 'a, headers: Map<String, String> = %[], timeout: Int = 30000): 'a =
+  def getStream<A>(url: String, use: (Response, BodyReader) => A, headers: Map<String, String> = %[], timeout: Int = 30000): A =
     httpGetStream(url, use, headers, (at, given, sent) => this.requestStream("GET", at, given, sent, timeout = timeout))
 
   // The cookies that a request for `url` would take along.
@@ -1635,6 +1635,6 @@ export extension (this: Response) {
   def withHeader(name: String, value: String): Response = this.copy(headers = Map#put(this.headers, name, value))
 }
 
-export instance Disposable<Session> where {
+export instance Disposable<Session> {
   def dispose(value: Session): Unit = value.close()
 }

@@ -240,6 +240,6 @@ export extension (this: ChildProcess) {
   def kill(): Unit = if(childRuns(this)) __childStop(this.process, 9L)
 }
 
-export instance Disposable<ChildProcess> where {
+export instance Disposable<ChildProcess> {
   def dispose(value: ChildProcess): Unit = value.close()
 }

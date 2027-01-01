@@ -49,7 +49,7 @@ def dnsQuestion(id: Int, name: String, kind: Int): Array<Byte> = {
 // Reads numbers and names of `bytes` from `at[0]` on.
 export record DnsReader { bytes: Array<Byte>; at: Array<Int> }
 
-def dnsCut(): 'a = dnsFail("the answer of the server ends too early")
+def dnsCut<A>(): A = dnsFail("the answer of the server ends too early")
 
 def dnsByte(r: DnsReader): Int = {
   val at = r.at[0]

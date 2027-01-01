@@ -116,6 +116,7 @@ impl Parser {
             unreachable!()
         };
         let dispose = Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(Expr::Identifier {
                 name: "dispose".into(),
                 span: at,

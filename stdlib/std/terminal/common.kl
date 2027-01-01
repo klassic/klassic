@@ -307,7 +307,7 @@ export extension (this: Progress) {
 }
 
 // `f` for each of `items`, with the progress shown.
-export def eachWithProgress(items: List<'a>, f: ('a) => Unit, label: String = ""): Unit = {
+export def eachWithProgress<A>(items: List<A>, f: (A) => Unit, label: String = ""): Unit = {
   val p = progress(long(size(items)), label)
   foreach(item in items) {
     f(item)

@@ -108,6 +108,7 @@ impl TypeChecker {
     /// `used`, used at `span`.
     pub(super) fn require_member(&mut self, receiver: Type, name: &str, used: Type, span: Span) {
         self.inferred_constraints.push(Constraint {
+            equalities: Vec::new(),
             class_name: format!(".{name}"),
             arguments: vec![receiver, used],
             origin: Some(Origin {

@@ -59,7 +59,7 @@ def metricIsName(text: String, colons: Boolean): Boolean = {
   n > 0
 }
 
-def metricFail(metric: Metric, what: String): 'a = __fail("the metric `#{metric.name}` #{what}")
+def metricFail<A>(metric: Metric, what: String): A = __fail("the metric `#{metric.name}` #{what}")
 
 def metricAdd(all: Metrics, name: String, help: String, kind: String, labels: List<String>, bounds: Array<Double>, read: Array<() => Double>): Metric = {
   if(!metricIsName(name, true)) __fail("`#{name}` is no name for a metric: it has letters, digits, `_` and `:`")

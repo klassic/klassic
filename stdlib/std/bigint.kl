@@ -696,7 +696,7 @@ export extension (this: BigInt) {
 }
 
 // In JSON such a number is text, since most programs read numbers as `Double`s.
-export instance JsonForm<BigInt> where {
+export instance JsonForm<BigInt> {
   def toJson(value: BigInt): Json = JStr(value.toString())
   def readJson(json: Json, place: List<String>): BigInt = json match {
     case JStr(text) if isBigInt(text) => parseBigInt(text)

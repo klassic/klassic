@@ -190,7 +190,7 @@ def guiBefore(id: Int, column: Int): Int = (if(column == 0 && guiCheckable[id]) 
 
 // ---- rows that go or move, with all that is kept about them
 
-def guiTakeAt<a>(all: Array<a>, place: Int): Unit = if(place < all.size()) {
+def guiTakeAt<A>(all: Array<A>, place: Int): Unit = if(place < all.size()) {
   mutable at = place
   while(at < all.size() - 1) {
     all[at] = all[at + 1]

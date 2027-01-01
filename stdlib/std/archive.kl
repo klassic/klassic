@@ -36,7 +36,7 @@ export {
   }
 }
 
-def archiveDamaged(): 'a = __fail("the archive is damaged")
+def archiveDamaged<A>(): A = __fail("the archive is damaged")
 
 // ---------- directories -----------------------------------------------------
 
@@ -153,7 +153,7 @@ def archiveWithoutSlash(name: String): String = {
   String#byteSlice(name, 0, end)
 }
 
-def archiveTooLarge(most: Int): 'a = __fail("the archive holds more than #{most} bytes")
+def archiveTooLarge<A>(most: Int): A = __fail("the archive holds more than #{most} bytes")
 
 // ---------- zip -------------------------------------------------------------
 

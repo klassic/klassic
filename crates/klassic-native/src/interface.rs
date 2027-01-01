@@ -3,6 +3,7 @@
 use klassic_syntax::{DefDetails, Expr, TypeAnnotation, TypeClassConstraint};
 
 type Parameters = Vec<(String, Option<String>)>;
+type Method = (String, Vec<String>, Constraints, String);
 type Constraints = Vec<(String, Vec<String>)>;
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -24,11 +25,23 @@ pub enum Declaration {
         Option<String>,
     ),
     Value(String, bool, Option<String>),
-    Record(String, Vec<String>, Vec<(String, String, bool)>),
-    Enum(String, Vec<String>, Vec<(String, Parameters)>),
+    Record(
+        String,
+        Vec<String>,
+        Constraints,
+        Vec<(String, String, bool)>,
+    ),
+    Enum(String, Vec<String>, Constraints, Vec<(String, Parameters)>),
     Alias(String, Vec<String>, String),
-    Class(String, Vec<String>, Vec<(String, String)>),
-    Instance(String, String, Constraints, Vec<Declaration>),
+    Class(String, Vec<String>, Constraints, Vec<String>, Vec<Method>),
+    Instance(
+        String,
+        Vec<String>,
+        String,
+        Constraints,
+        Vec<(String, String)>,
+        Vec<Declaration>,
+    ),
     Extension(String, Vec<String>, Vec<Declaration>),
     Proof(String, Parameters),
 }
@@ -54,7 +67,15 @@ fn constraints(items: &[TypeClassConstraint]) -> Constraints {
         .map(|item| {
             (
                 item.class_name.clone(),
-                item.arguments.iter().map(|a| a.text.clone()).collect(),
+                item.arguments
+                    .iter()
+                    .map(|a| a.text.clone())
+                    .chain(
+                        item.equalities
+                            .iter()
+                            .map(|(name, ty)| format!("{name} = {}", ty.text)),
+                    )
+                    .collect(),
             )
         })
         .collect()
@@ -110,6 +131,7 @@ fn signature(item: &Expr) -> Option<Declaration> {
         } => Record(
             name.clone(),
             type_params.to_vec(),
+            constraints(type_params.constraints()),
             fields
                 .iter()
                 .map(|f| (f.name.clone(), f.declared.clone(), f.default.is_some()))
@@ -123,6 +145,7 @@ fn signature(item: &Expr) -> Option<Declaration> {
         } => Enum(
             name.clone(),
             type_params.to_vec(),
+            constraints(type_params.constraints()),
             variants
                 .iter()
                 .map(|v| {
@@ -150,9 +173,18 @@ fn signature(item: &Expr) -> Option<Declaration> {
         } => Class(
             name.clone(),
             type_params.to_vec(),
+            constraints(type_params.constraints()),
+            type_params.associated_types().to_vec(),
             methods
                 .iter()
-                .map(|m| (m.name.clone(), m.annotation.text.clone()))
+                .map(|m| {
+                    (
+                        m.name.clone(),
+                        m.type_params.clone(),
+                        constraints(&m.constraints),
+                        m.annotation.text.clone(),
+                    )
+                })
                 .collect(),
         ),
         Expr::InstanceDeclaration {
@@ -163,8 +195,14 @@ fn signature(item: &Expr) -> Option<Declaration> {
             ..
         } => Instance(
             class_name.to_string(),
+            for_type_annotation.type_params.clone(),
             for_type_annotation.annotation.text.clone(),
             constraints(rules),
+            for_type_annotation
+                .associated_types
+                .iter()
+                .map(|(name, ty)| (name.clone(), ty.text.clone()))
+                .collect(),
             methods.iter().filter_map(signature).collect(),
         ),
         Expr::ExtensionDeclaration {
@@ -194,6 +232,7 @@ fn signature(item: &Expr) -> Option<Declaration> {
 }
 
 impl Interface {
+    pub(crate) const VERSION: u32 = 3;
     fn layouts(&self) -> impl Iterator<Item = &Declaration> {
         self.exports
             .iter()
@@ -231,7 +270,7 @@ impl Interface {
             .filter_map(signature)
             .collect();
         Self {
-            version: 1,
+            version: Self::VERSION,
             path: path.to_owned(),
             members,
             exports,
@@ -278,6 +317,44 @@ mod module_type_tests {
     fn encode(s: &str, dependencies: &[&ModuleTypes]) -> Vec<u8> {
         let api = ModuleTypes::check(&ast(s), dependencies).unwrap();
         postcard::to_allocvec(&api).unwrap()
+    }
+
+    #[test]
+    fn projections_and_generic_heads_survive_the_public_prefix() {
+        let decode = |bytes: &[u8]| postcard::from_bytes::<ModuleTypes>(bytes).unwrap();
+        let classes = decode(&encode(
+            "module traits\nexport typeclass Unpack<Container> { type Item; def unpack(x: Container): Item }",
+            &[],
+        ));
+        let provider = decode(&encode(
+            "module provider\nimport traits\nexport instance<A> Unpack<List<A>> { type Item = A; def unpack(x: List<A>): A = head(x) }",
+            &[&classes],
+        ));
+        let relay = decode(&encode(
+            "module relay\nimport traits\nexport def first<C, using Unpack<C>>(xs:C): Unpack<C>.Item = unpack(xs)\nexport def intOnly<C, using Unpack<C, Item = Int>>(xs:C): Int = unpack(xs)",
+            &[&classes],
+        ));
+        let client = |value: &str| {
+            ModuleTypes::check_client(
+                &ast(&format!(
+                    "import traits\nimport relay\nimport provider\nfirst({value})"
+                )),
+                &[&relay, &provider, &classes],
+            )
+        };
+        assert_eq!(client("[42]").unwrap(), "Int");
+        assert_eq!(client("[true]").unwrap(), "Boolean");
+        assert!(client("1").unwrap_err().message.contains("Unpack"));
+        let int_only = |value: &str| {
+            ModuleTypes::check_client(
+                &ast(&format!(
+                    "import traits\nimport relay\nimport provider\nintOnly({value})"
+                )),
+                &[&relay, &provider, &classes],
+            )
+        };
+        assert_eq!(int_only("[7]").unwrap(), "Int");
+        assert!(int_only("[true]").unwrap_err().message.contains("Item"));
     }
 
     #[test]

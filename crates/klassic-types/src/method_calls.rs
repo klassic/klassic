@@ -173,6 +173,7 @@ fn arrange(expr: &mut Expr, calls: &MethodCalls, base: usize) {
         return;
     };
     let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,
@@ -198,6 +199,7 @@ fn arrange(expr: &mut Expr, calls: &MethodCalls, base: usize) {
     let (declarations, placed) =
         signature.place_at(std::mem::take(arguments), sources, local_end, |position| {
             Expr::Call {
+                type_args: Default::default(),
                 callee: Box::new(Expr::FieldAccess {
                     target: Box::new(receiver.clone()),
                     field: default_name(field, position),

@@ -1,6 +1,6 @@
 record LogHandle { name: String }
 
-instance Disposable<LogHandle> where {
+instance Disposable<LogHandle> {
   def dispose(handle: LogHandle): Unit = println("released " + handle.name)
 }
 

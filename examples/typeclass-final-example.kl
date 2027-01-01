@@ -1,46 +1,46 @@
-// Complete Type Class Example with Dictionary Passing
-// This shows what the user writes and what it transforms to
+// Type classes and an equivalent hand-written dictionary
+// Klassic resolves instances statically. The second example passes functions explicitly.
 
 // ===== USER CODE =====
 
 // Type class declaration
-typeclass Show<'a> where {
-  show: ('a) => String;
+typeclass Show<A> {
+  def show(value: A): String;
 }
 
-typeclass Eq<'a> where {
-  equals: ('a, 'a) => Boolean;
+typeclass Eq<A> {
+  def equals(left: A, right: A): Boolean;
 }
 
 // Instance declarations
-instance Show<Int> where {
+instance Show<Int> {
   def show(x: Int): String = "Int(" + x + ")"
 }
 
-instance Show<String> where {
+instance Show<String> {
   def show(x: String): String = "String(\"" + x + "\")"
 }
 
-instance Show<List<'a>> where Show<'a> {
-  def show(xs: List<'a>): String = {
+instance<A, using Show<A>> Show<List<A>> {
+  def show(xs: List<A>): String = {
     "[" + map(xs, (x) => show(x)).join(", ") + "]"
   }
 }
 
-instance Eq<Int> where {
+instance Eq<Int> {
   def equals(x: Int, y: Int): Boolean = x == y
 }
 
-instance Eq<String> where {
+instance Eq<String> {
   def equals(x: String, y: String): Boolean = x == y
 }
 
 // Functions using type classes
-def display<'a>(x: 'a): Unit where Show<'a> = {
+def display<A, using Show<A>>(x: A): Unit = {
   println(show(x))
 }
 
-def displayPair<'a>(x: 'a, y: 'a): Unit where Show<'a>, Eq<'a> = {
+def displayPair<A, using Show<A>, Eq<A>>(x: A, y: A): Unit = {
   if(equals(x, y)) {
     println(show(x) + " is equal to " + show(y))
   } else {
@@ -48,7 +48,7 @@ def displayPair<'a>(x: 'a, y: 'a): Unit where Show<'a>, Eq<'a> = {
   }
 }
 
-// ===== TRANSFORMED CODE (What the compiler generates) =====
+// ===== EQUIVALENT CODE WITH EXPLICIT ARGUMENTS =====
 
 // Dictionary definitions
 val Show_Int_dict = record {
@@ -59,8 +59,8 @@ val Show_String_dict = record {
   show: (x: String) => "String(\"" + x + "\")"
 }
 
-val Show_List_dict = (Show_a_dict: record { show: ('a) => String }) => record {
-  show: (xs: List<'a>) => {
+def Show_List_dict<A>(Show_a_dict: record { show: (A) => String }) = record {
+  show: (xs: List<A>) => {
     "[" + join(map(xs)((x) => Show_a_dict.show(x)), ", ") + "]"
   }
 }
@@ -74,15 +74,15 @@ val Eq_String_dict = record {
 }
 
 // Transformed functions
-def display_impl<'a>(Show_dict: record { show: ('a) => String }, x: 'a): Unit = {
+def display_impl<A>(Show_dict: record { show: (A) => String }, x: A): Unit = {
   println(Show_dict.show(x))
 }
 
-def displayPair_impl<'a>(
-  Show_dict: record { show: ('a) => String },
-  Eq_dict: record { equals: ('a, 'a) => Boolean },
-  x: 'a,
-  y: 'a
+def displayPair_impl<A>(
+  Show_dict: record { show: (A) => String },
+  Eq_dict: record { equals: (A, A) => Boolean },
+  x: A,
+  y: A
 ): Unit = {
   if(Eq_dict.equals(x, y)) {
     println(Show_dict.show(x) + " is equal to " + Show_dict.show(y))
@@ -100,7 +100,7 @@ display([1, 2, 3])
 displayPair(5, 5)
 displayPair("foo", "bar")
 
-// What it transforms to:
+// The same calls with explicit dictionaries:
 display_impl(Show_Int_dict, 42)
 display_impl(Show_String_dict, "Hello")
 display_impl(Show_List_dict(Show_Int_dict), [1, 2, 3])

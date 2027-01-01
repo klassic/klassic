@@ -43,7 +43,7 @@ export {
 // More bytes than this in one message are a mistake.
 val pgMost: Int = 1073741824
 
-def pgFail(what: String): 'a = __fail("PostgreSQL: " + what)
+def pgFail<A>(what: String): A = __fail("PostgreSQL: " + what)
 
 // ---------- addresses ----------------------------------------------------------
 
@@ -157,7 +157,7 @@ def pgReadText(body: String, from: Int): String = {
 
 // After an error on the way nobody knows what the next byte means, so the
 // connection cannot be used again.
-def pgBroken(net: Connection, state: Array<Int>, f: () => 'a): 'a =
+def pgBroken<A>(net: Connection, state: Array<Int>, f: () => A): A =
   attempt(f) match {
     case Ok(value) => value
     case Err(message) => {
@@ -387,7 +387,7 @@ export def connectPostgres(url: String): PgConnection = {
 
 // Do `f` while nobody else uses the connection. A second user is an error rather
 // than somebody who waits: inside `each`, that would be forever.
-def pgUse(db: PgConnection, f: () => 'a): 'a = {
+def pgUse<A>(db: PgConnection, f: () => A): A = {
   val problem = db.lock.hold(() => {
     if(db.state[1] == 1) "the connection is closed"
     else if(db.state[0] == 1) "the connection is in use; another thread, or a statement inside `each`, needs one of its own"
@@ -499,7 +499,7 @@ def pgCount(tag: String): Long = {
   if(String#isLong(count)) String#parseLong(count) else 0L
 }
 
-def pgTransaction(db: PgConnection, f: () => 'a): 'a = {
+def pgTransaction<A>(db: PgConnection, f: () => A): A = {
   if(db.state[2] != 73) pgFail("a transaction is open already")
   def none(row: PgRow): Unit = ()
   pgRun(db, "begin", [], none)
@@ -630,7 +630,7 @@ export def postgresPool(url: String, size: Int = 10): PgPool = {
 // and closes it.
 def pgIsAlive(db: PgConnection): Boolean = db.state[1] == 0 && !db.net.ready(0)
 
-def pgWith(pool: PgPool, f: (PgConnection) => 'a): 'a =
+def pgWith<A>(pool: PgPool, f: (PgConnection) => A): A =
   pool.idle.receive() match {
     case None => pgFail("the pool is closed")
     case Some(kept) => {
@@ -685,14 +685,14 @@ def pgCell(value: String?): Json = if(value == null) JNull else JStr(value)
 // The records that the rows stand for, of the type that the place of the call asks
 // for: `val users: List<User> = decodeRows(db.query("select * from users"))`. The
 // column `first_name` fills `first_name` or `firstName`.
-export def decodeRows(rows: List<PgRow>): List<'a> where JsonForm<'a> =
+export def decodeRows<A, using JsonForm<A>>(rows: List<PgRow>): List<A> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => pgCell(value))), false)
 
-export instance Disposable<PgConnection> where {
+export instance Disposable<PgConnection> {
   def dispose(value: PgConnection): Unit = value.close()
 }
 
-export instance Disposable<PgPool> where {
+export instance Disposable<PgPool> {
   def dispose(value: PgPool): Unit = value.close()
 }

@@ -1567,14 +1567,14 @@ fn changing_a_public_signature_reuses_unrelated_units() {
     let project = Project::new("independent-api");
     project.write(
         "main.kl",
-        "import left\nimport right\nprintln(a(42) + b(5))\n",
+        "import left\nimport right\nprintln(a(42) + callB(5))\n",
     );
     project.write(
         "right.kl",
         // A small arithmetic function is inlined into the entry and has
         // no standalone machine object to reuse.
         &format!(
-            "module right\nexport def b(n: Int): Int = {{\nmutable x = n\n{}x\n}}\n",
+            "module right\nexport def b(n: Int): Int = {{\nmutable x = n\n{}x\n}}\nexport def callB(n: Int): Int = b(n)\n",
             "x += 1\n".repeat(60)
         ),
     );
@@ -1619,6 +1619,19 @@ fn changing_a_public_signature_reuses_unrelated_units() {
         );
         assert!(
             !log.contains(&format!("emit {object} object __mod_right__b")),
+            "{log}"
+        );
+        assert!(linked == run(&["--no-cache"]).0);
+
+        // Changing the nominal types in left makes name resolution visit
+        // the call in right. Visiting empty type arguments must be a no-op.
+        project.write(
+            "left.kl",
+            "module left\nexport def a(n: Int, offset: Int = 3): Int = n + offset\nexport enum Added { case First; case Second(value: Int) }\n",
+        );
+        let (linked, log) = run(&[]);
+        assert!(
+            log.contains("reuse checked function __mod_right__callB"),
             "{log}"
         );
         assert!(linked == run(&["--no-cache"]).0);
@@ -3091,12 +3104,10 @@ export {
             && matches!(bounds.as_slice(), [(class, args)] if class == "Num" && args == vars)
             && params.len() == 2 && params.iter().all(|(_, ty)| ty.as_deref() == Some("a"))
     )));
-    assert!(
-        exports
-            .iter()
-            .any(|d| matches!(d, ModuleDeclaration::Record(name, _, fields)
-        if name == "Boxed" && fields[0].1 == "Int"))
-    );
+    assert!(exports.iter().any(
+        |d| matches!(d, ModuleDeclaration::Record(name, _, _, fields)
+        if name == "Boxed" && fields[0].1 == "Int")
+    ));
     assert!(
         exports
             .iter()
@@ -5218,5 +5229,501 @@ println(work())
         publish("relay", relay);
         build(app, false, "resource", false);
         build(app, false, "resource", true);
+    }
+}
+
+#[test]
+fn generic_evidence_crosses_four_binary_boundaries() {
+    for target in [
+        "linux-x86_64",
+        "wasm32-unknown-unknown",
+        "wasm32-wasip1",
+        "web",
+    ] {
+        let p = Project::new(&format!("generics-{target}"));
+        let publish = |module: &str, source: &str| {
+            let file = format!("{module}.kl");
+            p.write(&file, source);
+            let (code, _, err) = p.run(&[
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--emit-module",
+                &file,
+            ]);
+            assert_eq!(code, Some(0), "{target} {err}");
+            fs::remove_file(p.root.join(file)).unwrap();
+            assert!(p.root.join(format!("{module}.klo")).is_file());
+            if p.cache.exists() {
+                fs::remove_dir_all(&p.cache).unwrap();
+            }
+        };
+        publish(
+            "traits",
+            r#"module traits
+export typeclass Render<A> { def render(value: A): String }
+export typeclass Styled<A, using Render<A>> { def style(value: A): String }
+export typeclass Combine<Left, Right> {
+  type Output
+  type Label
+  def combine(x: Left, y: Right): Output
+  def labelOf(x: Left, y: Right): Label
+}
+export typeclass Convert<From, To> { def convert(value: From): To }
+export typeclass Kind<A> { def kindName(): String }
+export typeclass Mapping<F> { def transform<A, B>(values: F<A>, f: (A) => B): F<B> }
+"#,
+        );
+        publish(
+            "provider",
+            r#"module provider
+import traits
+export instance Styled<Int> { def style(value: Int): String = "number" }
+export instance Render<Int> { def render(value: Int): String = "int" }
+export instance Combine<Int, Double> {
+  type Output = Double
+  type Label = String
+  def combine(x: Int, y: Double): Double = y
+  def labelOf(x: Int, y: Double): String = "combined"
+}
+export instance<A, using Render<A>> Render<List<A>> {
+  def render(value: List<A>): String = render(head(value))
+}
+export instance Convert<Int, String> { def convert(value: Int): String = "text" }
+export instance Convert<Int, Double> { def convert(value: Int): Double = 2.5 }
+export instance Kind<Int> { def kindName(): String = "integer" }
+export instance Kind<String> { def kindName(): String = "string" }
+export instance Mapping<List> {
+  def transform<A, B>(values: List<A>, f: (A) => B): List<B> = values.map(f)
+}
+"#,
+        );
+        publish(
+            "relay",
+            r#"module relay
+import traits
+export def display<A, using Render<A>>(value: A): String = render(value)
+export def formatStyled<A, using Styled<A>>(x: A): String = render(x)
+export def plus<A, B, using Combine<A, B>>(x: A, y: B): Combine<A, B>.Output = combine(x,y)
+export def change<A, B, using Convert<A, B>>(value: A): B = convert(value)
+export extension<A, using Render<A>>(this: List<A>) {
+  def showFirst(): String = render(head(this))
+}
+"#,
+        );
+        let app = "import traits\nimport provider\nimport relay\nprintln(display(42))";
+        let build = |source: &str, expected: Result<&str, &str>| {
+            p.write("main.kl", source);
+            let output = if target == "linux-x86_64" {
+                "app"
+            } else {
+                "app.wasm"
+            };
+            let (code, _, err) = p.run(&[
+                "build",
+                "--no-cache",
+                "--target",
+                target,
+                "main.kl",
+                "-o",
+                output,
+            ]);
+            assert_eq!(
+                code,
+                Some(if expected.is_ok() { 0 } else { 1 }),
+                "{target} {err}"
+            );
+            let expected = match expected {
+                Err(reason) => {
+                    assert!(err.contains(reason), "{err}");
+                    return;
+                }
+                Ok(text) => text,
+            };
+            let result = match target {
+                "linux-x86_64" if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+                    Command::new(p.root.join(output)).output().unwrap()
+                }
+                "wasm32-wasip1" | "wasm32-unknown-unknown"
+                    if Command::new("node").arg("-v").output().is_ok() =>
+                {
+                    let runner = if target == "wasm32-wasip1" {
+                        "tools/run_wasi.mjs"
+                    } else {
+                        "tools/run_core.mjs"
+                    };
+                    Command::new("node")
+                        .arg("--no-warnings")
+                        .arg(runner)
+                        .arg(p.root.join(output))
+                        .output()
+                        .unwrap()
+                }
+                _ => return,
+            };
+            assert!(
+                result.status.success(),
+                "{target} {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&result.stdout).replace("\r\n", "\n"),
+                expected,
+                "{target}"
+            );
+        };
+        build(app, Ok("int\n"));
+        build(
+            &format!("{app}\nprintln(kindName<Int>())"),
+            Ok("int\ninteger\n"),
+        );
+        build(
+            &format!(
+                "{app}\nval n: Double = plus(1,2.5)\nprintln(n)\nprintln(labelOf(1,2.5))\nprintln(formatStyled(3))"
+            ),
+            Ok("int\n2.5\ncombined\nint\n"),
+        );
+        build(&app.replace("42", "true"), Err("Render"));
+        build(
+            &format!("{app}\nprintln(display([1]))\nprintln([1].showFirst())"),
+            Ok("int\nint\nint\n"),
+        );
+        build(
+            &format!(
+                "{app}\nval a: String = change(1)\nprintln(a)\nprintln(convert<Int, Double>(2))"
+            ),
+            Ok("int\ntext\n2.5\n"),
+        );
+        build(
+            &format!("{app}\nprintln(transform([2], (x) => x + 1))"),
+            Ok("int\n[3]\n"),
+        );
+        build(
+            &format!("{app}\nprintln(convert(1))"),
+            Err("Convert<Int, String>"),
+        );
+    }
+}
+
+#[test]
+fn generic_evidence_rechecks_specializations_without_dependency_sources() {
+    for target in [
+        "linux-x86_64",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("specialize-{target}"));
+        let publish = |name: &str, body: &str| {
+            let file = format!("{name}.kl");
+            p.write(&file, &format!("module {name}\n{body}\n"));
+            let (code, _, log) = p.run(&[
+                "build",
+                "--target",
+                target,
+                "--emit-module",
+                "--no-cache",
+                &file,
+            ]);
+            assert_eq!(code, Some(0), "{target} {log}");
+            fs::remove_file(p.root.join(file)).unwrap();
+        };
+        let original = "import traits\nexport instance<A> Pick<List<A>> { def pick(x: List<A>): String = \"general\" }";
+        let extra = "export instance Pick<String> { def pick(x:String): String = \"string\" }";
+        let special =
+            "export instance Pick<List<Int>> { def pick(x:List<Int>): String = \"special\" }";
+        let relay = "import traits\nimport provider\nexport def chosen(): String = pick([1])\nexport def choose<A, using Pick<A>>(x:A):String = pick(x)";
+        publish(
+            "traits",
+            "export typeclass Pick<A> { def pick(x:A): String }",
+        );
+        publish("provider", original);
+        publish("relay", relay);
+        if p.cache.exists() {
+            fs::remove_dir_all(&p.cache).unwrap();
+        }
+        p.write(
+            "main.kl",
+            "import traits\nimport provider\nimport relay\nprintln(chosen())\nprintln(choose([1]))",
+        );
+        let verify = |value: Option<&str>| {
+            let mut clean = None;
+            for cached in [true, false] {
+                let output = if target == "linux-x86_64" {
+                    "program"
+                } else {
+                    "program.wasm"
+                };
+                let mut args = vec!["build", "--target", target, "main.kl", "-o", output];
+                if !cached {
+                    args.push("--no-cache");
+                }
+                let (code, _, log) = p.run(&args);
+                assert_eq!(
+                    code,
+                    Some(if value.is_some() { 0 } else { 1 }),
+                    "{target} {value:?} {log}"
+                );
+                if let Some(expected) = value {
+                    let bytes = fs::read(p.root.join(output)).unwrap();
+                    if let Some(prior) = clean.replace(bytes.clone()) {
+                        assert!(prior == bytes, "{target} clean and cached outputs differ");
+                    }
+                    if target == "linux-x86_64"
+                        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                    {
+                        let out = Command::new(p.root.join(output)).output().unwrap();
+                        assert_eq!(
+                            String::from_utf8_lossy(&out.stdout),
+                            format!("{expected}\n{expected}\n")
+                        );
+                    }
+                } else {
+                    assert!(log.contains("incompatible compiled instance"), "{log}");
+                }
+            }
+        };
+        verify(Some("general"));
+        publish("provider", &format!("{original}\n{extra}"));
+        verify(Some("general"));
+        publish(
+            "provider",
+            &format!(
+                "import traits\n{special}\n{}",
+                original.strip_prefix("import traits\n").unwrap()
+            ),
+        );
+        verify(None);
+        publish("relay", relay);
+        verify(Some("special"));
+        publish("provider", original);
+        verify(None);
+        publish("relay", relay);
+        verify(Some("general"));
+    }
+}
+
+#[test]
+fn generic_evidence_rejects_changed_contracts_and_new_overlap() {
+    for target in [
+        "linux-x86_64",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("contracts-{target}"));
+        let publish = |name: &str, body: &str| {
+            let file = format!("{name}.kl");
+            p.write(&file, &format!("module {name}\n{body}\n"));
+            let (code, _, log) = p.run(&[
+                "build",
+                "--target",
+                target,
+                "--emit-module",
+                "--no-cache",
+                &file,
+            ]);
+            assert_eq!(code, Some(0), "{target} {log}");
+            fs::remove_file(p.root.join(file)).unwrap();
+        };
+        let traits = "export typeclass Marker<A> {}\nexport typeclass Pick<A, B> { type Value; def pick(x: A, y: B): String }";
+        let provider = r#"import traits
+export instance Marker<Int> {}
+export instance<A> Pick<Int, A> { type Value = Boolean; def pick(x:Int, y:A): String = "first" }"#;
+        let overlap = r#"export instance<B> Pick<B, String> { type Value = Boolean; def pick(x:B, y:String): String = "other" }"#;
+        let relay = "import traits\nimport provider\nexport def chosen(): String = pick(1, \"x\")";
+        publish("traits", traits);
+        publish("provider", provider);
+        publish("relay", relay);
+        if p.cache.exists() {
+            fs::remove_dir_all(&p.cache).unwrap();
+        }
+        p.write(
+            "main.kl",
+            "import traits\nimport provider\nimport relay\nprintln(chosen())",
+        );
+        let verify = |error: Option<&str>| {
+            let mut diagnostic = None;
+            for cached in [true, false] {
+                let mut args = vec![
+                    "build",
+                    "--target",
+                    target,
+                    "main.kl",
+                    "-o",
+                    if target == "linux-x86_64" {
+                        "app"
+                    } else {
+                        "app.wasm"
+                    },
+                ];
+                if !cached {
+                    args.push("--no-cache");
+                }
+                let (code, _, log) = p.run(&args);
+                assert_eq!(
+                    code,
+                    Some(i32::from(error.is_some())),
+                    "{target} {error:?} {log}"
+                );
+                if let Some(reason) = error {
+                    assert!(log.contains(reason), "{log}");
+                    if let Some(prior) = diagnostic.replace(log.clone()) {
+                        assert_eq!(prior, log);
+                    }
+                }
+            }
+        };
+        verify(None);
+        publish("provider", &provider.replace("Boolean", "Double"));
+        verify(Some("incompatible compiled instance"));
+        publish("provider", &format!("{provider}\n{overlap}"));
+        verify(Some("incompatible compiled instance"));
+        publish(
+            "traits",
+            &traits.replace("Pick<A, B>", "Pick<A, B, using Marker<A>>"),
+        );
+        publish("provider", provider);
+        verify(Some("incompatible compiled instance"));
+        publish("relay", relay);
+        verify(None);
+    }
+}
+
+#[test]
+fn associated_equalities_cross_binary_only_boundaries() {
+    for target in [
+        "linux-x86_64",
+        "wasm32-wasip1",
+        "wasm32-unknown-unknown",
+        "web",
+    ] {
+        let p = Project::new(&format!("equal-{target}"));
+        let publish = |name: &str, body: &str| {
+            let file = format!("{name}.kl");
+            p.write(&file, &format!("module {name}\n{body}\n"));
+            let (code, _, err) = p.run(&[
+                "build",
+                "--target",
+                target,
+                "--no-cache",
+                "--emit-module",
+                &file,
+            ]);
+            assert_eq!(code, Some(0), "{target} {err}");
+            fs::remove_file(p.root.join(file)).unwrap();
+        };
+        let traits = r#"export typeclass Check<A> { type Output }
+export typeclass Mul<L, R> {
+  type Output
+  type Items
+  def mul(left: L, right: R): Output
+}
+export typeclass Numeric<A, using Mul<A, A, Output = A>> {}"#;
+        let provider = r#"import traits
+export instance Mul<Int, Int> {
+  type Output = Int
+  type Items = List<Int>
+  def mul(left: Int, right: Int): Int = left * right
+}
+export instance Check<Int> { type Output = Int }
+export instance Numeric<Int> {}
+export instance Mul<String, String> {
+  type Output = Int
+  type Items = List<String>
+  def mul(left: String, right: String): Int = 0
+}"#;
+        let relay = r#"import traits
+export def square<A, using Mul<A, A, Output = A, Items = List<A>>>(x: A): A = mul(x, x)
+export def checked<A, using Check<A, Output = A>>(x: A): A = x
+export def inherited<A, using Numeric<A>>(x: A): A = mul(x,x)"#;
+        publish("traits", traits);
+        publish("provider", provider);
+        publish("relay", relay);
+        if p.cache.exists() {
+            fs::remove_dir_all(&p.cache).unwrap();
+        }
+        let build = |code: &str, error: Option<&str>| {
+            p.write(
+                "main.kl",
+                &format!("import traits\nimport provider\nimport relay\n{code}"),
+            );
+            let mut prior = None;
+            for cached in [true, false] {
+                let file = if target == "linux-x86_64" {
+                    "app"
+                } else {
+                    "app.wasm"
+                };
+                let mut args = vec!["build", "--target", target, "main.kl", "-o", file];
+                if !cached {
+                    args.push("--no-cache");
+                }
+                let (status, _, log) = p.run(&args);
+                assert_eq!(
+                    status,
+                    Some(i32::from(error.is_some())),
+                    "{target} {code} {log}"
+                );
+                let result = if let Some(why) = error {
+                    assert!(log.contains(why), "{log}");
+                    log.into_bytes()
+                } else {
+                    if target == "linux-x86_64"
+                        && cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                    {
+                        let output = Command::new(p.root.join(file)).output().unwrap();
+                        assert_eq!(output.stdout, b"25\n");
+                    }
+                    fs::read(p.root.join(file)).unwrap()
+                };
+                if let Some(old) = prior.replace(result.clone()) {
+                    assert!(old == result, "{target} {code}");
+                }
+            }
+        };
+        let checked = "println(checked(25))";
+        build(checked, None);
+        publish(
+            "provider",
+            &provider.replace(
+                "Check<Int> { type Output = Int }",
+                "Check<Int> { type Output = String }",
+            ),
+        );
+        build(checked, Some("Output"));
+        publish("provider", provider);
+        build(checked, None);
+        let call = "println(square(5))";
+        build(call, None);
+        build("println(inherited(5))", None);
+        build("println(square(\"bad\"))", Some("Output"));
+        build(call, None);
+        publish("provider", &provider.replace("List<Int>", "List<Boolean>"));
+        build(call, Some("Items"));
+        publish(
+            "relay",
+            &relay.replace("Items = List<A>", "Items = List<Boolean>"),
+        );
+        build(call, None);
+        publish(
+            "provider",
+            &format!("{provider}\nexport def unrelated(): Int = 3")
+                .replace("List<Int>", "List<Boolean>"),
+        );
+        build(call, None);
+        let stronger = traits.replace(
+            "Numeric<A, using Mul<A, A, Output = A>>",
+            "Numeric<A, using Mul<A, A, Output = A, Items = List<Boolean>>>",
+        );
+        publish("traits", &stronger);
+        publish("provider", &provider.replace("List<Int>", "List<Boolean>"));
+        build("println(inherited(5))", Some("incompatible compiled class"));
+        publish(
+            "relay",
+            &relay.replace("Items = List<A>", "Items = List<Boolean>"),
+        );
+        build("println(inherited(5))", None);
     }
 }

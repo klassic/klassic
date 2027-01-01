@@ -1052,6 +1052,7 @@ fn is_top_level_declaration(expr: &Expr) -> bool {
 
 fn println_call(argument: Expr, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::Identifier {
             name: "println".to_owned(),
             span,
@@ -2496,10 +2497,12 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         },
         Expr::Call {
+            type_args,
             callee,
             arguments,
             span,
         } => Expr::Call {
+            type_args,
             callee: Box::new(rename_scope_expr(*callee, scope, locals)),
             arguments: arguments
                 .into_iter()
@@ -3141,6 +3144,7 @@ fn en_ident(name: &str, span: Span) -> Expr {
 
 fn en_call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(en_ident(name, span)),
         arguments,
         span,
@@ -3422,6 +3426,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
         // declared on exactly one extension type. Ambiguous or
         // unrelated calls fall through to native's existing dispatch.
         Expr::Call {
+            type_args,
             callee,
             arguments,
             span,
@@ -3445,6 +3450,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
                         new_args.push(desugar_extensions_with(arg, registry));
                     }
                     return Expr::Call {
+                        type_args,
                         callee: Box::new(Expr::Identifier {
                             name: mangled,
                             span: fa_span,
@@ -3455,6 +3461,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
                 }
                 // Reconstruct the original Call when no rewrite applies.
                 Expr::Call {
+                    type_args,
                     callee: Box::new(Expr::FieldAccess {
                         target: Box::new(desugar_extensions_with(*target, registry)),
                         field,
@@ -3468,6 +3475,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
                 }
             } else {
                 Expr::Call {
+                    type_args,
                     callee: Box::new(desugar_extensions_with(*callee, registry)),
                     arguments: arguments
                         .into_iter()
