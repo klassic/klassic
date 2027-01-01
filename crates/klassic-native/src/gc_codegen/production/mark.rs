@@ -382,7 +382,7 @@ pub(super) fn latch_old_pressure<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLa
 
 /// The frontier's distance from the Old base, plus traffic through reused
 /// extents and promotion windows below it since the last full collection.
-fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
+pub(super) fn old_usage<E: PortableAsm>(a: &mut E, used: R, base: R) {
     a.load_ptr(used, R::V3, d(super::RT_OLD_TOP));
     a.load_ptr(base, R::V3, d(super::RT_OLD_BASE));
     a.sub_reg_reg(used, base);

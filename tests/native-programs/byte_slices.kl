@@ -1,0 +1,11 @@
+import std.bytes
+val bytes = Array#new(21, 0B)
+mutable i = 0
+while (i < bytes.size()) {
+  bytes[i] = uint8(255 - i)
+  i += 1
+}
+val middle = bytes.slice(3, 20)
+middle[1] = 0B
+println([int(middle[0]), int(middle[1]), int(middle[16]), int(bytes[4])])
+println([bytes.slice(4, 4).size(), bytes.slice(5, 2).size(), bytes.slice(20).size()])

@@ -13023,7 +13023,8 @@ impl<M: Machine> Emitter<M> {
                     "__peekByte" | "__peekWord" | "__lasting" => return Some(ValueType::Int),
                     "__net" => return Some(ValueType::Int),
                     "__firstTime" => return Some(ValueType::Bool),
-                    "__profileTo" | "__putText" | "__pokeByte" | "__pokeWord" | "__pokeText" => {
+                    "__profileTo" | "__copyBytes" | "__putText" | "__pokeByte" | "__pokeWord"
+                    | "__pokeText" => {
                         return Some(ValueType::Unit);
                     }
                     "__stringAt" | "__bytesAt" => return Some(ValueType::Str),

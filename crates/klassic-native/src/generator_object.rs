@@ -400,6 +400,7 @@ fn intrinsic(name: &str) -> bool {
             | "__arrayGrow"
             | "__arrayAppend"
             | "__textOfBytes"
+            | "__copyBytes"
             | "__putText"
             | "Array#empty"
             | "Array#push"
