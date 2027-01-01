@@ -665,6 +665,7 @@ mod local_types;
 #[allow(clippy::result_large_err)]
 mod monomorphize;
 mod numeric_fold;
+mod operator_instances;
 mod own_names;
 mod owned_tables;
 
@@ -1302,6 +1303,19 @@ fn resolve_names(
         Some(known) => (known.program, Some(known.modules)),
         None => (parse_source(source)?, None),
     };
+    if let Expr::Block { expressions, .. } = &mut expr {
+        for item in expressions {
+            if let Expr::InstanceDeclaration {
+                for_type_annotation,
+                span,
+                ..
+            } = item
+                && span.start < prelude_offset
+            {
+                for_type_annotation.primitive = true;
+            }
+        }
+    }
     require_module_header(&expr)?;
     // An entry of the REPL may declare a name again.
     if view.source.name() != REPL_SOURCE {
@@ -1347,11 +1361,16 @@ fn resolve_names(
     let expr = rewrite_expression(expr);
     view.note_functions(&expr);
     let mut expr = inline_module_imports(expr, prelude_offset, modules, view, target, session)?;
+    operator_instances::include_slices(&mut expr, view, prelude_offset)?;
     type_aliases::expand_aliases(&mut expr)?;
+    if deprecation::top_level(&expr).iter().any(|e| matches!(e,Expr::TypeClassDeclaration{name,span,..} if name=="Add" && span.start<prelude_offset)) {
+        operator_instances::derive(&mut expr)?;
+    }
     if clashes == Clashes::Refused && view.source.name() != REPL_SOURCE {
         extension_clashes::reject_clashes(&expr, view)?;
     }
-    let expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
+    let mut expr = own_names::rename_own_builtins(expr, prelude_offset..source.text().len());
+    operator_instances::bind_infix(&mut expr);
     let expr = record_copies::declare_copies(expr, view.end());
     Ok(json_forms::declare_json_forms(expr, view))
 }
@@ -2387,6 +2406,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             span,
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated: _,
                 test,
@@ -2409,6 +2429,7 @@ fn rename_scope_expr(expr: Expr, scope: &RenameScope, locals: &Locals<'_>) -> Ex
             Expr::DefDecl {
                 name: mangled,
                 details: Box::new(DefDetails {
+                    operator,
                     evidence_owner,
                     deprecated: None,
                     test,
@@ -2683,6 +2704,7 @@ fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_na
             span,
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated: _,
                 test,
@@ -2702,6 +2724,7 @@ fn rename_method(method: Expr, scope: &RenameScope, locals: &Locals<'_>, this_na
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    operator,
                     evidence_owner,
                     deprecated: None,
                     test,
@@ -2858,7 +2881,12 @@ fn inline_module_imports(
         module_imports.insert(module.path.clone(), own);
         parsed_by_path.insert(module.path, parsed);
     }
-    if main_imports.is_empty() && module_imports.values().all(|imports| imports.is_empty()) {
+    if main_imports.is_empty()
+        && module_imports.values().all(|imports| imports.is_empty())
+        && !deprecation::top_level(&expr).iter().any(|e| {
+            e.span().start >= prelude_offset && matches!(e, Expr::TypeClassDeclaration { .. })
+        })
+    {
         return Ok(expr);
     }
 
@@ -3385,6 +3413,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             span,
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated,
                 test,
@@ -3397,6 +3426,7 @@ fn desugar_extensions_with(expr: Expr, registry: &HashMap<String, Vec<String>>) 
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    operator,
                     evidence_owner,
                     deprecated,
                     test,
@@ -3616,6 +3646,7 @@ fn desugar_extension_method(
         return None;
     };
     let DefDetails {
+        operator,
         evidence_owner,
         deprecated: _,
         test: _,
@@ -3635,6 +3666,7 @@ fn desugar_extension_method(
     Some(Expr::DefDecl {
         name: mangled,
         details: Box::new(DefDetails {
+            operator,
             evidence_owner,
             deprecated: None,
             test: false,
@@ -3911,6 +3943,7 @@ fn builtin_callable_arity(name: &str) -> Option<usize> {
         | "Array#fromList"
         | "Array#toList"
         | "Array#size"
+        | "Array#revision"
         | "Array#pop"
         | "Set#fromList"
         | "Set#size"

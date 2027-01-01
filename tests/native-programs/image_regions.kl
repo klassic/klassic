@@ -1,0 +1,10 @@
+import std.image
+val image = newImage(4, 3)
+val red = Pixel { red = 255; green = 0; blue = 0; alpha = 255 }
+image[1, 2] = red
+val area = image[1..2, .. by -1]
+println(area[0, 0].red)
+area[1, 1] = red
+println(image.at(2, 1).red)
+println(image[2, ..][0, 1].red)
+println(image[.., 2][1, 0].red)

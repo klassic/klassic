@@ -54,6 +54,7 @@ const KEYWORDS: &[&str] = &[
     "module",
     "mutable",
     "null",
+    "operator",
     "private",
     "record",
     "return",

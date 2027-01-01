@@ -343,6 +343,8 @@ impl Constraint {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct InstanceInfo {
+    primitive: bool,
+    operator: Option<klassic_syntax::OperatorOrigin>,
     parameters: Vec<String>,
     associated_types: Vec<(String, Type)>,
     provided: Constraint,
@@ -401,6 +403,7 @@ struct TypeChecker {
     projection_cycle: Cell<bool>,
     class_methods: HashSet<u32>,
     instances: Vec<InstanceInfo>,
+    instance_sites: HashMap<usize, Span>,
     current_module: Option<String>,
     next_var: u32,
     next_binding: u32,
@@ -968,6 +971,31 @@ where
     S: Into<String>,
 {
     check_program(expr, bindings, None, None, &[])
+}
+
+fn validate_enum_name(expr: &Expr) -> Result<(), Diagnostic> {
+    if let Expr::EnumDeclaration { name, span, .. } = expr {
+        // Reject names that shadow builtin collection types.
+        // Those names are hard-wired in several type-annotation
+        // parsers and in substitute_generics, so a user-defined
+        // enum with the same name produces an irreconcilable
+        // Type::List / Type::Enum("List", ...) mismatch that
+        // appears as a confusing unification error rather than a
+        // clear declaration error.
+        const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map", ARRAY];
+        let is_prelude_array = matches!(expr, Expr::EnumDeclaration { variants, .. }
+                    if variants.iter().any(|variant| variant.name == "__Array"));
+        if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) && !is_prelude_array {
+            return Err(type_error(
+                *span,
+                format!(
+                    "enum name `{name}` conflicts with the built-in `{name}` \
+                             collection type; choose a different name (e.g., `Linked{name}`)"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_program<I, S>(
@@ -3482,26 +3510,8 @@ impl TypeChecker {
                 Ok(Type::Unit)
             }
             Expr::PegRuleBlock { .. } | Expr::TypeAlias { .. } => Ok(Type::Unit),
-            Expr::EnumDeclaration { name, span, .. } => {
-                // Reject names that shadow builtin collection types.
-                // Those names are hard-wired in several type-annotation
-                // parsers and in substitute_generics, so a user-defined
-                // enum with the same name produces an irreconcilable
-                // Type::List / Type::Enum("List", ...) mismatch that
-                // appears as a confusing unification error rather than a
-                // clear declaration error.
-                const BUILTIN_COLLECTION_NAMES: &[&str] = &["List", "Set", "Map", ARRAY];
-                let is_prelude_array = matches!(expr, Expr::EnumDeclaration { variants, .. }
-                    if variants.iter().any(|variant| variant.name == "__Array"));
-                if BUILTIN_COLLECTION_NAMES.contains(&name.as_str()) && !is_prelude_array {
-                    return Err(type_error(
-                        *span,
-                        format!(
-                            "enum name `{name}` conflicts with the built-in `{name}` \
-                             collection type; choose a different name (e.g., `Linked{name}`)"
-                        ),
-                    ));
-                }
+            Expr::EnumDeclaration { .. } => {
+                validate_enum_name(expr)?;
                 self.register_enum_declaration(expr);
                 Ok(Type::Unit)
             }
@@ -3682,6 +3692,7 @@ impl TypeChecker {
                 span,
             } => {
                 let DefDetails {
+                    operator: _,
                     evidence_owner: _,
                     deprecated: _,
                     test: _,
@@ -3972,9 +3983,7 @@ impl TypeChecker {
                     self.reject_null(&left, lhs.span())?;
                     self.reject_null(&right, rhs.span())?;
                 }
-                if !is_text
-                    && let Some(result) = self.infer_own_operator(&left, *op, rhs, &right, expr)?
-                {
+                if let Some(result) = self.infer_own_operator(&left, *op, rhs, &right, expr)? {
                     return Ok(result);
                 }
                 // How far to shift is an `Int`, whatever is shifted.
@@ -4044,6 +4053,10 @@ impl TypeChecker {
                         "`??` and `?.` have to be written out by `klassic-rewrite` first",
                     )),
                     BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                        if self.has_integral_bound(&left) {
+                            self.unify(Type::Int, right, rhs.span())?;
+                            return Ok(left);
+                        }
                         let resolved = self.default_unresolved_type(left, Type::Int);
                         if !resolved.is_integral() && !resolved.is_dynamic_like() {
                             return Err(type_error(*span, "shift operator expects integers"));
@@ -4053,6 +4066,9 @@ impl TypeChecker {
                     }
                     BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Remainder => {
                         let unified = self.unify(left, right, *span)?;
+                        if self.has_integral_bound(&unified) {
+                            return Ok(unified);
+                        }
                         let resolved = self.default_unresolved_type(unified, Type::Int);
                         if resolved.is_integral() || resolved.is_dynamic_like() {
                             Ok(resolved)
@@ -4099,6 +4115,16 @@ impl TypeChecker {
                 arguments,
                 span,
             } => {
+                if self.method_calls.is_some()
+                    && let Some(result) = self.index_operator(expr, callee, arguments)?
+                {
+                    return Ok(result);
+                }
+                if self.method_calls.is_some()
+                    && let Some(result) = self.dot_operator(expr, callee, arguments)?
+                {
+                    return Ok(result);
+                }
                 let noun = self.call_target_noun(callee);
                 if let Expr::Identifier { name, .. } = callee.as_ref()
                     && let Some(binding) = self.lookup(name).cloned()
@@ -4456,6 +4482,13 @@ impl TypeChecker {
             } => {
                 let iterable_type = self.infer_expr(iterable)?;
                 self.reject_null(&iterable_type, iterable.span())?;
+                if matches!(self.resolve(&iterable_type),Type::Record(ref name,_) if name=="Range")
+                    && let Some(calls) = &mut self.method_calls
+                {
+                    calls
+                        .operators
+                        .insert(numeric::key(expr), operators::Dispatch::Range);
+                }
                 self.forget_assigned_in(&[body]);
                 let before = self.flow.clone();
                 let element_type = if matches!(self.resolve(&iterable_type), Type::Var(_)) {
@@ -4567,6 +4600,7 @@ impl TypeChecker {
     /// What `foreach` finds in a value of the type `walked`.
     fn element_type(&mut self, walked: &Type, span: Span) -> Result<Type, Diagnostic> {
         Ok(match self.resolve(walked) {
+            Type::Record(name, _) if name == "Range" => Type::Int,
             Type::List(inner) | Type::Set(inner) => *inner,
             Type::Enum(name, args) if name == ARRAY && args.len() == 1 => args[0].clone(),
             Type::Map(key, value) => Type::Enum("__Tuple2".to_string(), vec![*key, *value]),
@@ -6008,6 +6042,7 @@ impl TypeChecker {
         // Two arguments of which nothing is known, as in
         // `def f(g, xs) = map(xs, g)`, leave it open.
         let mut decided = arguments.is_empty();
+        let mut observed = vec![];
         for (param, argument) in params.iter().zip(arguments) {
             let wants_function = matches!(param, Type::Function(..));
             let lambda = matches!(argument, Expr::Lambda { .. });
@@ -6020,6 +6055,9 @@ impl TypeChecker {
             }
             let given = self.infer_expr(argument)?;
             let given = self.resolve(&given);
+            if !wants_function {
+                observed.push((param, given.clone(), argument.span()));
+            }
             if matches!(given, Type::Var(_) | Type::Dynamic) {
                 decided |= self.is_of_class(&given, &constraints);
                 continue;
@@ -6035,12 +6073,10 @@ impl TypeChecker {
         // What an instance is chosen by has to have one.
         let bindings = self.substitutions.clone();
         let mut fits = true;
-        for (param, argument) in params.iter().zip(arguments) {
-            if matches!(param, Type::Function(..)) {
-                continue;
-            }
-            let given = self.infer_expr(argument)?;
-            fits &= self.unify(param.clone(), given, argument.span()).is_ok();
+        // Speculative unification is rolled back. Re-inferring an argument
+        // here would leave its nested obligations without substitutions.
+        for (param, given, site) in observed {
+            fits &= self.unify(param.clone(), given, site).is_ok();
         }
         fits &= constraints.iter().all(|constraint| {
             let resolved = self.resolve_constraint(constraint);
@@ -6116,12 +6152,14 @@ impl TypeChecker {
     /// `String` and lists; neither has methods, only the operators.
     fn constraint_class(&self, name: &str) -> Option<TypeClassInfo> {
         self.typeclasses.get(name).cloned().or_else(|| {
-            matches!(name, "Num" | "Plus").then(|| TypeClassInfo {
-                kinds: vec![Some(0)],
-                prerequisites: vec![],
-                associated_types: vec![],
-                type_params: vec!["a".to_string()],
-                methods: Vec::new(),
+            matches!(name, "Num" | "Plus" | "Integral" | "OrderedPrimitive").then(|| {
+                TypeClassInfo {
+                    kinds: vec![Some(0)],
+                    prerequisites: vec![],
+                    associated_types: vec![],
+                    type_params: vec!["a".to_string()],
+                    methods: Vec::new(),
+                }
             })
         })
     }
@@ -6235,19 +6273,34 @@ impl TypeChecker {
         let covers = |general: &Constraint, special: &Constraint| {
             match_constraint_pattern(general, special).is_some()
         };
-        if self.instances.iter().any(|known| {
+        if let Some(index) = self.instances.iter().position(|known| {
             // Instances local to two different modules never compete.
             let disjoint =
                 matches!((&known.private_to, private_to), (Some(a), Some(b)) if a.0 != b.0);
             !disjoint && covers(&known.provided, &provided) && covers(&provided, &known.provided)
         }) {
             let types = &for_type_annotation.text;
-            return Err(type_error(
+            let mut error = type_error(
                 span,
                 format!("there is an instance `{class_name}<{types}>` already"),
-            ));
+            );
+            if (for_type_annotation.operator.is_some() || self.instances[index].operator.is_some())
+                && let Some(earlier) = self.instance_sites.get(&index)
+            {
+                error.further.push(type_error(
+                    *earlier,
+                    format!("first instance of {class_name} is here"),
+                ));
+            }
+            return Err(error);
         }
+        self.instance_sites.insert(
+            self.instances.len(),
+            for_type_annotation.derived_at.unwrap_or(span),
+        );
         self.instances.push(InstanceInfo {
+            primitive: for_type_annotation.primitive,
+            operator: for_type_annotation.operator.clone(),
             parameters: for_type_annotation.type_params.clone(),
             associated_types,
             provided,
@@ -6399,6 +6452,10 @@ impl TypeChecker {
             let resolved = self.resolve(argument);
             match required.class_name.as_str() {
                 "Num" => return resolved.is_numeric(),
+                "Integral" => return resolved.is_integral(),
+                "OrderedPrimitive" => {
+                    return resolved.is_numeric() || matches!(resolved, Type::String);
+                }
                 "Plus" => {
                     return resolved.is_numeric()
                         || matches!(resolved, Type::String | Type::List(_));
@@ -8104,6 +8161,7 @@ fn array_module_types() -> Vec<(&'static str, Type)> {
             function(vec![array()], Type::List(Box::new(element()))),
         ),
         ("size", function(vec![array()], Type::Int)),
+        ("revision", function(vec![array()], Type::Int)),
         ("get", function(vec![array(), Type::Int], element())),
         (
             "set",
@@ -10031,6 +10089,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span,
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated,
                 test,
@@ -10043,6 +10102,7 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             Expr::DefDecl {
                 name: name.clone(),
                 details: Box::new(DefDetails {
+                    operator: *operator,
                     evidence_owner: evidence_owner.clone(),
                     deprecated: deprecated.clone(),
                     test: *test,

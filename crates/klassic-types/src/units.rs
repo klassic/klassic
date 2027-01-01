@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn format(name: &str) -> &'static str {
     if name.starts_with("__mod_std_") {
-        "std-checked-9"
+        "std-checked-10"
     } else {
-        "checked-9"
+        "checked-10"
     }
 }
 pub(super) type Saved = (String, &'static str, Vec<u8>, Vec<u8>);
@@ -465,6 +465,8 @@ impl TypeChecker {
                         &instance.provided,
                         &instance.requirements,
                         &instance.associated_types,
+                        instance.primitive,
+                        &instance.operator,
                         owner,
                     ))
                     .ok()?,
@@ -929,7 +931,10 @@ impl TypeChecker {
             if facts.operators.get(operators.len()) == Some(&count)
                 && let Some((_, method)) = operator(node)
             {
-                operators.push((super::numeric::key(node), method));
+                operators.push((
+                    super::numeric::key(node),
+                    super::operators::Dispatch::Extension(method),
+                ));
             }
             count += 1;
         });
@@ -1190,7 +1195,10 @@ impl TypeChecker {
                 if c.is_operator() {
                     let origin = c.origin.as_ref()?;
                     origins.insert(i, (origin.span, origin.instantiated));
-                } else if !matches!(c.class_name.as_str(), "Num" | "Plus") {
+                } else if !matches!(
+                    c.class_name.as_str(),
+                    "Num" | "Plus" | "Integral" | "OrderedPrimitive"
+                ) {
                     return None;
                 }
             }

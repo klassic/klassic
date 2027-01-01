@@ -233,6 +233,7 @@ fn uncurry(def: &Expr) -> Option<(Expr, Expr)> {
     let companion = Expr::DefDecl {
         name: format!("{name}{UNCURRIED}"),
         details: Box::new(DefDetails {
+            operator: false,
             evidence_owner: None,
             deprecated: None,
             test: false,
@@ -1628,6 +1629,7 @@ fn specialize_def(
     Some(Expr::DefDecl {
         name: name.to_string(),
         details: Box::new(DefDetails {
+            operator: false,
             evidence_owner: owner.cloned(),
             deprecated: None,
             test: false,

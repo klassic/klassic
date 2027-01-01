@@ -4,7 +4,7 @@
 //! types are handled: an array is a `ValueType::Enum` whose only payload is the
 //! element type. The value is not laid out like an enum's:
 //!
-//!   array    [size | storage]
+//!   array    [revision:32, size:32 | storage]
 //!   storage  [capacity | element 0 | element 1 | ...], or null if it never
 //!            held anything
 //!
@@ -72,7 +72,7 @@ use klassic_syntax::is_repeatable;
 /// including array elements that are themselves functions.
 pub(super) fn fixed_result(name: &str) -> Option<ValueType> {
     match name {
-        "Array#size" => Some(ValueType::Int),
+        "Array#size" | "Array#revision" => Some(ValueType::Int),
         "Array#set" | "Array#push" => Some(ValueType::Unit),
         _ => None,
     }
@@ -127,7 +127,7 @@ impl<M: Machine> Emitter<M> {
         };
         let slots = self.reserve_locals(24);
         self.store_slot(Reg::X0, slots);
-        self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
+        self.load_array_size(Reg::X0, Reg::X0);
         self.store_slot(Reg::X0, slots + 8);
         self.asm.mov_imm64(Reg::X0, 0);
         self.store_slot(Reg::X0, slots + 16);
@@ -240,7 +240,7 @@ impl<M: Machine> Emitter<M> {
     fn emit_array_access(&mut self, span: Span) -> Result<(), Diagnostic> {
         let bad = self.asm.new_label();
         let good = self.asm.new_label();
-        self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
+        self.load_array_size(Reg::X1, Reg::X3);
         self.asm.cmp_reg(Reg::X4, Reg::X1);
         self.asm.branch(bad, BranchKind::Conditional(Cond::Hs));
         self.emit_gc_load_ptr(Reg::X3, STORAGE);
@@ -403,6 +403,12 @@ impl<M: Machine> Emitter<M> {
                 };
                 self.emit_array_list(element, ty, span)?
             }
+            ("Array#revision", [array]) => {
+                self.array(array)?;
+                self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
+                self.asm.lsr_imm(Reg::X0, Reg::X0, 32);
+                ValueType::Int
+            }
             ("Array#size", [array]) => {
                 if let Some(known) = self.loop_array(array) {
                     self.load_slot(Reg::X0, known.length);
@@ -412,7 +418,7 @@ impl<M: Machine> Emitter<M> {
                 if self.array_element(ty).is_none() {
                     return Err(unsupported(array.span(), "the array size of this value"));
                 }
-                self.asm.ldr_imm(Reg::X0, Reg::X0, SIZE);
+                self.load_array_size(Reg::X0, Reg::X0);
                 ValueType::Int
             }
             ("Array#get", [indexed, at]) if self.is_indexed_otherwise(indexed) => {
@@ -478,7 +484,7 @@ impl<M: Machine> Emitter<M> {
                 self.pop_rooted(Reg::X3);
                 let full = self.asm.new_label();
                 let done = self.asm.new_label();
-                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.load_array_size(Reg::X4, Reg::X3);
                 self.emit_gc_load_ptr(Reg::X3, STORAGE);
                 self.asm.branch(full, BranchKind::CompareZero(Reg::X0));
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
@@ -505,7 +511,7 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(array.span(), "`pop` on this value"));
                 };
                 self.asm.mov_reg(Reg::X3, Reg::X0);
-                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.load_array_size(Reg::X4, Reg::X3);
                 self.asm.cmp_imm(Reg::X4, 0);
                 self.emit_call_error_unless(Cond::Ne, "got an empty array");
                 self.asm.sub_reg_imm(Reg::X4, Reg::X4, 1);
@@ -531,7 +537,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.pop(Reg::X3);
                 self.asm.pop(Reg::X4);
-                self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
+                self.publish_array_size();
                 self.asm.mov_reg(Reg::X0, Reg::X6);
                 unpacked(element)
             }
@@ -583,7 +589,7 @@ impl<M: Machine> Emitter<M> {
             }
             ("__arrayIsFull", [array]) => {
                 self.expression(array)?;
-                self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+                self.load_array_size(Reg::X1, Reg::X0);
                 self.emit_gc_load_ptr(Reg::X0, STORAGE);
                 let none = self.asm.new_label();
                 self.asm.branch(none, BranchKind::CompareZero(Reg::X0));
@@ -604,7 +610,7 @@ impl<M: Machine> Emitter<M> {
                 self.expression(value)?;
                 self.asm.mov_reg(Reg::X2, Reg::X0);
                 self.asm.pop(Reg::X3);
-                self.asm.ldr_imm(Reg::X4, Reg::X3, SIZE);
+                self.load_array_size(Reg::X4, Reg::X3);
                 self.emit_gc_load_ptr(Reg::X3, STORAGE);
                 self.asm.ldr_imm(Reg::X1, Reg::X0, 0);
                 self.asm.cmp_reg(Reg::X4, Reg::X1);
@@ -631,6 +637,28 @@ impl<M: Machine> Emitter<M> {
             self.asm.pop(Reg::X3);
         }
         self.asm.add_reg_imm(Reg::X4, Reg::X4, 1);
+        self.publish_array_size();
+    }
+
+    // The first word is the only non-pointer word of a GC pointer list.
+    // Array lengths are nonnegative Ints. Keep a revision in the upper
+    // half without changing storage offsets or adding a traced scalar.
+    pub(super) fn load_array_size(&mut self, dst: Reg, base: Reg) {
+        self.asm.ldr_imm(dst, base, SIZE);
+        self.asm.lsl_imm(dst, dst, 32);
+        self.asm.lsr_imm(dst, dst, 32);
+    }
+
+    // x3 = array, x4 = new size. An old view must never become valid
+    // again, even after a push and pop restore the same length.
+    fn publish_array_size(&mut self) {
+        self.asm.ldr_imm(Reg::X5, Reg::X3, SIZE);
+        self.asm.lsr_imm(Reg::X5, Reg::X5, 32);
+        self.asm.add_reg_imm(Reg::X5, Reg::X5, 1);
+        self.asm.lsl_imm(Reg::X5, Reg::X5, 32);
+        self.asm.cmp_imm(Reg::X5, 0);
+        self.emit_call_error_unless(Cond::Ne, "array revision exhausted");
+        self.asm.add_reg(Reg::X4, Reg::X5, Reg::X4);
         self.asm.str_imm(Reg::X4, Reg::X3, SIZE);
     }
 
@@ -810,7 +838,7 @@ impl<M: Machine> Emitter<M> {
         let capacity = self.reserve_locals(16);
         let grown = capacity + 8;
         let (_, element) = self.array(array)?;
-        self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+        self.load_array_size(Reg::X1, Reg::X0);
         self.asm.lsl_imm(Reg::X1, Reg::X1, 1);
         self.asm.add_reg_imm(Reg::X1, Reg::X1, 6);
         self.store_slot(Reg::X1, capacity);
@@ -818,7 +846,7 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, grown);
         // Nothing allocates from here on.
         self.expression(array)?;
-        self.asm.ldr_imm(Reg::X3, Reg::X0, SIZE);
+        self.load_array_size(Reg::X3, Reg::X0);
         self.emit_gc_load_ptr(Reg::X0, STORAGE);
         let copied = self.asm.new_label();
         self.asm.branch(copied, BranchKind::CompareZero(Reg::X0));
@@ -881,7 +909,7 @@ impl<M: Machine> Emitter<M> {
         let (count, at, current) = (slots + 16, slots + 24, slots + 32);
         self.store_slot(Reg::X0, array);
         self.emit_root_frame_slot(array);
-        self.asm.ldr_imm(Reg::X1, Reg::X0, SIZE);
+        self.load_array_size(Reg::X1, Reg::X0);
         self.store_slot(Reg::X1, count);
         self.asm.mov_imm64(Reg::X0, 0);
         self.store_slot(Reg::X0, storage);
@@ -894,7 +922,7 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, storage);
         // Another thread may have taken elements away since.
         self.load_slot(Reg::X0, array);
-        self.asm.ldr_imm(Reg::X3, Reg::X0, SIZE);
+        self.load_array_size(Reg::X3, Reg::X0);
         self.emit_gc_load_ptr(Reg::X0, STORAGE);
         self.asm.branch(done, BranchKind::CompareZero(Reg::X0));
         self.load_slot(Reg::X1, count);

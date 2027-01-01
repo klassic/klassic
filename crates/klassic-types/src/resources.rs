@@ -184,7 +184,9 @@ fn check(
             } => (
                 methods.as_slice(),
                 None,
-                normalise_receiver_annotation(for_type_annotation),
+                normalise_receiver_annotation(for_type_annotation)
+                    .trim_end_matches(',')
+                    .to_owned(),
                 true,
             ),
             Expr::TypeClassDeclaration { methods, .. } => {
@@ -751,7 +753,15 @@ impl<'a> Pass<'a> {
         }
         if let Some(summary) = self.facts.contracts.get(&key) {
             self.used.insert(key);
-            return self.call_effects(summary, &args, &actual, at);
+            let result = self.call_effects(summary, &args, &actual, at);
+            // A polymorphic accessor can return a reference for some type
+            // arguments. Keep its side effects, but a concrete scalar cannot
+            // carry the receiver out of scope.
+            return if self.scalar(expr) {
+                Flow::new()
+            } else {
+                result
+            };
         }
         if !callback.is_empty() {
             let mut result = Flow::new();

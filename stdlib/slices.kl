@@ -1,0 +1,154 @@
+// Slices retain their storage. A structural change invalidates every old view.
+record SlicePlan { offset: Long; stride: Long; count: Int }
+def __slicePlan(r: Range, n: Int): SlicePlan = {
+  val step = r.step
+  if(step == 0L) __fail("range step cannot be zero")
+  val forward = step > 0L
+  val first = if(r.hasStart) r.start else if(forward) 0L else long(n) - 1L
+  val limit = if(r.hasEnd) r.limit else if(forward) long(n) else -1L
+  val low = if(forward) 0L else -1L
+  val high = long(n) + low
+  if(first < low || first > high || limit < low || limit > high) __fail("slice bound outside collection")
+  val distance = if(forward) limit - first else first - limit
+  val width = if(forward) step else -step
+  val count = if(distance <= 0L) 0 else int(1L + (distance - 1L) / width)
+  SlicePlan { offset = first; stride = if(count > 1) step else 1L; count = count }
+}
+def __subPlan(p: SlicePlan, key: Range): SlicePlan = {
+  val q = __slicePlan(key, p.count)
+  SlicePlan { offset = p.offset + q.offset * p.stride; stride = q.stride * p.stride; count = q.count }
+}
+def __slicePosition(p: SlicePlan, index: Int): Int = {
+  if(index < 0 || index >= p.count) __fail("index outside slice")
+  int(p.offset + long(index) * p.stride)
+}
+record Slice<A> { storage: Array<A>; plan: SlicePlan; revision: Int }
+record MutableSlice<A> { storage: Array<A>; plan: SlicePlan; revision: Int }
+record Buffer<A> { storage: Array<A> }
+def buffer<A>(size: Int, initial: A): Buffer<A> = Buffer { storage = Array#new(size, initial) }
+def __checkSlice<A>(data: Array<A>, revision: Int): Unit = {
+  if(Array#revision(data) != revision) __fail("slice invalidated by array resize")
+  ()
+}
+def __view<A>(data: Array<A>, key: Range): MutableSlice<A> =
+  MutableSlice { storage = data; plan = __slicePlan(key, data.size()); revision = Array#revision(data) }
+def __copySlice<A>(data: Array<A>, plan: SlicePlan, revision: Int): Array<A> = {
+  __checkSlice(data, revision)
+  val output: Array<A> = Array#empty()
+  mutable i = 0
+  while(i < plan.count) {
+    output.push(data[__slicePosition(plan, i)])
+    i += 1
+  }
+  output
+}
+def __fillSlice<A>(data: Array<A>, plan: SlicePlan, value: A): Unit = {
+  mutable i = 0
+  while(i < plan.count) {
+    data[__slicePosition(plan, i)] = value
+    i += 1
+  }
+}
+def __writeSlice<A>(data: Array<A>, plan: SlicePlan, values: Array<A>): Unit = {
+  if(plan.count != values.size()) __fail("slice assignment requires equal lengths")
+  mutable i = 0
+  while(i < plan.count) {
+    data[__slicePosition(plan, i)] = values[i]
+    i += 1
+  }
+}
+extension (this: String) {
+  operator def get(key: Range): String = {
+    val plan = __slicePlan(key, length(this))
+    mutable out = ""
+    mutable i = 0
+    while(i < plan.count) {
+      out = out + this[__slicePosition(plan, i)]
+      i += 1
+    }
+    out
+  }
+}
+extension<A>(this: List<A>) {
+  operator def get(key: Range): List<A> = {
+    val data = Array#fromList(this)
+    __copySlice(data, __slicePlan(key, data.size()), Array#revision(data)).toList()
+  }
+}
+extension<A>(this: Slice<A>) {
+  def size(): Int = { __checkSlice(this.storage, this.revision); this.plan.count }
+  def copy(): Array<A> = __copySlice(this.storage, this.plan, this.revision)
+  operator def get(i: Int): A = {
+    __checkSlice(this.storage, this.revision)
+    this.storage[__slicePosition(this.plan, i)]
+  }
+  operator def get(key: Range): Slice<A> = {
+    __checkSlice(this.storage, this.revision)
+    Slice { storage = this.storage; plan = __subPlan(this.plan, key); revision = this.revision }
+  }
+}
+extension<A>(this: MutableSlice<A>) {
+  def size(): Int = { __checkSlice(this.storage, this.revision); this.plan.count }
+  def copy(): Array<A> = __copySlice(this.storage, this.plan, this.revision)
+  def readOnly(): Slice<A> = {
+    __checkSlice(this.storage, this.revision)
+    Slice { storage = this.storage; plan = this.plan; revision = this.revision }
+  }
+  operator def get(i: Int): A = {
+    __checkSlice(this.storage, this.revision)
+    this.storage[__slicePosition(this.plan, i)]
+  }
+  operator def set(i: Int, value: A): Unit = {
+    __checkSlice(this.storage, this.revision)
+    this.storage[__slicePosition(this.plan, i)] = value
+  }
+  operator def get(key: Range): MutableSlice<A> = {
+    __checkSlice(this.storage, this.revision)
+    MutableSlice { storage = this.storage; plan = __subPlan(this.plan, key); revision = this.revision }
+  }
+}
+extension<A>(this: Buffer<A>) {
+  def size(): Int = this.storage.size()
+  operator def get(i: Int): A = this.storage[i]
+  operator def set(i: Int, value: A): Unit = this.storage[i] = value
+  operator def get(key: Range): MutableSlice<A> = __view(this.storage, key)
+}
+extension<A>(this: Array<A>) {
+  operator def get(key: Range): MutableSlice<A> = __view(this, key)
+}
+extension<A>(this: Array<A>) {
+  operator def set(key: Range, value: A): Unit = {
+    __fillSlice(this, __slicePlan(key, this.size()), value)
+  }
+  operator def set(key: Range, value: Slice<A>): Unit = {
+    __writeSlice(this, __slicePlan(key, this.size()), value.copy())
+  }
+  operator def set(key: Range, value: MutableSlice<A>): Unit = {
+    __writeSlice(this, __slicePlan(key, this.size()), value.copy())
+  }
+}
+extension<A>(this: Buffer<A>) {
+  operator def set(key: Range, value: A): Unit = {
+    __fillSlice(this.storage, __slicePlan(key, this.storage.size()), value)
+  }
+  operator def set(key: Range, value: Slice<A>): Unit = {
+    __writeSlice(this.storage, __slicePlan(key, this.storage.size()), value.copy())
+  }
+  operator def set(key: Range, value: MutableSlice<A>): Unit = {
+    __writeSlice(this.storage, __slicePlan(key, this.storage.size()), value.copy())
+  }
+}
+extension<A>(this: MutableSlice<A>) {
+  operator def set(key: Range, value: A): Unit = {
+    __checkSlice(this.storage, this.revision)
+    __fillSlice(this.storage, __subPlan(this.plan, key), value)
+  }
+  operator def set(key: Range, value: Slice<A>): Unit = {
+    __checkSlice(this.storage, this.revision)
+    __writeSlice(this.storage, __subPlan(this.plan, key), value.copy())
+  }
+  operator def set(key: Range, value: MutableSlice<A>): Unit = {
+    __checkSlice(this.storage, this.revision)
+    __writeSlice(this.storage, __subPlan(this.plan, key), value.copy())
+  }
+}

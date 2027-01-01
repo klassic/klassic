@@ -25,7 +25,7 @@ use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{ArithOp, BinaryOp, ExitKind, Expr, IntLiteralKind, NarrowKind, UnaryOp};
 
-use super::generator_arrays::{ELEMENTS, SIZE, STORAGE};
+use super::generator_arrays::{ELEMENTS, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
 use super::generator_parts::RecordInParts;
@@ -574,11 +574,11 @@ impl<M: Machine> Emitter<M> {
         let empty = self.asm.new_label();
         let fits = self.asm.new_label();
         self.asm.mov_reg(Reg::X3, Reg::X0);
-        self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
+        self.load_array_size(Reg::X1, Reg::X3);
         self.asm.mov_imm64(Reg::X0, 0);
         self.asm.branch(empty, BranchKind::CompareZero(Reg::X1));
         self.emit_gc_load_ptr(Reg::X3, STORAGE);
-        self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
+        self.load_array_size(Reg::X1, Reg::X3);
         self.asm.ldr_imm(Reg::X2, Reg::X0, 0); // the capacity
         self.asm.cmp_reg(Reg::X1, Reg::X2);
         self.asm.branch(fits, BranchKind::Conditional(Cond::Cc));
@@ -645,7 +645,7 @@ impl<M: Machine> Emitter<M> {
     /// x0 = the storage of the array in x3, of which `index`, which is not x0
     /// or x1, is an element.
     fn emit_access(&mut self, index: Reg, span: Span) {
-        self.asm.ldr_imm(Reg::X1, Reg::X3, SIZE);
+        self.load_array_size(Reg::X1, Reg::X3);
         self.emit_check_index(index, Reg::X1, None, span);
         self.emit_gc_load_ptr(Reg::X3, STORAGE);
         self.asm.ldr_imm(Reg::X1, Reg::X0, 0);

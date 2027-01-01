@@ -1100,6 +1100,13 @@ pub(super) fn reject_unknown_types<'a>(
         expr.for_each_child(&mut |child| visit(child, found));
         found.parameters.truncate(around);
     }
+    // A conflicting enum must not change the expected arity of a
+    // built-in in the prelude before the declaration is diagnosed.
+    if let Expr::Block { expressions, .. } = expr {
+        for item in expressions {
+            super::validate_enum_name(item)?;
+        }
+    }
     let mut found = Found::default();
     found.declared.extend(declared.cloned());
     visit(expr, &mut found);
@@ -1921,6 +1928,33 @@ impl Lowering<'_> {
     /// Children first; a child is replaced in its own slot, so its recorded
     /// type can still be read when its parent is lowered.
     fn visit(&mut self, expr: &mut Expr) {
+        // A comparison introduced by operator resolution shares the source
+        // span of the comparison. Keep the primitive predicate for floats:
+        // unordered operands cannot be represented by the sign of an Int.
+        if let Expr::Binary {
+            lhs,
+            op: BinaryOp::Less | BinaryOp::Greater | BinaryOp::LessEqual | BinaryOp::GreaterEqual,
+            rhs,
+            span,
+        } = expr
+            && let Expr::Call {
+                arguments,
+                span: call,
+                ..
+            } = lhs.as_mut()
+            && *span == *call
+            && arguments.len() == 2
+            && matches!(rhs.as_ref(), Expr::Int { value: 0, .. })
+            && matches!(self.ty(&arguments[0]), Type::Double | Type::Float32)
+            && self.ty(&arguments[0]) == self.ty(&arguments[1])
+        {
+            for arg in arguments.iter_mut() {
+                self.visit(arg);
+            }
+            **rhs = arguments.pop().unwrap();
+            **lhs = arguments.pop().unwrap();
+            return;
+        }
         let dropped = match expr {
             Expr::ExtensionDeclaration { receiver_type, .. } => {
                 type_named(&normalise_receiver_annotation(receiver_type))
@@ -2483,6 +2517,7 @@ impl Lowering<'_> {
         self.made.push(Expr::DefDecl {
             name: function.clone(),
             details: Box::new(DefDetails {
+                operator: false,
                 evidence_owner: None,
                 type_params: Vec::new(),
                 constraints: Vec::new(),

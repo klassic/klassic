@@ -130,7 +130,7 @@
         },
         {
           "name": "storage.type.klassic",
-          "match": "(?<![\\w'.])(?:def|val|mutable|record|enum|typeclass|instance|extension|theorem|axiom|rule)(?![\\w'])"
+          "match": "(?<![\\w'.])(?:operator(?=\\s+def\\b)|def|val|mutable|record|enum|typeclass|instance|extension|theorem|axiom|rule)(?![\\w'])"
         },
         {
           "name": "keyword.other.klassic",
@@ -186,7 +186,7 @@
         { "name": "storage.type.function.arrow.klassic", "match": "=>|->" },
         {
           "name": "keyword.operator.klassic",
-          "match": "\\?\\?|\\?\\.|<<|>>|<=|>=|==|!=|&&|\\|\\||[-+*/%]=|[-+*/%&|^<>!=?]"
+          "match": "\\?\\?|\\?\\.|<<|>>|<=|>=|==|!=|&&|\\|\\||[-+*/%]=|\\.\\.<|\\.\\.|[-+*/%&|^<>!=?@]"
         }
       ]
     }

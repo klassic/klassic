@@ -117,6 +117,7 @@ pub(crate) fn declare_proofs_used_as_values(mut expr: Expr) -> Expr {
         let function = Expr::DefDecl {
             name,
             details: Box::new(DefDetails {
+                operator: false,
                 evidence_owner: None,
                 type_params: Vec::new(),
                 constraints: Vec::new(),

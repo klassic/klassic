@@ -198,7 +198,8 @@ def array_parts(memory, shape, address):
 
 
 def array_size(memory, shape, address):
-    return memory.number(address + shape.target.get("$size")[1])
+    # The high 32 bits hold the revision used by array views.
+    return memory.number(address + shape.target.get("$size")[1]) & 0xffffffff
 
 
 def variant(memory, shape, address):

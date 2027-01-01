@@ -56,9 +56,43 @@ fn instance_signature(checker: &TypeChecker, bound: &Constraint, site: Span) -> 
         &selected.provided,
         &selected.requirements,
         &selected.associated_types,
+        selected.primitive,
+        &selected.operator,
         owner,
     ))
     .ok()
+}
+
+// Lowering a primitive to an instruction removes the class call. Keep
+// its concrete head so a later specialization cannot silently change
+// what the importing module would have selected.
+fn instruction_head(checker: &TypeChecker, node: &Expr) -> Option<(&'static str, Vec<Type>)> {
+    let ty = |operand: &Expr| checker.node_type(operand).map(|t| checker.resolve(&t));
+    match node {
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let (class, _) = operators::binary(*op)?;
+            Some((class, vec![ty(lhs)?, ty(rhs)?]))
+        }
+        Expr::Unary {
+            op: klassic_syntax::UnaryOp::Minus,
+            expr,
+            ..
+        } => Some(("Neg", vec![ty(expr)?])),
+        Expr::Call {
+            callee, arguments, ..
+        } => {
+            let Expr::Identifier { name, .. } = &**callee else {
+                return None;
+            };
+            let class = match (name.as_str(), arguments.len()) {
+                ("Array#get", 2) => "Index",
+                ("Array#set", 3) => "IndexSet",
+                _ => return None,
+            };
+            Some((class, arguments.iter().map(ty).collect::<Option<_>>()?))
+        }
+        _ => None,
+    }
 }
 
 impl Requirements {
@@ -329,6 +363,7 @@ impl CheckedUnit {
         owned: &dyn Fn(Span) -> bool,
     ) -> Result<Self, Diagnostic> {
         let mut unit = Self::default();
+        let mut instructions = Vec::new();
         unit.open.extend(
             checker
                 .scopes
@@ -490,6 +525,14 @@ impl CheckedUnit {
             }
             walk(item, &mut |node| {
                 unit.required.member(checker, node);
+                if let Some(head) = instruction_head(checker, node)
+                    && !instructions.contains(&head)
+                {
+                    instructions.push(head.clone());
+                    let bound = Constraint::of_class(head.0, head.1);
+                    unit.required
+                        .record_choices(checker, node.span(), vec![bound]);
+                }
                 if let Some(bound) = checker.explicit_obligation(node) {
                     unit.required
                         .record_choices(checker, node.span(), vec![bound]);

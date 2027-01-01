@@ -341,6 +341,25 @@ impl<'a> Roles<'a> {
         let after_value = before.is_some_and(Role::ends_value);
         match &self.tokens[index].kind {
             TokenKind::Identifier(name)
+                if name == "by"
+                    && (after_value || before == Some(Role::Dot))
+                    && self.tokens[..index]
+                        .windows(2)
+                        .rev()
+                        .take_while(|pair| {
+                            !matches!(
+                                pair[1].kind,
+                                TokenKind::Newline | TokenKind::Semicolon | TokenKind::Comma
+                            )
+                        })
+                        .any(|pair| {
+                            matches!(pair[0].kind, TokenKind::Dot)
+                                && matches!(pair[1].kind, TokenKind::Dot)
+                        }) =>
+            {
+                Role::Keyword
+            }
+            TokenKind::Identifier(name)
                 if name == "case"
                     && matches!(before, None | Some(Role::BraceOpen | Role::Semicolon)) =>
             {
@@ -397,6 +416,14 @@ impl<'a> Roles<'a> {
             TokenKind::Plus | TokenKind::Minus | TokenKind::Star if !after_value => Role::Prefix,
             TokenKind::Plus | TokenKind::Minus if self.element_signs.contains(&index) => {
                 Role::Prefix
+            }
+            TokenKind::At if after_value => Role::Binary,
+            TokenKind::Less
+                if index >= 2
+                    && matches!(self.kind(index - 1), Some(TokenKind::Dot))
+                    && matches!(self.kind(index - 2), Some(TokenKind::Dot)) =>
+            {
+                Role::Dot
             }
             TokenKind::Bang | TokenKind::At => Role::Prefix,
             TokenKind::Question => match self.kind(index + 1) {
@@ -567,6 +594,7 @@ fn space(before: &Piece, piece: &Piece) -> usize {
         (Value, Dot) if matches!(before.kind, Some(TokenKind::Int(..))) => written,
         // The rest of a list: `[first, ...rest]`.
         (Comma, Dot) => 1,
+        (Dot, Keyword) if piece.text == "by" => 1,
         (Dot, _) | (_, Dot) => 0,
         (Selector, _) | (_, Selector) => 0,
         (Prefix, _) => 0,
@@ -832,6 +860,17 @@ mod tests {
             Ok(formatted) => formatted,
             Err(error) => panic!("{}: {text}", error.message),
         }
+    }
+
+    #[test]
+    fn operators_and_steps_keep_their_context() {
+        let ordinary = "m.push(x * by + (if(ok) x else y))\nval z = a.by\n";
+        assert_eq!(formatted(ordinary), ordinary);
+        let text = "val row=m[0..<4,.. by -1]\nval y=a@b*2\n@test\ndef sample()=()\n";
+        let expected =
+            "val row = m[0..<4, .. by -1]\nval y = a @ b * 2\n@test\ndef sample() = ()\n";
+        assert_eq!(formatted(text), expected);
+        assert_eq!(formatted(expected), expected);
     }
 
     #[test]

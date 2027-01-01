@@ -387,6 +387,7 @@ fn intrinsic(name: &str) -> bool {
             | "head"
             | "Array#new"
             | "String#byteLength"
+            | "Array#revision"
             | "Array#size"
             | "toList"
             | "Array#get"
@@ -2667,6 +2668,11 @@ impl<M: Machine> Emitter<M> {
                     || callee.starts_with("__ext_")
                     || callee.starts_with("__method_")
                     || callee.starts_with("klassic")
+                    // Prelude helpers are private, ordinary functions. They
+                    // carry the same ABI and inline-body imports as a def.
+                    || matches!(callee.split_once("__at_").map_or(callee, |(base, _)| base), "__makeRange" | "__rangeStart" | "__rangeHas" |
+                        "__slicePlan" | "__subPlan" | "__slicePosition" | "__checkSlice" |
+                        "__view" | "__copySlice" | "__fillSlice" | "__writeSlice")
                     || callee.contains("__in___mod_")
                     || (!callee.starts_with(['$', '_'])
                         && !intrinsic(callee)

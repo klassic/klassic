@@ -30856,15 +30856,12 @@ fn native_if_branches_pad_an_empty_list_on_either_side() {
     }
 }
 
-/// The language has no free-standing `get` / `containsKey` / `containsValue`
-/// -- only `Map#get(m, k)` and `m.get(k)`. The backend reached them by the
-/// bare name anyway, so `klassic build` compiled a program `klassic` refuses
-/// to run. The dot form is lowered to a call on that same bare name, so the
-/// two are told apart by where the call came from, not by how it is spelled;
-/// this pins both halves.
+/// Index provides a free-standing get for maps. containsKey and
+/// containsValue still require a dot receiver or the Map# prefix.
+/// Both native backends must agree with the direct run on all three.
 #[cfg(target_os = "linux")]
 #[test]
-fn native_rejects_the_bare_map_builtins_the_direct_run_rejects() {
+fn native_map_calls_agree_with_the_direct_run() {
     // Both hand-emitted backends had the divergence and both are asserted:
     // they resolve the name separately, so fixing one says nothing about the
     // other. The aarch64 build is only built here, never run, which is enough
@@ -30877,7 +30874,7 @@ fn native_rejects_the_bare_map_builtins_the_direct_run_rejects() {
 #[cfg(target_os = "linux")]
 fn native_bare_map_builtins_match_the_direct_run(target: Option<&str>) {
     let cases = [
-        ("get(m, \"a\")", None),
+        ("get(m, \"a\")", Some("1\n")),
         ("containsKey(m, \"a\")", None),
         ("containsValue(m, 1)", None),
         ("m.get(\"a\")", Some("1\n")),
