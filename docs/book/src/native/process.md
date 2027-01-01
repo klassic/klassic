@@ -18,6 +18,22 @@ foreach(line in lines) {
 Aliases: `stdin()` and `stdinLines()` work as shorthand for
 `StandardInput#all()` and `StandardInput#lines()`.
 
+Both batch calls wait for the end of input. For a native request/reply
+program, create one [`std.process` reader](../reference/stdlib-modules.md#stdprocess)
+and keep it for the lifetime of the pipe.
+
+```kl,norun
+import std.process.{stdinReader}
+
+val input = stdinReader()
+while(true) {
+  input.readLine() match {
+    case Some(line) => println(line)
+    case None => break
+  }
+}
+```
+
 ## Standard output / error
 
 ```kl

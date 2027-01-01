@@ -59,6 +59,57 @@ fn talk(variant: &str, flags: &[&str]) {
 }
 
 #[test]
+fn standard_input_replies_before_eof_and_recovers_after_bad_lines() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let program = build("stdin", "pipe", &["--gc-stress", "--gc-verify"]);
+    let mut child = Command::new(&program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let (send, replies) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in output.lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut expect = |line: &str| {
+        let reply = replies.recv_timeout(Duration::from_secs(10));
+        if reply.as_deref() != Ok(line) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("expected {line:?} with pipe still open, got {reply:?}");
+        }
+    };
+    input.write_all(b"first\r\n").unwrap();
+    expect("Some(first)");
+    // The acknowledgement of byte FF proves that the first byte of the
+    // following UTF-8 sequence can already be buffered before the second write.
+    input.write_all(b"\n\xff\xe3").unwrap();
+    expect("Some()");
+    expect("ff");
+    input.write_all(b"\x81\x82\r\n\xff\nabc\nok\nend").unwrap();
+    expect("Some(あ)");
+    expect("true");
+    expect("true");
+    expect("Some(ok)");
+    drop(input);
+    expect("Some(end)");
+    expect("None");
+    expect("0");
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+    let _ = std::fs::remove_file(program);
+}
+
+#[test]
 fn a_program_talks_to_others() {
     talk("plain", &[]);
 }

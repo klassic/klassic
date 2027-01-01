@@ -1,5 +1,6 @@
 module std.process
 
+import std.bytes.{bytesOf, textOf}
 import std.result.{attempt}
 
 // Process helpers wrapping `Process#exit`, `CommandLine#args`, and
@@ -14,6 +15,72 @@ export {
   def stdinLines(): List<String> = StandardInput#lines()
 
   def exitWith(code: Int): Unit = Process#exit(code)
+}
+
+// ---------- incremental standard input --------------------------------------
+
+// Share the same reader between calls. The cursor is -1 after EOF.
+export record StdinReader {
+  pending: Array<String>
+  cursor: Array<Int>
+}
+
+// Start reading at the current position of the process's standard input.
+export def stdinReader(): StdinReader = StdinReader { pending = Array#fromList([""]); cursor = Array#fromList([0]) }
+
+def stdinReady(reader: StdinReader): Boolean = {
+  if(reader.cursor[0] == String#byteLength(reader.pending[0])) {
+    // The native read primitive maps descriptor zero to this process's
+    // standard input on all hosts, including Windows. It reads at most 16 KiB.
+    val part = __childRead(0L)
+    reader.pending[0] = part
+    reader.cursor[0] = if(part == "") -1 else 0
+  }
+  reader.cursor[0] >= 0
+}
+
+export extension (this: StdinReader) {
+  // Return up to maxBytes, without waiting for a full buffer. Empty at EOF.
+  def readSome(maxBytes: Int = 16384): Array<Byte> = {
+    if(maxBytes <= 0) __fail("readSome needs a positive byte limit")
+    if(!stdinReady(this)) return Array#empty()
+    val start = this.cursor[0]
+    val left = String#byteLength(this.pending[0]) - start
+    val end = start + (if(left < maxBytes) left else maxBytes)
+    this.cursor[0] = end
+    bytesOf(String#byteSlice(this.pending[0], start, end))
+  }
+
+  // Read one UTF-8 line without LF or CRLF. Drain a bad line before failing
+  // so that the next call can read the following request.
+  def readLine(maxBytes: Int = 1048576): Option<String> = {
+    if(maxBytes < 0) __fail("readLine needs a nonnegative byte limit")
+    if(!stdinReady(this)) return None
+    val line: Array<Byte> = Array#empty()
+    mutable tooLong = false
+    mutable cr = false
+    while(stdinReady(this)) {
+      val i = this.cursor[0]
+      val b = String#byteAt(this.pending[0], i)
+      this.cursor[0] = i + 1
+      if(b == 10) {
+        cr = false
+        break
+      }
+      if(cr) {
+        if(line.size() == maxBytes) tooLong = true else line.push(13B)
+      }
+      cr = b == 13
+      if(!cr) {
+        if(line.size() == maxBytes) tooLong = true else line.push(uint8(b))
+      }
+    }
+    if(cr) {
+      if(line.size() == maxBytes) tooLong = true else line.push(13B)
+    }
+    if(tooLong) __fail("standard input line exceeds #{maxBytes} bytes")
+    Some(textOf(line))
+  }
 }
 
 // ---------- programs beside this one -------------------------------------------------

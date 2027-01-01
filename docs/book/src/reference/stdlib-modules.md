@@ -785,6 +785,20 @@ val text  = stdinAll()        // stdin contents
 if(isEmpty(files)) exitWith(1)
 ```
 
+For incremental input on native targets, keep one `val input = stdinReader()`
+per process. The reader buffers up to 16 KiB from the same stream as
+`StandardInput#all()`. Switching to other readers or batch calls can skip
+buffered bytes.
+
+- `input.readLine(maxBytes = 1048576)` returns `Some(text)` for each UTF-8
+  line, including `Some("")` for an empty line. It removes LF or CRLF,
+  returns a final unterminated line and then returns `None`. The byte limit
+  excludes the line ending and can be zero. Invalid UTF-8 and oversized lines
+  fail after consuming the line. Use `attempt` from `std.result` to continue.
+- `input.readSome(maxBytes = 16384)` returns `Array<Byte>` with up to the
+  positive limit, empty only at EOF. It waits for available bytes and can
+  split a UTF-8 character. Both operations consume the same buffer in order.
+
 `startProcess(program, arguments, joinErrors = false)` starts a program and goes
 on beside it, where `Process#run` waits for its end. It fails if the program
 cannot be started. What the program writes to its error stream goes where this
