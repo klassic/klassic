@@ -6,9 +6,8 @@
 # they run on any Linux), macOS binaries for Apple Silicon and Intel, and a
 # Windows x86_64 klassic.exe.
 #
-# The tests run only where CI has not passed with the same source yet: `check` looks
-# for what ci.yml leaves behind when it has.
-#
+# CI and Release queue the same verification for an identical source tree.
+# Packaging can start in parallel, but publishing requires verification.
 # The jobs that build only hand their files on. `publish` runs when all of them
 # have passed, and makes the release in one step: there is never
 # one with some of its files. docs/releasing.md says what to do before;
@@ -45,7 +44,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      tested: ${{ steps.tested.outputs.systems }}
+      tree: ${{ steps.source.outputs.tree }}
     steps:
       - uses: actions/checkout@v7
       - name: Compare what is published with the version and the release notes
@@ -66,21 +65,21 @@ jobs:
             exit 1
           fi
 
-      # Forks can run a changed CI, so theirs does not count.
-      - name: Find out where CI has tested this source
-        id: tested
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tree="$(git rev-parse 'HEAD^{tree}')"
-          systems=""
-          for system in linux-x64 linux-arm64 macos windows; do
-            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$system-$tree" --jq \
-              '[.artifacts[] | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length')"
-            if [ "$count" -gt 0 ]; then systems="$systems $system"; fi
-          done
-          echo "tested by CI already:${systems:- nowhere}"
-          echo "systems=$systems" >> "$GITHUB_OUTPUT"
+      - id: source
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: check
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: klassic-verify-${{ needs.check.outputs.tree }}
+      queue: max
+    uses: ./.github/workflows/verify.yml
+    with:
+      tree: ${{ needs.check.outputs.tree }}
+      without_macos: ${{ inputs.without_macos || false }}
 
   release-linux:
     needs: check
@@ -89,10 +88,8 @@ jobs:
         include:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            system: linux-x64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            system: linux-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
@@ -104,12 +101,8 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: ./.github/actions/cache-cargo
 
-      - name: Install musl tools, and gdb for the tests
-        run: sudo apt-get update && sudo apt-get install -y musl-tools clang gdb
-
-      - name: Test
-        if: ${{ !contains(needs.check.outputs.tested, matrix.system) }}
-        run: cargo test
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools clang
 
       - name: Build static binary
         run: cargo build --release --target ${{ matrix.target }}
@@ -150,10 +143,6 @@ jobs:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
       - uses: ./.github/actions/cache-cargo
 
-      - name: Test
-        if: ${{ !contains(needs.check.outputs.tested, 'macos') }}
-        run: cargo test
-
       - name: Build binaries
         run: |
           cargo build --release --target aarch64-apple-darwin
@@ -189,10 +178,6 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: ./.github/actions/cache-cargo
-
-      - name: Test
-        if: ${{ !contains(needs.check.outputs.tested, 'windows') }}
-        run: cargo test
 
       - name: Build binary
         run: cargo build --release --target x86_64-pc-windows-msvc
@@ -242,9 +227,14 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [release-linux, release-macos, release-windows, release-vscode]
+    needs: [verify, release-linux, release-macos, release-windows, release-vscode]
     # A job that never got a runner counts as cancelled, not as failed.
-    if: ${{ !failure() && !cancelled() && (needs.release-macos.result == 'success' || inputs.without_macos) }}
+    if: >-
+      !cancelled() && !failure() &&
+      needs.verify.result == 'success' && needs.verify.outputs.verified == 'true' &&
+      needs.release-linux.result == 'success' && needs.release-windows.result == 'success' &&
+      needs.release-vscode.result == 'success' &&
+      (needs.release-macos.result == 'success' || inputs.without_macos)
     runs-on: ubuntu-latest
     permissions:
       contents: write

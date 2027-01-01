@@ -51,8 +51,16 @@ the version and the release notes. Start the workflow on that branch with
 `--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
 step 4.
 
-The workflow runs the full test suite on each system where CI has not passed yet
-with exactly the same source, so it is quickest when CI has finished. It builds statically-linked `x86_64-unknown-linux-musl` and
+CI and Release queue checks by Git tree, so you can start a release while CI
+is running. A pull request, its merge and a release can share a successful
+run for seven days when the checked-out files match exactly. The verification
+summary links to the original run. Forks, incomplete checks, a run that omitted
+macOS, or an unavailable verification record cannot supply a new result.
+Start CI manually to force a fresh check. Native CI tests use optimization
+level 1 with debug assertions and overflow checks enabled.
+
+Packaging runs in parallel with verification. Every release builds and checks
+its own packages before publishing. It builds statically-linked `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` binaries (they run on any Linux of that
 architecture with no shared-library dependencies), macOS binaries
 for `aarch64-apple-darwin` and `x86_64-apple-darwin`, and a Windows
