@@ -3868,7 +3868,7 @@ def guiKeyDown(id: Int, event: Long): Boolean = {
     if(guiKeyed(id, mods, key)) true
     else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
     else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" &&
-            ((mods & guiPhysicalControlKey) != 0 || command != "")) {
+        ((mods & guiPhysicalControlKey) != 0 || command != "")) {
       // Let a focused canvas handle editing keys before AppKit consumes
       // them as responder-chain actions. Explicit shortcuts still win.
       guiTyped(focused, key, "", mods)
