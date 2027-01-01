@@ -108,6 +108,10 @@ interpreter to fall back to. Tests pin expected output directly.
   sentence about each builtin for `klassic doc` (a new builtin needs one)
 - `crates/klassic-native` — all native code generation (see below)
 - `crates/klassic-runtime` — the sources of the standard library, embedded
+- `crates/klassic-wasm` — the WebAssembly target (`wasm32-wasip1`, `wasm32-unknown-unknown`,
+  `web`): lowers the checked program to symbolic Wasm functions and assembles them in
+  process (`.wat` files hold its run-time routines); `klassic-native` calls it. See
+  `docs/compiler/` and the Wasm part of `docs/book/src/native/building.md`
 - `crates/klassic-macro-peg` — standalone macro PEG parser/evaluator
 
 ### Native code generation (`crates/klassic-native/src/`)
