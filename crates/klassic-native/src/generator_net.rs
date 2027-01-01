@@ -184,8 +184,8 @@ impl<M: Machine> Emitter<M> {
         } else {
             self.asm.net_call(call, count);
         }
-        for _ in 0..count {
-            self.asm.add_sp_imm(16);
+        if count != 0 {
+            self.asm.add_sp_imm(M::PUSH_STRIDE * count as u32);
         }
         if let Some(threads) = threads {
             self.asm.push(Reg::X0);

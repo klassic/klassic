@@ -574,7 +574,7 @@ impl<M: Machine> Emitter<M> {
         self.keep_pushed_roots(roots);
         self.forget_pushed_roots(roots);
         self.emit_shadow_pop(roots);
-        self.asm.add_sp_imm(16 * passed.len() as u32);
+        self.asm.add_sp_imm(M::PUSH_STRIDE * passed.len() as u32);
     }
 
     /// In a function's prologue: store argument `position` of `count` in the
@@ -584,7 +584,7 @@ impl<M: Machine> Emitter<M> {
             self.store_slot(ARG_REGS[position], offset);
             return;
         }
-        let from = 16 * (count - 1 - position) as u32;
+        let from = M::PUSH_STRIDE * (count - 1 - position) as u32;
         if heap {
             self.load_rooted_field(Reg::X0, Reg::X7, from);
         } else {

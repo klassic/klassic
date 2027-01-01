@@ -10,8 +10,8 @@
 //!   call set the condition flags for the generator to read. Other operations
 //!   may destroy them, so the test follows the comparison directly; `cset`,
 //!   branches, moves and loads in between must leave them alone.
-//! - The stack grows by 16 bytes for each `push`, `save_link` and
-//!   `push_frame_record`, so the generator can count slots.
+//! - Each push uses PUSH_STRIDE bytes. The link save uses LINK_BYTES and a
+//!   complete frame record (including the return address) always uses 16.
 //! - No operation changes a register it was not given, except as documented.
 
 use crate::NativeTarget;
@@ -508,6 +508,11 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     /// colours. Otherwise `PortableAsm`'s owner register is free as a scratch.
     const HAS_COLOR_REGISTERS: bool;
 
+    /// Spacing of expression operands and internal stack arguments.
+    const PUSH_STRIDE: u32;
+    /// Extra space for the return address across a nested call.
+    const LINK_BYTES: u32;
+
     /// Generator registers the shared interface's atomic operations use as
     /// temporaries. A call to a collector routine keeps every other one.
     const ATOMIC_TEMPORARIES: &'static [Reg];
@@ -902,7 +907,7 @@ pub(crate) trait Machine: Sized + CipherInstructions {
         };
         self.add_reg_sp_imm(Reg::X9, 0);
         for (at, &reg) in ARGUMENTS.iter().enumerate().take(count) {
-            self.ldr_imm(reg, Reg::X9, 16 * (count - 1 - at) as u32);
+            self.ldr_imm(reg, Reg::X9, Self::PUSH_STRIDE * (count - 1 - at) as u32);
         }
         match call {
             NetCall::Swap => return self.swap(),
@@ -987,7 +992,7 @@ pub(crate) trait Machine: Sized + CipherInstructions {
 
     fn convention(&self) -> Convention;
 
-    /// Call a C function. Argument `i` of `n` is the word `16 * (n - 1 - i)`
+    /// Call a C function. Argument `i` of `n` is the word `PUSH_STRIDE * (n - 1 - i)`
     /// bytes above the stack top, as `push` leaves them. The answer is in x0,
     /// in the first floating point register, or in the buffer for it; keeps
     /// no register but the frame's.

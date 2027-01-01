@@ -19,3 +19,5 @@ One { v = 42 }
 Err(division by zero)
 Ok(10)
 Ok(done)
+Err(division by zero)
+123456749:519

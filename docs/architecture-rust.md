@@ -237,7 +237,11 @@ The generator's parts:
 Details worth knowing:
 
 - Values that hold references are rooted in frame slots or on the machine
-  stack. `push_rooted` followed directly by `pop_rooted` costs nothing.
+  stack. Expression operands and stack-passed arguments use the target's
+  push stride, 8 bytes on x86-64 and 16 on AArch64. Only AArch64 reserves
+  a separate 16-byte link save. On x86-64 a C call saves the argument base,
+  aligns the stack to 16 bytes and restores the exact base after the call.
+  `push_rooted` followed directly by `pop_rooted` costs nothing.
 - Each mutator keeps a LIFO array of 8-byte `FrameRoot` cells. A pause records
   the top of each array. The collector scans and heals the cells concurrently.
   A load tests the relocation flag published to the thread with the field masks.
