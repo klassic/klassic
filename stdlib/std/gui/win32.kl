@@ -6227,15 +6227,15 @@ def guiWindowsPointer(id: Int, window: Long, message: Int, pointer: Int): Boolea
 def backendInputMethod(id: Int, enabled: Boolean): Unit = {
   val window = guiHandle(id)
   if(enabled) {
-    if(guiLongs[id][hInput] != 0L) {
-      guiImmAssociate(window, guiLongs[id][hInput])
-      guiLongs[id][hInput] = 0L
+    if(guiLongs[id][guiIme.context] != 0L) {
+      guiImmAssociate(window, guiLongs[id][guiIme.context])
+      guiLongs[id][guiIme.context] = 0L
     }
     backendCandidateWindow(id)
   } else {
     guiInts[id][pFlag] = 0
     if(getFocus() == window) guiResetInput(id)
-    guiLongs[id][hInput] = guiImmAssociate(window, 0L)
+    guiLongs[id][guiIme.context] = guiImmAssociate(window, 0L)
   }
 }
 
@@ -6253,16 +6253,16 @@ def guiResetInput(id: Int): Unit = {
 def backendCandidateWindow(id: Int): Unit = {
   val window = guiHandle(id)
   val n = guiInts[id]
-  if(getFocus() == window && n[pCaretHeight] > 0) {
+  if(getFocus() == window && n[guiIme.height] > 0) {
     val context = guiImmGet(window)
     if(context != 0L) {
       val before = guiStackTop
       val form = guiRoom(32L)
       val dpi = guiInts[guiOwner(id)][pDpi]
-      val x = n[pCaretX] * dpi / 96
-      val y = n[pCaretY] * dpi / 96
-      val right = x + guiMost(1, n[pCaretWidth] * dpi / 96)
-      val bottom = y + guiMost(1, n[pCaretHeight] * dpi / 96)
+      val x = n[guiIme.x] * dpi / 96
+      val y = n[guiIme.y] * dpi / 96
+      val right = x + guiMost(1, n[guiIme.width] * dpi / 96)
+      val bottom = y + guiMost(1, n[guiIme.height] * dpi / 96)
       // COMPOSITIONFORM CFS_POINT, then CANDIDATEFORM CFS_EXCLUDE.
       guiSetInt32(form + 4L, 2)
       guiSetInt32(form + 8L, x)
@@ -6329,6 +6329,27 @@ def guiImmChanged(id: Int, flags: Int): Unit = {
   if((flags & 8191) == 0) guiCancelComposition(id)
 }
 
+// Windows already routes the canvas through a GUI-thread window procedure.
+// Keep its user callback here, never pass a borrowed FFI closure to the OS.
+val guiMessageHandlers: Array<(Int, (NativeCanvasMessage) => Option<Long>)> = Array#empty()
+
+def backendOnCanvasMessage(id: Int, handler: (NativeCanvasMessage) => Option<Long>): Unit = {
+  backendNativeCanvas(id)
+  backendClearCanvasMessage(id)
+  guiMessageHandlers.push((id, handler))
+}
+
+def backendClearCanvasMessage(id: Int): Unit = guiDiscard(guiMessageHandlers, (entry) => entry._1 == id)
+
+def guiMessageAnswer(id: Int, handle: Long, message: Int, wParam: Long, lParam: Long): Option<Long> = {
+  mutable at = 0
+  while(at < guiMessageHandlers.size() && guiMessageHandlers[at]._1 != id) at += 1
+  if(at == guiMessageHandlers.size()) None else {
+    val handler = guiMessageHandlers[at]._2
+    handler(NativeCanvasMessage { handle; message; wParam; lParam })
+  }
+}
+
 def guiCanvasMessage(id: Int, kind: Int, window: Long, message: Int, first: Long, second: Long): Long = {
   guiMessageAnswer(id, window, message, first, second) match {
     case Some(answer) => answer
@@ -6347,7 +6368,7 @@ def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, s
     defWindowProc(window, message, first, second & 2147483647L)
   } else if(input && message == 269) {
     // WM_IME_STARTCOMPOSITION
-    numbers[pPreedit] = 1
+    numbers[guiIme.preedit] = 1
     backendCandidateWindow(id)
     0L
   } else if(input && message == 271) {

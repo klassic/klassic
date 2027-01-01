@@ -5,16 +5,18 @@ export {
   record CompositionEvent { action: String; text: String; start: Int; end: Int }
 }
 
-// These common slots have no other use on a plain canvas. pInput is 0
-// initially, 2 with a listener only, 1 while enabled and -1 after disabling.
-// pPreedit is 1 during composition, 2 while waiting for GTK to finish.
-val pInput = pEditRow
-val pPreedit = pEditColumn
-val pCaretX = pSortColumn
-val pCaretY = pSortOrder
-val pCaretWidth = pMods
-val pCaretHeight = pMany
-val hInput = hMore
+// These slots have no other use on a plain canvas. One layout value
+// keeps the hidden argument list of event-loop callers short.
+record GuiInputSlots {
+  mode: Int; preedit: Int; x: Int; y: Int; width: Int; height: Int; context: Int
+}
+
+// mode is 0 initially, 2 with a listener only, 1 while enabled and -1
+// after disabling. preedit is 1 during composition, 2 while waiting for GTK.
+val guiIme = GuiInputSlots {
+  mode = pEditRow; preedit = pEditColumn; x = pSortColumn; y = pSortOrder
+  width = pMods; height = pMany; context = hMore
+}
 
 val guiCompositions: Array<CompositionEvent> = Array#empty()
 mutable guiCompositionAt = 0
@@ -29,13 +31,13 @@ def guiNextComposition(): CompositionEvent = {
   event
 }
 
-def guiInput(id: Int): Boolean = guiInts[id][pInput] == 1
-def guiPreediting(id: Int): Boolean = guiInts[id][pPreedit] != 0
+def guiInput(id: Int): Boolean = guiInts[id][guiIme.mode] == 1
+def guiPreediting(id: Int): Boolean = guiInts[id][guiIme.preedit] != 0
 
 def guiComposition(id: Int, action: String, text: String, start: Int, end: Int): Unit = {
   // An input method can finish before a focus change is delivered. Even when
   // focus was moved by the program, the final text or cancellation is owed.
-  guiInts[id][pPreedit] = guiOne(action == "preedit")
+  guiInts[id][guiIme.preedit] = guiOne(action == "preedit")
   guiCompositions.push(CompositionEvent { action; text; start; end })
   guiRaisedIds.push(id)
   guiRaisedActs.push(aComposition)
@@ -70,18 +72,18 @@ export {
   def onComposition(canvas: Widget, handler: (CompositionEvent) => Unit): Unit = {
     val id = guiCanvasOf(canvas)
     guiOn(id, aComposition, () => handler(guiNextComposition()))
-    if(guiInts[id][pInput] == 0) guiInts[id][pInput] = 2
+    if(guiInts[id][guiIme.mode] == 0) guiInts[id][guiIme.mode] = 2
   }
 
   // Enable text entry in Insert mode, disable it to return to ordinary key events.
   def setInputMethod(canvas: Widget, enabled: Boolean): Unit = {
     val id = guiCanvasOf(canvas)
-    if(guiInts[id][pInput] == 0) {
+    if(guiInts[id][guiIme.mode] == 0) {
       guiOn(id, aComposition, () => { guiNextComposition(); () })
     }
     val state = if(enabled) 1 else -1
-    if(guiInts[id][pInput] != state) {
-      guiInts[id][pInput] = state
+    if(guiInts[id][guiIme.mode] != state) {
+      guiInts[id][guiIme.mode] = state
       if(!enabled) guiCancelComposition(id)
       backendInputMethod(id, enabled)
     }
@@ -92,10 +94,10 @@ export {
     val id = guiCanvasOf(canvas)
     if(width < 0 || height <= 0) __fail("gui: invalid caret rectangle")
     val numbers = guiInts[id]
-    numbers[pCaretX] = x
-    numbers[pCaretY] = y
-    numbers[pCaretWidth] = width
-    numbers[pCaretHeight] = height
+    numbers[guiIme.x] = x
+    numbers[guiIme.y] = y
+    numbers[guiIme.width] = width
+    numbers[guiIme.height] = height
     if(guiInput(id)) backendCandidateWindow(id)
   }
 
