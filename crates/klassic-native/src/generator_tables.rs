@@ -10,8 +10,8 @@ use klassic_span::{Diagnostic, SourceFile, Span};
 use klassic_syntax::{ArithOp, BinaryOp, DefDetails, Expr, ShiftKind, parse_source_at};
 
 use super::{
-    Emitter, GenericFunction, ListElem, ValueType, elem_value_type, is_boxed_scalar,
-    is_heap_pointer, list_elem_of, never_equal, unsupported,
+    Emitter, GenericFunction, ListElem, ValueType, is_boxed_scalar, is_heap_pointer, never_equal,
+    unsupported,
 };
 use crate::gc_shape::BuiltinShape;
 use crate::machine::{Address, BranchKind, Cond, Label, Machine, NetCall, Reg};
@@ -204,13 +204,15 @@ impl<M: Machine> Emitter<M> {
     /// from lists, and `None` of one from `Some(1)`. `None` when no table has
     /// both.
     pub(super) fn merge_key(&mut self, held: Option<ListElem>, key: ValueType) -> Option<ListElem> {
-        let key = list_elem_of(key)?;
+        let key = self.types.list_elem_of(key)?;
         match held {
             Some(held) if held != key => self
                 .merge_elements(held, key)
                 // A key that may be null is kept in another way than one that
                 // is not.
-                .filter(|merged| !matches!(elem_value_type(*merged), ValueType::Nullable(_))),
+                .filter(|merged| {
+                    !matches!(self.types.elem_value_type(*merged), ValueType::Nullable(_))
+                }),
             _ => Some(key),
         }
     }
@@ -225,7 +227,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let key_ty = self.present_expression(key)?;
         let Some(merged) = self.merge_key(Some(key_elem), key_ty) else {
-            if !never_equal(key_ty, elem_value_type(key_elem)) {
+            if !never_equal(key_ty, self.types.elem_value_type(key_elem)) {
                 return Err(unsupported(
                     key.span(),
                     "a key of a different type than the map's keys",
@@ -235,7 +237,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X0, 0);
             return Ok(());
         };
-        let key_ty = elem_value_type(merged);
+        let key_ty = self.types.elem_value_type(merged);
         let table = self.reserve_locals(16);
         self.store_slot(Reg::X0, table + 8);
         self.pop_rooted(Reg::X0);
@@ -492,9 +494,9 @@ impl<M: Machine> Emitter<M> {
         let done = self.asm.new_label();
         let mut wanted = candidate;
         if let ValueType::Nullable(inner) = candidate
-            && elem_value_type(elem) != candidate
+            && self.types.elem_value_type(elem) != candidate
         {
-            wanted = elem_value_type(inner);
+            wanted = self.types.elem_value_type(inner);
             self.asm.branch(absent, BranchKind::CompareZero(Reg::X1));
             if super::is_boxed_if_nullable(wanted) {
                 self.emit_unbox_operand(Reg::X1, wanted);
@@ -529,7 +531,7 @@ impl<M: Machine> Emitter<M> {
         };
         self.push_rooted(Reg::X0);
         let key_ty = self.present_expression(key)?;
-        if list_elem_of(key_ty).is_none() {
+        if self.types.list_elem_of(key_ty).is_none() {
             return Err(unsupported(key.span(), what));
         }
         let slots = self.reserve_locals(16);
@@ -544,14 +546,14 @@ impl<M: Machine> Emitter<M> {
                     "klassicTableRemove",
                     &[
                         (slots, ValueType::Ptr),
-                        (slots + 8, elem_value_type(merged)),
+                        (slots + 8, self.types.elem_value_type(merged)),
                         (owner, ValueType::Int),
                     ],
                     key.span(),
                 )?;
             }
             // Nothing the table holds can equal it.
-            (None, Some(held)) if !never_equal(key_ty, elem_value_type(held)) => {
+            (None, Some(held)) if !never_equal(key_ty, self.types.elem_value_type(held)) => {
                 return Err(unsupported(key.span(), "a key of another type"));
             }
             _ => {}
@@ -971,7 +973,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(done, BranchKind::Unconditional);
             }
             ValueType::Nullable(elem) => {
-                let present = elem_value_type(elem);
+                let present = self.types.elem_value_type(elem);
                 if super::is_boxed_if_nullable(present) {
                     self.emit_unbox_operand(Reg::X0, present);
                 }
@@ -1256,7 +1258,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.asm.cset(Reg::X0, Cond::Eq);
             }
-            ValueType::List(elem) if is_compared_in_place(elem_value_type(elem)) => {
+            ValueType::List(elem) if is_compared_in_place(self.types.elem_value_type(elem)) => {
                 self.emit_list_eq(elem, span)?;
             }
             ValueType::List(_)
@@ -1341,7 +1343,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
             }
             ValueType::Nullable(elem) => {
-                let present = elem_value_type(elem);
+                let present = self.types.elem_value_type(elem);
                 if super::is_boxed_if_nullable(present) {
                     self.emit_unbox_operand(Reg::X0, present);
                     self.emit_unbox_operand(Reg::X1, present);
@@ -1486,7 +1488,7 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let rest = fields.iter().rposition(|field| match field {
-            ValueType::Nullable(elem) => elem_value_type(*elem) == owner,
+            ValueType::Nullable(elem) => self.types.elem_value_type(*elem) == owner,
             field => *field == owner,
         });
         for (at, ty) in fields.iter().enumerate() {

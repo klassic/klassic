@@ -17,10 +17,7 @@
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
-use super::{
-    Emitter, Packed, ValueType, elem_value_type, is_boxed_scalar, is_heap_pointer, list_elem_of,
-    unpacked, unsupported,
-};
+use super::{Emitter, Packed, ValueType, is_boxed_scalar, is_heap_pointer, unpacked, unsupported};
 use crate::gc_shape::BuiltinShape;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg, Width};
 
@@ -36,18 +33,6 @@ fn storage_shape(element: ValueType) -> BuiltinShape {
         BuiltinShape::RawBytes
     } else {
         BuiltinShape::PointerList
-    }
-}
-
-/// How an array that a call makes keeps elements of type `ty`: the lowering of
-/// the numeric types adds an argument that says it where the type does not.
-fn kept_as(ty: ValueType, kept: &[Expr]) -> ValueType {
-    match kept {
-        [Expr::String { value, .. }] if value == klassic_types::numeric::MAY_BE_NULL => {
-            super::nullable_elem(ty).map_or(ty, super::nullable)
-        }
-        [Expr::String { value, .. }] => Packed::named(value).map_or(ty, ValueType::Packed),
-        _ => ty,
     }
 }
 
@@ -107,10 +92,10 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// Whether arrays of these elements are stored in the same way.
-    pub(super) fn same_storage(left: ValueType, right: ValueType) -> bool {
+    pub(super) fn same_storage(&self, left: ValueType, right: ValueType) -> bool {
         left == ValueType::Never
             || right == ValueType::Never
-            || (width(left) == width(right) && super::is_kept_alike(left, right))
+            || (width(left) == width(right) && self.types.is_kept_alike(left, right))
     }
 
     /// Replace the array in x0 by a list of its elements, and give its type.
@@ -120,7 +105,7 @@ impl<M: Machine> Emitter<M> {
         array: ValueType,
         span: Span,
     ) -> Result<ValueType, Diagnostic> {
-        let Some(elem) = list_elem_of(element) else {
+        let Some(elem) = self.types.list_elem_of(element) else {
             // Of `Never`, so without elements.
             self.asm.mov_imm64(Reg::X0, 0);
             return Ok(ValueType::EmptyList);
@@ -226,7 +211,7 @@ impl<M: Machine> Emitter<M> {
         let ty = self.expression(value)?;
         let ty = self.unbox_nullable_for(ty, element);
         let ty = self.narrow_record(ty, element);
-        if ty == ValueType::Never || self.fits(ty, element) && Self::same_storage(ty, element) {
+        if ty == ValueType::Never || self.fits(ty, element) && self.same_storage(ty, element) {
             return Ok(());
         }
         Err(unsupported(
@@ -278,7 +263,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Result<(), Diagnostic> {
         let is_text = self
             .static_type_under(indexed, &mut Vec::new(), 0)
-            .map(super::without_null)
+            .map(|x| self.types.without_null(x))
             == Some(ValueType::Str);
         let (message, size, general) = match is_text {
             true => (
@@ -344,7 +329,7 @@ impl<M: Machine> Emitter<M> {
         Ok(Some(match (name, arguments) {
             ("Array#empty", kept) => {
                 self.emit_empty_array();
-                self.array_of(kept_as(ValueType::Never, kept), span)
+                self.array_of(self.types.kept_as(ValueType::Never, kept), span)
                     .ok_or_else(|| unsupported(span, "an array without the prelude"))?
             }
             ("Array#new", [size, value, kept @ ..]) => {
@@ -354,7 +339,7 @@ impl<M: Machine> Emitter<M> {
                 self.asm.cmp_imm(Reg::X0, 0);
                 self.emit_call_error_unless(Cond::Ge, "got a negative size");
                 let given = self.expression(value)?;
-                let element = kept_as(given, kept);
+                let element = self.types.kept_as(given, kept);
                 if element != given && matches!(element, ValueType::Nullable(_)) {
                     self.emit_box_nullable(given);
                 }
@@ -370,12 +355,12 @@ impl<M: Machine> Emitter<M> {
             ("Array#fromList", [list, kept @ ..]) => {
                 let list_ty = self.present_expression(list)?;
                 let element = match list_ty {
-                    ValueType::List(elem) => elem_value_type(elem),
+                    ValueType::List(elem) => self.types.elem_value_type(elem),
                     ValueType::EmptyList => ValueType::Never,
                     _ => return Err(unsupported(list.span(), "an array of this value")),
                 };
                 let is_empty = element == ValueType::Never;
-                let element = kept_as(element, kept);
+                let element = self.types.kept_as(element, kept);
                 let array = self
                     .array_of(element, span)
                     .ok_or_else(|| unsupported(span, "an array without the prelude"))?;
@@ -989,7 +974,7 @@ impl<M: Machine> Emitter<M> {
     /// Whether `x[i]` reads from something other than an array.
     fn is_indexed_otherwise(&mut self, indexed: &Expr) -> bool {
         self.static_type_under(indexed, &mut Vec::new(), 0)
-            .map(super::without_null)
+            .map(|x| self.types.without_null(x))
             .is_some_and(|ty| {
                 matches!(
                     ty,
@@ -1006,7 +991,7 @@ impl<M: Machine> Emitter<M> {
     fn indexed(&mut self, indexed: &Expr, at: &Expr, span: Span) -> Result<ValueType, Diagnostic> {
         let ty = self
             .static_type_under(indexed, &mut Vec::new(), 0)
-            .map(super::without_null);
+            .map(|x| self.types.without_null(x));
         let read = |name| crate::en_call(name, vec![indexed.clone(), at.clone()], span);
         match ty {
             Some(ValueType::Str) => self.expression(&read("at")),
@@ -1024,7 +1009,7 @@ impl<M: Machine> Emitter<M> {
                     ValueType::EmptyList | ValueType::Never => return Ok(ValueType::Never),
                     _ => return Err(unsupported(span, "reading an element of this value")),
                 };
-                let element = elem_value_type(elem);
+                let element = self.types.elem_value_type(elem);
                 self.emit_load_field(Reg::X0, 0, element);
                 Ok(element)
             }
@@ -1043,11 +1028,11 @@ impl<M: Machine> Emitter<M> {
         let first = arguments
             .first()
             .and_then(|argument| self.static_type_under(argument, locals, depth + 1))
-            .map(super::without_null);
+            .map(|x| self.types.without_null(x));
         let element = first.and_then(|ty| self.array_element(ty));
         if name == "Array#get" {
             match first {
-                Some(ValueType::List(elem)) => return Some(elem_value_type(elem)),
+                Some(ValueType::List(elem)) => return Some(self.types.elem_value_type(elem)),
                 Some(ValueType::EmptyList) => return Some(ValueType::Never),
                 Some(ValueType::Str) => return Some(ValueType::Str),
                 Some(ValueType::Map(..) | ValueType::EmptyMap) => {
@@ -1064,20 +1049,20 @@ impl<M: Machine> Emitter<M> {
             "Array#get" | "Array#pop" => element,
             "Array#toList" => match element? {
                 ValueType::Never => Some(ValueType::EmptyList),
-                element => list_elem_of(element).map(ValueType::List),
+                element => self.types.list_elem_of(element).map(ValueType::List),
             },
-            "Array#empty" => self.array_of(kept_as(ValueType::Never, arguments), span),
+            "Array#empty" => self.array_of(self.types.kept_as(ValueType::Never, arguments), span),
             "Array#new" => {
                 let value = self.static_type_under(arguments.get(1)?, locals, depth + 1)?;
-                self.array_of(kept_as(value, arguments.get(2..)?), span)
+                self.array_of(self.types.kept_as(value, arguments.get(2..)?), span)
             }
             "Array#fromList" => {
                 let element = match first? {
-                    ValueType::List(elem) => elem_value_type(elem),
+                    ValueType::List(elem) => self.types.elem_value_type(elem),
                     ValueType::EmptyList => ValueType::Never,
                     _ => return None,
                 };
-                self.array_of(kept_as(element, arguments.get(1..)?), span)
+                self.array_of(self.types.kept_as(element, arguments.get(1..)?), span)
             }
             _ => None,
         }

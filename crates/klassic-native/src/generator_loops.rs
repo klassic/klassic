@@ -29,9 +29,7 @@ use super::generator_arrays::{ELEMENTS, STORAGE};
 use super::generator_calls::global_name;
 use super::generator_inline::inlined_call;
 use super::generator_parts::RecordInParts;
-use super::{
-    Emitter, ErrorSite, ValueType, elem_value_type, is_boxed_scalar, unpacked, unsupported,
-};
+use super::{Emitter, ErrorSite, ValueType, is_boxed_scalar, unpacked, unsupported};
 use crate::expr_walk::children;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 use crate::owned_tables::{assigns, is_unclear};
@@ -1327,7 +1325,7 @@ impl<M: Machine> Emitter<M> {
         let (slot, ValueType::List(element)) = self.lookup(name)? else {
             return None;
         };
-        let element = elem_value_type(element);
+        let element = self.types.elem_value_type(element);
         let plain = is_boxed_scalar(element) && !self.boxed_mutable_slots.contains(&slot);
         plain.then_some(element)
     }
@@ -1344,7 +1342,7 @@ impl<M: Machine> Emitter<M> {
         else {
             return Ok(false);
         };
-        let ty = elem_value_type(element);
+        let ty = self.types.elem_value_type(element);
         // The cell is a reference that no root holds. Nothing moves it before
         // the loop is over, and the list keeps it alive.
         let mut slot = |name: &str, ty| {
