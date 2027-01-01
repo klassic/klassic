@@ -1778,6 +1778,20 @@ impl<M: Machine> Emitter<M> {
             .collect()
     }
 
+    // Calls made after replay need the same hidden slots as source calls.
+    // A callback can reach a module binding through another callback or
+    // a named function without mentioning the binding in its own body.
+    fn callback_globals(&self, id: usize) -> std::collections::BTreeSet<String> {
+        self.callback_graph(vec![id])
+            .into_iter()
+            .flat_map(|nested| {
+                let (params, body) = &self.lambdas[nested];
+                self.global_uses.reached_from(params, body)
+            })
+            .map(|name| super::generator_calls::global_key(&name))
+            .collect()
+    }
+
     fn callback_graph(&self, roots: Vec<usize>) -> Vec<usize> {
         let mut graph = self.lambdas_reached(roots);
         let mut cursor = 0;
@@ -3659,6 +3673,7 @@ impl<M: Machine> Emitter<M> {
                 let env = &self.lambda_envs[t.lambda];
                 let body = &self.lambdas[t.lambda].1;
                 let mut free = crate::expr_walk::free_names(body);
+                free.extend(self.callback_globals(t.lambda));
                 // A worker sees the variables read by the callbacks it
                 // invokes in the parent's frame, even when the worker
                 // itself only mentions the callback's name.
@@ -3792,7 +3807,8 @@ impl<M: Machine> Emitter<M> {
                 }
                 let (params, body) = &self.lambdas[id];
                 let env = &self.lambda_envs[id];
-                let free = crate::expr_walk::free_names(body);
+                let mut free = crate::expr_walk::free_names(body);
+                free.extend(self.callback_globals(id));
                 let used = |n: &String| !params.contains(n) && free.contains(n);
                 if env.aliases.iter().any(|(n, _)| used(n)) {
                     return None;
