@@ -137,6 +137,7 @@ export {
   extern "gdi32.dll" def createCompatibleDC(dc: Long): Long = "CreateCompatibleDC"
   extern "gdi32.dll" def createCompatibleBitmap(dc: Long, width: Int, height: Int): Long = "CreateCompatibleBitmap"
   extern "gdi32.dll" def bitBlt(to: Long, x: Int, y: Int, width: Int, height: Int, from: Long, fromX: Int, fromY: Int, how: Int): Int = "BitBlt"
+  extern "gdi32.dll" def getTextFace(dc: Long, count: Int, face: Long): Int = "GetTextFaceW"
   extern "gdi32.dll" def selectObject(dc: Long, object: Long): Long = "SelectObject"
   extern "gdi32.dll" def deleteDC(dc: Long): Int = "DeleteDC"
   extern "gdi32.dll" def deleteObject(object: Long): Int = "DeleteObject"
@@ -295,7 +296,7 @@ mutable guiThemeStale = false
 // Tables whose chosen lines have changed since they were last looked at.
 val guiUnsettled: Array<Int> = Array#empty()
 // Height, weight, monospaced, HFONT and the number of controls still using it.
-val guiFonts: Array<(Int, Int, Boolean, Long, Int)> = Array#empty()
+val guiFonts: Array<(Int, Int, String, Long, Int)> = Array#empty()
 val guiFontLimit = 32
 val guiPictures: Array<(String, Long)> = Array#empty()
 // The handle of each node of each tree.
@@ -471,6 +472,8 @@ def guiBuild(): Int = {
   if(String#isInt(build)) String#parseInt(build) else 0
 }
 
+def backendUsesCommand(): Boolean = false
+
 def backendDark(): Boolean = guiSetting(-2147483647L, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", false) == "0"
 
 // STD_ERROR_HANDLE: a program without a console has one only if it was given.
@@ -527,25 +530,40 @@ def guiDropIdleFont(): Unit = {
   }
 }
 
-def guiFontOf(dots: Int, bold: Boolean, mono: Boolean = false): Long = {
+def guiFontOf(dots: Int, bold: Boolean, mono: Boolean = false, family: String = ""): Long = {
+  val familyKey = if(mono) "Consolas" else family
   val weight = if(bold) 600 else 400
   mutable found = 0L
   mutable at = 0
   while(at < guiFonts.size() && found == 0L) {
-    val (size, strength, fixed, font, _) = guiFonts[at]
-    if(size == dots && strength == weight && mono == fixed) {
+    val (size, strength, cachedFamily, font, _) = guiFonts[at]
+    if(size == dots && strength == weight && familyKey == cachedFamily) {
       found = font
     }
     at += 1
   }
   if(found == 0L) {
     // DEFAULT_CHARSET, CLEARTYPE_QUALITY
-    val face = if(mono) guiWide("Consolas") else guiFace
+    val face = if(familyKey != "") guiWide(familyKey) else guiFace
     found = createFont(0 - dots, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, if(mono) 49 else 0, face)
-    if(mono) guiFree(face)
+    if(familyKey != "") guiFree(face)
+    if(family != "") {
+      // GDI may silently substitute a different face for a missing family.
+      if(found == 0L) return guiFontOf(dots, bold)
+      val before = guiStackTop
+      val actual = guiRoom(64L)
+      val old = selectObject(guiRuler, found)
+      val matches = getTextFace(guiRuler, 32, actual) > 0 && toLowerCase(guiNarrow(actual)) == toLowerCase(family)
+      selectObject(guiRuler, old)
+      guiStackTop = before
+      if(!matches) {
+        deleteObject(found)
+        return guiFontOf(dots, bold)
+      }
+    }
     if(found != 0L) {
       if(guiFonts.size() >= guiFontLimit) guiDropIdleFont()
-      guiFonts.push((dots, weight, mono, found, 0))
+      guiFonts.push((dots, weight, familyKey, found, 0))
     }
   }
   found
@@ -564,9 +582,9 @@ def guiFontFor(id: Int): Long = {
 def guiFontUsers(font: Long, change: Int): Unit = if(font != 0L) {
   mutable at = 0
   while(at < guiFonts.size()) {
-    val (size, weight, mono, handle, users) = guiFonts[at]
+    val (size, weight, cachedFamily, handle, users) = guiFonts[at]
     if(handle == font) {
-      guiFonts[at] = (size, weight, mono, handle, users + change)
+      guiFonts[at] = (size, weight, cachedFamily, handle, users + change)
       if(change < 0 && guiFonts.size() > guiFontLimit) guiDropIdleFont()
       break
     }
@@ -624,8 +642,8 @@ def backendLineWidth(id: Int, words: String): Int = {
 // How far a small square beside a line of nine points is below its top
 def guiSwatchDrop(): Double = 4.0
 
-def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
-  val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold, mono), 0)
+def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false, family: String = ""): Int = {
+  val (wide, _) = guiTextSize(words, guiFontOf(guiPoints(size), bold, mono, family), 0)
   guiUndots(wide)
 }
 
@@ -1181,7 +1199,7 @@ def guiSizedTo(id: Int, kind: Int, tall: Int): Unit = {
   } else if(guiEdits(id) || guiIsNumber(kind)) {
     guiReframe(guiHandle(id))
     guiShowBeginning(guiHandle(id))
-  } else if(guiIsCanvas(kind) && guiInts[id][pSpan] == 2) {
+  } else if(guiIsCanvas(kind) && guiInts[id][pNotifySize] == 1) {
     guiRaise(id, aSize)
   }
   guiInvalidateAll(guiHandle(id))
@@ -1835,11 +1853,11 @@ def guiPaintSplit(id: Int, dc: Long, graphics: Long, width: Int, height: Int): U
   }
 }
 
-def guiCanvasWords(dc: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean): Unit = {
+def guiCanvasWords(dc: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean, family: String = ""): Unit = {
   val left = guiNearest(x * double(guiDpi) / 96.0)
   val top = guiNearest(y * double(guiDpi) / 96.0)
   // DT_NOCLIP | DT_NOPREFIX | DT_EXPANDTABS
-  guiWriteAs(dc, words, guiFontOf(guiPoints(size), bold, mono), guiShade(color, 0), left, top, left + 1, top + 1, 256 + 2048 + 64)
+  guiWriteAs(dc, words, guiFontOf(guiPoints(size), bold, mono, family), guiShade(color, 0), left, top, left + 1, top + 1, 256 + 2048 + 64)
 }
 
 def backendPixelRoom(count: Long): Long = guiAllocate(count)
@@ -1872,6 +1890,7 @@ def guiPaintShape(dc: Long, graphics: Long, shape: guiShape): Unit = shape match
     guiPaintRaster(graphics, x, y, width, height, surface, left, top, columns, rows, smooth)
   case GuiPath(steps, thickness, color) => guiInkPath(graphics, steps, thickness, guiShade(color, 0))
   case GuiWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, false)
+  case GuiFamilyWords(x, y, words, size, bold, color, family) => guiCanvasWords(dc, x, y, words, size, bold, color, false, family)
   case GuiMonoWords(x, y, words, size, bold, color) => guiCanvasWords(dc, x, y, words, size, bold, color, true)
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
@@ -5965,7 +5984,7 @@ def guiWindowSays(id: Int, window: Long, message: Int, first: Long, second: Long
         numbers[pInnerWide] = wide
         numbers[pInnerTall] = tall
         guiStain(id)
-        if(numbers[pSpan] == 2) {
+        if(numbers[pNotifySize] == 1) {
           guiRaise(id, aSize)
         }
         if(guiStepping > 0 && numbers[pFlag] == 1) {

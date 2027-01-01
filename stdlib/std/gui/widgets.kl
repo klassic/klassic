@@ -763,6 +763,8 @@ def guiStopsOf(window: Int): Array<Int> = {
 val guiShiftKey = 1
 val guiControlKey = 2
 val guiAltKey = 4
+// Ctrl and Cmd are portable aliases. AppKit has a second, physical Control key.
+val guiPhysicalControlKey = 8
 
 def guiParseKeys(id: Int, keys: String): Unit = {
   mutable rest = keys
@@ -772,11 +774,13 @@ def guiParseKeys(id: Int, keys: String): Unit = {
   while(at > 0 && at < length(rest) - 1) {
     val part = toLowerCase(substring(rest, 0, at))
     if(part == "shift") {
-      mods += guiShiftKey
+      mods = mods | guiShiftKey
     } else if(part == "ctrl" || part == "cmd") {
-      mods += guiControlKey
+      mods = mods | guiControlKey
+    } else if(part == "control") {
+      mods = mods | (if(backendUsesCommand()) guiPhysicalControlKey else guiControlKey)
     } else if(part == "alt") {
-      mods += guiAltKey
+      mods = mods | guiAltKey
     } else {
       __fail("gui: \"#{keys}\" is no shortcut such as \"Ctrl+Shift+S\" or \"F5\"")
     }
@@ -793,11 +797,11 @@ def guiParseKeys(id: Int, keys: String): Unit = {
 // How a menu writes the shortcut of item `id`.
 def guiKeysText(id: Int): String = {
   val mods = guiInts[id][pMods]
-  (if(mods / guiControlKey % 2 == 1) "Ctrl+" else "") + (if(mods / guiAltKey % 2 == 1) "Alt+" else "") + (if(mods % 2 == 1) "Shift+" else "") + guiTexts[id][tKey]
+  (if((mods & guiPhysicalControlKey) != 0) "Control+" else "") + (if(mods / guiControlKey % 2 == 1) "Ctrl+" else "") + (if(mods / guiAltKey % 2 == 1) "Alt+" else "") + (if(mods % 2 == 1) "Shift+" else "") + guiTexts[id][tKey]
 }
 
 // Run `handler` at `keys` such as "Ctrl+F", "Alt+Left" or "F5" anywhere in a
-// window. Ctrl is the Command key on macOS. Keys with names are "Enter",
+// window. Ctrl and Cmd mean Command on macOS. Control always means physical Control. Keys with names are "Enter",
 // "Escape", "Tab", "Space", "Backspace", "Delete", "Insert", "Home", "End",
 // "PageUp", "PageDown", "Left", "Right", "Up", "Down" and "F1" to "F12".
 export def shortcut(window: Widget, keys: String, handler: () => Unit): Widget = {
@@ -1065,7 +1069,6 @@ export def onClose(window: Widget, handler: () => Unit): Unit = guiOn(guiCheckKi
 export def onResize(widget: Widget, handler: (Int, Int) => Unit): Unit = {
   val id = guiCheck(widget)
   val window = guiKind(id) == guiWindowKind
-  guiInts[id][pSpan] = 2
   guiOn(id, aSize, () => {
     if(guiIsChart(id)) {
       guiChartStale(id)

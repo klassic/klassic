@@ -43,6 +43,7 @@ export {
   extern "/usr/lib/libobjc.A.dylib" def sendAAA(object: Long, name: Long, a: Long, b: Long, c: Long): Long = "objc_msgSend"
   extern "/usr/lib/libobjc.A.dylib" def sendAAAA(object: Long, name: Long, a: Long, b: Long, c: Long, d: Long): Long = "objc_msgSend"
   extern "/usr/lib/libobjc.A.dylib" def sendD(object: Long, name: Long, d: Double): Long = "objc_msgSend"
+  extern "/usr/lib/libobjc.A.dylib" def sendAAAD(object: Long, name: Long, family: Long, traits: Long, weight: Long, size: Double): Long = "objc_msgSend"
   extern "/usr/lib/libobjc.A.dylib" def sendAD(object: Long, name: Long, arg: Long, d: Double): Long = "objc_msgSend"
   extern "/usr/lib/libobjc.A.dylib" def sendDD(object: Long, name: Long, d: Double, e: Double): Long = "objc_msgSend"
   extern "/usr/lib/libobjc.A.dylib" def sendDDDD(object: Long, name: Long, a: Double, b: Double, c: Double, d: Double): Long = "objc_msgSend"
@@ -417,6 +418,8 @@ def guiCursors(id: Int, view: Long): Unit = if(id >= 0 && guiAlive(id)) {
   }
 }
 
+def backendUsesCommand(): Boolean = true
+
 def backendDark(): Boolean = guiUtf8(sendA(guiGet(objcClass("NSUserDefaults"), "standardUserDefaults"), selector("stringForKey:"), guiString("AppleInterfaceStyle"))) == "Dark"
 
 // Whether somebody sees what the program writes to standard error. For a bundle
@@ -495,8 +498,13 @@ def guiStandardMenus(target: Long): Unit = {
 
 def guiColorOf(rgb: Int): Long = sendDDDD(objcClass("NSColor"), selector("colorWithSRGBRed:green:blue:alpha:"), double(rgb / 65536) / 255.0, double(rgb / 256 % 256) / 255.0, double(rgb % 256) / 255.0, 1.0)
 
-def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false): Long = {
+def guiFontOf(points: Double, bold: Boolean, mono: Boolean = false, family: String = ""): Long = {
   val fonts = objcClass("NSFont")
+  if(family != "") {
+    val manager = guiGet(objcClass("NSFontManager"), "sharedFontManager")
+    val selected = sendAAAD(manager, selector("fontWithFamily:traits:weight:size:"), guiString(family), if(bold) 2L else 0L, if(bold) 9L else 5L, points)
+    if(selected != 0L) return selected
+  }
   if(mono) {
     // A font lookup can return nil. Never put that into the attributes
     // dictionary. Use the same face for measuring and painting.
@@ -539,9 +547,9 @@ def backendLineWidth(id: Int, words: String): Int = {
 // How far a small square beside a line of nine points is below its top
 def guiSwatchDrop(): Double = 3.0
 
-def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
+def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false, family: String = ""): Int = {
   val pool = poolPush()
-  val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold, mono), 0))
+  val extent = sendAForExtent(guiString(words), selector("sizeWithAttributes:"), guiAttributes(guiFontOf(guiPoints(size), bold, mono, family), 0))
   poolPop(pool)
   guiUp(extent.width)
 }
@@ -675,6 +683,7 @@ def guiPaintShape(shape: guiShape): Unit = shape match {
   case GuiRaster(x, y, width, height, surface, left, top, columns, rows, smooth) =>
     guiPaintRaster(guiGet(guiGet(objcClass("NSGraphicsContext"), "currentContext"), "CGContext"), x, y, width, height, surface, left, top, columns, rows, smooth)
   case GuiPath(steps, thickness, color) => guiInkPath(steps, thickness, guiShade(color, 0))
+  case GuiFamilyWords(x, y, words, size, bold, color, family) => guiWrite(words, guiFontOf(guiPoints(size), bold, false, family), guiShade(color, 0), x, y)
   case GuiMonoWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold, true), guiShade(color, 0), x, y)
   case GuiWords(x, y, words, size, bold, color) => guiWrite(words, guiFontOf(guiPoints(size), bold), guiShade(color, 0), x, y)
   case GuiPicture(x, y, width, height, path) => {
@@ -1306,7 +1315,7 @@ def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
       }
     } else if(guiIsSplit(kind) || (guiIsImage(kind) && numbers[pFlag] == 1)) {
       guiSet(guiHandle(guiOwner(id)), "invalidateCursorRectsForView:", outer)
-    } else if(guiIsCanvas(kind) && resized && numbers[pSpan] == 2) {
+    } else if(guiIsCanvas(kind) && resized && numbers[pNotifySize] == 1) {
       guiRaise(id, aSize)
     }
   }
@@ -3302,7 +3311,7 @@ def backendMenuItem(id: Int): Unit = {
     val item = guiKeyEntry(guiTexts[id][tText], selector("act:"), guiKeySign(key))
     guiSet(item, "setTarget:", guiTargetOf(id))
     // NSEventModifierFlagCommand, NSEventModifierFlagShift, NSEventModifierFlagOption
-    guiSet(item, "setKeyEquivalentModifierMask:", (if(mods / guiControlKey % 2 == 1) 1048576L else 0L) + (if(mods % 2 == 1) 131072L else 0L) + (if(mods / guiAltKey % 2 == 1) 524288L else 0L))
+    guiSet(item, "setKeyEquivalentModifierMask:", (if(mods / guiControlKey % 2 == 1) 1048576L else 0L) + (if(mods % 2 == 1) 131072L else 0L) + (if(mods / guiAltKey % 2 == 1) 524288L else 0L) + (if((mods & guiPhysicalControlKey) != 0) 262144L else 0L))
     guiLongs[id][hHandle] = item
     guiSet(menu, "addItem:", item)
   }
@@ -3764,7 +3773,7 @@ def guiHearFocus(): Unit = {
   }
 }
 
-def guiMods(flags: Long): Int = (if((flags & 131072L) != 0L) guiShiftKey else 0) + (if((flags & 1048576L) != 0L) guiControlKey else 0) + (if((flags & 524288L) != 0L) guiAltKey else 0)
+def guiMods(flags: Long): Int = (if((flags & 131072L) != 0L) guiShiftKey else 0) + (if((flags & 1048576L) != 0L) guiControlKey else 0) + (if((flags & 524288L) != 0L) guiAltKey else 0) + (if((flags & 262144L) != 0L) guiPhysicalControlKey else 0)
 
 def guiKeyName(event: Long): String = {
   val text = guiGet(event, "charactersIgnoringModifiers")
@@ -3858,6 +3867,13 @@ def guiKeyDown(id: Int, event: Long): Boolean = {
     val lines = guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)
     if(guiKeyed(id, mods, key)) true
     else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
+    else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" &&
+            ((mods & guiPhysicalControlKey) != 0 || command != "")) {
+      // Let a focused canvas handle editing keys before AppKit consumes
+      // them as responder-chain actions. Explicit shortcuts still win.
+      guiTyped(focused, key, "", mods)
+      true
+    }
     else if(command != "" && (sendAAA(guiApplication, selector("sendAction:to:from:"), selector(command), 0L, 0L) & 255L) != 0L) true
     else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" && mods < guiControlKey) {
       val text = guiUtf8(guiGet(event, "characters"))
@@ -4090,7 +4106,7 @@ def guiWindowResized(id: Int): Unit = {
     guiInts[id][pInnerTall] = tall
     // At once, or the widgets lag behind the frame that the user pulls.
     guiLayoutWindow(id)
-    if(guiInts[id][pSpan] == 2) {
+    if(guiInts[id][pNotifySize] == 1) {
       guiRaise(id, aSize)
     }
   }

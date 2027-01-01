@@ -500,6 +500,7 @@ export {
   extern "libpango-1.0.so.0" def pangoFontDescriptionCopy(font: Long): Long = "pango_font_description_copy"
   extern "libpango-1.0.so.0" def pangoFontDescriptionSetWeight(font: Long, weight: Int): Unit = "pango_font_description_set_weight"
   extern "libpango-1.0.so.0" def pangoLayoutSetFontDescription(layout: Long, font: Long): Unit = "pango_layout_set_font_description"
+  extern "libpango-1.0.so.0" def pangoFontDescriptionSetFamily(font: Long, family: String): Unit = "pango_font_description_set_family"
   extern "libpango-1.0.so.0" def pangoFontDescriptionFromString(name: String): Long = "pango_font_description_from_string"
   extern "libpango-1.0.so.0" def pangoFontDescriptionFree(font: Long): Unit = "pango_font_description_free"
   extern "libpango-1.0.so.0" def pangoLanguageToString(language: Long): String = "pango_language_to_string"
@@ -730,6 +731,8 @@ def guiHasTheme(name: String): Boolean = {
 }
 
 mutable guiSystemDark = false
+def backendUsesCommand(): Boolean = false
+
 def backendDark(): Boolean = guiSystemDark
 // Whether somebody sees what the program writes to standard error.
 def backendIsHeard(): Boolean = true
@@ -1333,7 +1336,7 @@ def backendPlace(id: Int, x: Int, y: Int, width: Int, height: Int): Unit = {
     if((guiIsCanvas(kind) || guiIsImage(kind)) && (guiInts[id][pInnerWide] != width || guiInts[id][pInnerTall] != height)) {
       guiInts[id][pInnerWide] = width
       guiInts[id][pInnerTall] = height
-      if(guiInts[id][pSpan] == 2) {
+      if(guiInts[id][pNotifySize] == 1) {
         guiRaise(id, aSize)
       }
     }
@@ -3304,10 +3307,11 @@ def guiInkPath(cairo: Long, steps: Array<Double>, thickness: Double): Unit = {
 
 def guiFontName(size: Int, bold: Boolean): String = if(bold) "Sans Semi-Bold #{size}" else "Sans #{size}"
 
-def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean, mono: Boolean = false): Long = {
+def guiWordsLine(widget: Long, words: String, size: Int, bold: Boolean, mono: Boolean = false, family: String = ""): Long = {
   val line = gtkWidgetCreatePangoLayout(widget, words)
   val name = if(!mono) guiFontName(size, bold) else if(bold) "Monospace Bold #{size}" else "Monospace #{size}"
   val font = pangoFontDescriptionFromString(name)
+  if(family != "") pangoFontDescriptionSetFamily(font, family + ",Sans")
   pangoLayoutSetFontDescription(line, font)
   pangoFontDescriptionFree(font)
   line
@@ -3318,19 +3322,19 @@ mutable guiRuler = 0L
 // How far a small square beside a line of nine points is below its top
 def guiSwatchDrop(): Double = 3.0
 
-def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false): Int = {
+def backendTextWidth(words: String, size: Int, bold: Boolean, mono: Boolean = false, family: String = ""): Int = {
   if(guiRuler == 0L) {
     guiRuler = gObjectRefSink(gtkDrawingAreaNew())
   }
-  val line = guiWordsLine(guiRuler, words, size, bold, mono)
+  val line = guiWordsLine(guiRuler, words, size, bold, mono, family)
   pangoLayoutGetPixelSize(line, guiScratch, guiScratch + 4L)
   gObjectUnref(line)
   guiInt32(guiScratch)
 }
 
-def guiCanvasWords(widget: Long, cairo: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean): Unit = {
+def guiCanvasWords(widget: Long, cairo: Long, x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, mono: Boolean, family: String = ""): Unit = {
   guiSource(cairo, guiShade(color, 0))
-  val line = guiWordsLine(widget, words, size, bold, mono)
+  val line = guiWordsLine(widget, words, size, bold, mono, family)
   cairoMoveTo(cairo, x, y)
   pangoCairoShowLayout(cairo, line)
   gObjectUnref(line)
@@ -3371,6 +3375,7 @@ def guiPaintShape(widget: Long, cairo: Long, shape: guiShape): Unit = shape matc
     guiInkPath(cairo, steps, thickness)
   }
   case GuiWords(x, y, words, size, bold, color) => guiCanvasWords(widget, cairo, x, y, words, size, bold, color, false)
+  case GuiFamilyWords(x, y, words, size, bold, color, family) => guiCanvasWords(widget, cairo, x, y, words, size, bold, color, false, family)
   case GuiMonoWords(x, y, words, size, bold, color) => guiCanvasWords(widget, cairo, x, y, words, size, bold, color, true)
   case GuiPicture(x, y, width, height, path) => {
     val picture = guiLoad(path)
@@ -4233,7 +4238,7 @@ def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive
       guiInts[id][pInnerWide] = wide
       guiInts[id][pInnerTall] = tall
       guiStain(id)
-      if(guiInts[id][pSpan] == 2) {
+      if(guiInts[id][pNotifySize] == 1) {
         guiRaise(id, aSize)
       }
     }
