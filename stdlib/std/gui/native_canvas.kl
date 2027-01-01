@@ -28,6 +28,37 @@ export {
   }
 }
 
+// Windows already routes the canvas through a GUI-thread window procedure.
+// Keep its user callback here, never pass a borrowed FFI closure to the OS.
+val guiMessageHandlers: Array<(Int, (NativeCanvasMessage) => Option<Long>)> = Array#empty()
+
+export {
+  record NativeCanvasMessage { handle: Long; message: Int; wParam: Long; lParam: Long }
+
+  // Windows canvas message callback, synchronous until replaced, cleared or removed.
+  // Return None to continue normal processing or Some(result) to handle it.
+  def onNativeCanvasMessage(canvas: Widget, handler: (NativeCanvasMessage) => Option<Long>): Unit = {
+    nativeCanvas(canvas)
+    clearNativeCanvasMessage(canvas)
+    guiMessageHandlers.push((canvas.id, handler))
+  }
+
+  // Unregister the callback, including from within the callback itself.
+  def clearNativeCanvasMessage(canvas: Widget): Unit = {
+    val id = guiCanvasOf(canvas)
+    guiDiscard(guiMessageHandlers, (entry) => entry._1 == id)
+  }
+}
+
+def guiMessageAnswer(id: Int, handle: Long, message: Int, wParam: Long, lParam: Long): Option<Long> = {
+  mutable at = 0
+  while(at < guiMessageHandlers.size() && guiMessageHandlers[at]._1 != id) at += 1
+  if(at == guiMessageHandlers.size()) None else {
+    val handler = guiMessageHandlers[at]._2
+    handler(NativeCanvasMessage { handle; message; wParam; lParam })
+  }
+}
+
 // Tab selection and a monitor change can change the native bounds without
 // changing the size in layout units. Query only the canvases that opted in.
 def guiCheckNativeCanvases(): Unit = {
@@ -48,4 +79,9 @@ def guiClosingCanvas(id: Int): Unit = {
   val close = guiActs[id][aNativeClosing]
   guiOn(id, aNativeClosing, guiNothing)
   close()
+  guiDiscard(guiMessageHandlers, (entry) => entry._1 == id)
+  if(guiInput(id)) {
+    guiInts[id][pInput] = -1
+    backendInputMethod(id, false)
+  }
 }

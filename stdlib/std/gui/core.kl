@@ -427,7 +427,8 @@ val aCheck = 12
 val aLink = 13
 val aNativeSize = 14
 val aNativeClosing = 15
-val guiActCount = 16
+val aComposition = 16
+val guiActCount = 17
 
 def guiNothing(): Unit = ()
 def guiIgnore(place: Int): Unit = ()
@@ -600,6 +601,9 @@ def guiDeliver(): Unit = {
       guiRunHandler(if(act == aMain && guiEdits(id)) (() => if(guiObeys(id)) handler()) else handler)
     } else if(act == aMouse) {
       guiNextPointer()
+      ()
+    } else if(act == aComposition) {
+      guiNextComposition()
       ()
     } else if(act == aKey) {
       guiNextKey()

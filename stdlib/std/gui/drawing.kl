@@ -820,8 +820,10 @@ export def pressKey(widget: Widget, keys: String): Unit = {
   val key = guiTexts[parsed][tKey]
   guiTexts[parsed][tKey] = ""
   guiForget(parsed)
-  if(!guiKeyed(guiInts[id][pOwner], mods, key)) {
-    if(guiIsCanvas(guiKind(id)) && guiHasKeys(id)) {
+  if(!(guiIsCanvas(guiKind(id)) && guiPreediting(id)) && !guiKeyed(guiInts[id][pOwner], mods, key)) {
+    if(guiIsCanvas(guiKind(id)) && guiInput(id) && length(key) == 1 && mods < guiControlKey) {
+      guiCommit(id, if(mods == 1) key else toLowerCase(key))
+    } else if(guiIsCanvas(guiKind(id)) && guiHasKeys(id)) {
       guiTyped(id, key, if(length(key) == 1 && mods < guiControlKey) (if(mods == 1) key else toLowerCase(key)) else "", mods)
     } else if(guiLinesKey(id, key, mods)) ()
     else if(key == "Tab" && mods <= guiShiftKey) backendTab(guiInts[id][pOwner], if(mods == guiShiftKey) -1 else 1)

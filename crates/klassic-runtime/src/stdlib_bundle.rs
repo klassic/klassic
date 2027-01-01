@@ -83,6 +83,7 @@ macro_rules! gui_source {
             include_str!("../../../stdlib/std/gui/views.kl"),
             include_str!("../../../stdlib/std/gui/moving.kl"),
             include_str!("../../../stdlib/std/gui/drawing.kl"),
+            include_str!("../../../stdlib/std/gui/composition.kl"),
             include_str!("../../../stdlib/std/gui/native_canvas.kl"),
             include_str!("../../../stdlib/std/gui/charts.kl"),
             include_str!("../../../stdlib/std/gui/figures.kl"),

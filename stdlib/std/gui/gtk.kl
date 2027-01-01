@@ -1,6 +1,19 @@
 // ---- GTK 3
 
 export {
+  extern "libgtk-3.so.0" def guiImNew(): Long = "gtk_im_multicontext_new"
+  extern "libgtk-3.so.0" def guiImClient(context: Long, window: Long): Unit = "gtk_im_context_set_client_window"
+  extern "libgtk-3.so.0" def guiImCursor(context: Long, rect: Long): Unit = "gtk_im_context_set_cursor_location"
+  extern "libgtk-3.so.0" def guiImFilter(context: Long, event: Long): Int = "gtk_im_context_filter_keypress"
+  extern "libgtk-3.so.0" def guiImIn(context: Long): Unit = "gtk_im_context_focus_in"
+  extern "libgtk-3.so.0" def guiImOut(context: Long): Unit = "gtk_im_context_focus_out"
+  extern "libgtk-3.so.0" def guiImReset(context: Long): Unit = "gtk_im_context_reset"
+  extern "libgtk-3.so.0" def guiImPreedit(context: Long, text: Long, attrs: Long, cursor: Long): Unit = "gtk_im_context_get_preedit_string"
+  extern "libpango-1.0.so.0" def guiImIterator(attrs: Long): Long = "pango_attr_list_get_iterator"
+  extern "libpango-1.0.so.0" def guiImAttr(iter: Long, kind: Int): Long = "pango_attr_iterator_get"
+  extern "libpango-1.0.so.0" def guiImNext(iter: Long): Int = "pango_attr_iterator_next"
+  extern "libpango-1.0.so.0" def guiImFreeIter(iter: Long): Unit = "pango_attr_iterator_destroy"
+  extern "libpango-1.0.so.0" def guiImFreeAttrs(attrs: Long): Unit = "pango_attr_list_unref"
   extern "libgtk-3.so.0" def gtkInitCheck(argc: Long, argv: Long): Int = "gtk_init_check"
   extern "libgtk-3.so.0" def gtkWindowNew(kind: Int): Long = "gtk_window_new"
   extern "libgtk-3.so.0" def gtkWindowSetTitle(window: Long, title: String): Unit = "gtk_window_set_title"
@@ -610,6 +623,10 @@ val sAnyEvent = 51
 // An arrow key has moved the keyboard to another cell.
 val sWent = 52
 val sGrabBroken = 53
+val sImCommit = 54
+val sImChanged = 55
+val sImEnd = 56
+val sImRelease = 57
 
 // Call `use` with the address and the size of a copy of `text`, which can be
 // longer than what an `extern` takes as a `String`.
@@ -1212,6 +1229,7 @@ def guiMakeWindow(id: Int, text: String): Unit = {
   // `1` from `delete-event` keeps GTK from destroying the window.
   guiConnect(window, "delete-event", id, sClose)
   guiConnect(window, "key-press-event", id, sKey)
+  guiConnect(window, "key-release-event", id, sImRelease)
   guiConnect(window, "button-press-event", id, sMenuPress)
   guiConnect(layout, "size-allocate", id, sSize)
 }
@@ -2965,6 +2983,88 @@ def backendTakeFiles(id: Int): Unit = {
 
 def backendLeaveFiles(id: Int): Unit = gtkDragDestUnset(guiHandle(id))
 
+def backendCandidateWindow(id: Int): Unit = {
+  val n = guiInts[id]
+  if(n[pCaretHeight] > 0) {
+    val rect = gMalloc0(24L)
+    guiSetInt32(rect, n[pCaretX])
+    guiSetInt32(rect + 4L, n[pCaretY])
+    guiSetInt32(rect + 8L, n[pCaretWidth])
+    guiSetInt32(rect + 12L, n[pCaretHeight])
+    guiImCursor(guiLongs[id][hInput], rect)
+    gFree(rect)
+  }
+}
+
+def guiImFocus(id: Int, gained: Boolean): Unit = {
+  val context = guiLongs[id][hInput]
+  if(gained) {
+    guiImClient(context, gtkWidgetGetWindow(guiHandle(id)))
+    guiImIn(context)
+    backendCandidateWindow(id)
+  } else {
+    guiImOut(context)
+    guiImReset(context)
+    guiCancelComposition(id)
+    guiImClient(context, 0L)
+  }
+}
+
+def backendInputMethod(id: Int, enabled: Boolean): Unit = {
+  if(enabled) {
+    val context = guiImNew()
+    guiLongs[id][hInput] = context
+    guiConnect(context, "commit", id, sImCommit)
+    guiConnect(context, "preedit-changed", id, sImChanged)
+    guiConnect(context, "preedit-end", id, sImEnd)
+    if(backendFocused(id)) guiImFocus(id, true)
+  } else if(guiLongs[id][hInput] != 0L) {
+    guiImFocus(id, false)
+    gObjectUnref(guiLongs[id][hInput])
+    guiLongs[id][hInput] = 0L
+  }
+}
+
+def guiImUpdate(id: Int): Unit = {
+  val out = gMalloc0(24L)
+  guiImPreedit(guiLongs[id][hInput], out, out + 8L, out + 16L)
+  val bytes = __peekWord(out)
+  val attrs = __peekWord(out + 8L)
+  val text = __stringAt(bytes)
+  mutable start = guiBetween(guiInt32(out + 16L), 0, length(text))
+  mutable end = start
+  if(attrs != 0L) {
+    // PANGO_ATTR_BACKGROUND marks a selected clause. Otherwise, show
+    // the cursor supplied by the input method as an empty selection.
+    val iter = guiImIterator(attrs)
+    mutable more = true
+    while(more) {
+      val attr = guiImAttr(iter, 10)
+      if(attr != 0L) {
+        start = guiCharacterOffset(text, guiInt32(attr + 8L), false)
+        val last = guiSigned(__peekWord(attr + 8L) >> 32)
+        end = if(last < 0) length(text) else guiCharacterOffset(text, last, false)
+        more = false
+      } else more = guiImNext(iter) != 0
+    }
+    guiImFreeIter(iter)
+    guiImFreeAttrs(attrs)
+  }
+  gFree(bytes)
+  gFree(out)
+  if(text != "") guiComposition(id, "preedit", text, start, end)
+}
+
+// Some input methods signal preedit-end immediately before commit. Wait for
+// the current native event to finish before deciding it was a cancellation.
+val guiImEnding: Array<Int> = Array#empty()
+def guiImFinish(): Unit = {
+  while(guiImEnding.size() > 0) {
+    val id = guiImEnding.pop()
+    if(guiAlive(id) && guiInts[id][pPreedit] == 2) guiCancelComposition(id)
+  }
+}
+
 def backendNativeCanvas(id: Int): NativeCanvas = __fail("gui: native canvas handles require Windows")
 
 def guiFilesIn(data: Long): List<String> = {
@@ -3834,10 +3934,12 @@ def backendStep(wait: Boolean): Unit = {
   if(wait) {
     guiMoment += 1
     gtkMainIterationDo(1)
+    guiImFinish()
   }
   while(gtkEventsPending() != 0) {
     guiMoment += 1
     gtkMainIterationDo(0)
+    guiImFinish()
     // A window that is being resized shows its widgets in their new places.
     if(guiStale.size() > 0) {
       guiSettle()
@@ -3936,7 +4038,8 @@ def guiKeyPressed(id: Int, event: Long): Int = {
   // The field over a cell that the user changes is no widget, but in one.
   val field = gtkWindowGetFocus(guiHandle(id))
   val table = if(guiMakesTable && focused < 0 && field != 0L) guiWidgetOf(gtkWidgetGetParent(field)) else -1
-  if(guiKeyed(id, mods, key)) 1
+  if(guiIsCanvas(kind) && guiInput(focused) && guiImFilter(guiLongs[focused][hInput], event) != 0) 1
+  else if(guiKeyed(id, mods, key)) 1
   else if(guiMakesTable && table >= 0 && guiIsTable(guiKind(table))) {
     if(key == "Tab" && mods <= guiShiftKey) {
       guiEditBeside(table, field, if(mods == 0) 1 else -1)
@@ -4246,6 +4349,19 @@ def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive
   } else if(what == sClose) {
     guiRaise(id, aMain)
     1
+  } else if(what == sImRelease) {
+    val focused = guiWidgetOf(gtkWindowGetFocus(guiHandle(id)))
+    if(focused >= 0 && guiIsCanvas(guiKind(focused)) && guiInput(focused)) guiImFilter(guiLongs[focused][hInput], a) else 0
+  } else if(what == sImCommit || what == sImChanged || what == sImEnd) {
+    if(guiInput(id)) {
+      if(what == sImCommit) guiCommit(id, __stringAt(a))
+      else if(what == sImChanged) guiImUpdate(id)
+      else if(guiPreediting(id)) {
+        guiInts[id][pPreedit] = 2
+        guiImEnding.push(id)
+      }
+    }
+    0
   } else if(what == sKey) {
     guiKeyPressed(id, a)
   } else if(what == sTimer) {
@@ -4307,6 +4423,7 @@ def guiSignal(id: Int, what: Int, a: Long, b: Long, c: Long): Int = if(!guiAlive
     guiUnfolded(id, guiNodeAt(id, a), what == sOpened)
     0
   } else if(what == sFocusIn || what == sFocusOut) {
+    if(guiIsCanvas(kind) && guiInput(id)) guiImFocus(id, what == sFocusIn)
     if(kind == guiWindowKind) {
       guiRaise(id, aMain)
     } else {

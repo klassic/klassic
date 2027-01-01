@@ -336,6 +336,10 @@ def guiMakeViewClass(): Unit = {
     val id = guiMarkOf(self, guiViewOffset)
     guiOneLong(id >= 0 && guiAlive(id) && guiIsCanvas(guiKind(id)) && guiInts[id][pEnabled] == 1)
   }))
+  guiMethodFor(cls, "inputContext", "@@:", __lasting("ll>l", (self: Long, name: Long) => {
+    val id = guiMarkOf(self, guiViewOffset)
+    if(id >= 0 && guiAlive(id) && guiIsCanvas(guiKind(id)) && guiInput(id)) guiGet(guiLongs[id][hInput], "inputContext") else 0L
+  }))
   guiMethodFor(cls, "acceptsFirstMouse:", "c@:@", __lasting("lll>l", (self: Long, name: Long, event: Long) => 1L))
   guiMethodFor(cls, "drawRect:", "v@:{CGRect={CGPoint=dd}{CGSize=dd}}", __lasting("lldddd>v", (self: Long, name: Long, x: Double, y: Double, width: Double, height: Double) => {
     val id = guiMarkOf(self, guiViewOffset)
@@ -2781,6 +2785,96 @@ def backendTakeFiles(id: Int): Unit = {
 
 def backendLeaveFiles(id: Int): Unit = guiSay0(guiHandle(id), "unregisterDraggedTypes")
 
+// Keep the canvas as first responder. An invisible NSTextView supplies the
+// NSTextInputClient protocol, including native screen rectangle conversion.
+// The client only holds text for the current composition.
+mutable guiReadingInput = false
+def backendCandidateWindow(id: Int): Unit = {
+  val n = guiInts[id]
+  val client = guiLongs[id][hInput]
+  if(n[pCaretHeight] > 0) {
+    guiSetPlace(client, n[pCaretX], n[pCaretY], guiMost(1, n[pCaretWidth]), n[pCaretHeight])
+    guiSay0(guiGet(client, "inputContext"), "invalidateCharacterCoordinates")
+  }
+}
+
+def guiAppInputFocus(id: Int, gained: Boolean): Unit = {
+  val client = guiLongs[id][hInput]
+  val context = guiGet(client, "inputContext")
+  if(gained) {
+    guiSay0(context, "activate")
+    backendCandidateWindow(id)
+  } else {
+    guiReadingInput = true
+    guiSay0(context, "discardMarkedText")
+    guiSay0(context, "deactivate")
+    guiSet(client, "setString:", guiString(""))
+    guiInts[id][pFlag] = 0
+    guiReadingInput = false
+    guiCancelComposition(id)
+  }
+}
+
+def backendInputMethod(id: Int, enabled: Boolean): Unit = {
+  val pool = poolPush()
+  if(enabled) {
+    val client = guiNew("NSTextView")
+    guiLongs[id][hInput] = client
+    guiSet(client, "setHidden:", 1L)
+    guiSet(client, "setRichText:", 0L)
+    guiSet(client, "setHorizontallyResizable:", 1L)
+    guiSetDouble(guiGet(client, "textContainer"), "setLineFragmentPadding:", 0.0)
+    guiSet(guiHandle(id), "addSubview:", client)
+    guiSet(client, "setDelegate:", guiTargetOf(id))
+    backendCandidateWindow(id)
+    if(backendFocused(id)) guiAppInputFocus(id, true)
+  } else if(guiLongs[id][hInput] != 0L) {
+    val client = guiLongs[id][hInput]
+    guiSet(client, "setDelegate:", 0L)
+    if(backendFocused(id)) guiAppInputFocus(id, false)
+    guiSay0(client, "removeFromSuperview")
+    guiSay0(client, "release")
+    guiLongs[id][hInput] = 0L
+  }
+  poolPop(pool)
+}
+
+def guiAppInputRead(id: Int): Unit = {
+  val client = guiLongs[id][hInput]
+  val string = guiGet(client, "string")
+  val marked = guiIs(client, "hasMarkedText")
+  val range = sendForSpan(client, selector("markedRange"))
+  val finish = if(marked) range.at else guiGet(string, "length")
+  val sent = long(guiInts[id][pFlag])
+  if(finish > sent) {
+    guiCommit(id, guiUtf8(sendS(string, selector("substringWithRange:"), GuiSpan { at = sent; size = finish - sent })))
+  }
+  if(marked) {
+    guiInts[id][pFlag] = int(finish)
+    val text = guiUtf8(sendS(string, selector("substringWithRange:"), range))
+    val selection = sendForSpan(client, selector("selectedRange"))
+    val start = int(selection.at - range.at)
+    guiComposition(id, "preedit", text, guiCharacterOffset(text, start, true), guiCharacterOffset(text, start + int(selection.size), true))
+  } else {
+    guiCancelComposition(id)
+    guiInts[id][pFlag] = 0
+    if(finish > 0L) guiSet(client, "setString:", guiString(""))
+  }
+}
+
+// Commands remain with the editor unless the input method is composing.
+def guiAppFilter(id: Int, event: Long, key: String, mods: Int): Boolean = {
+  val active = guiPreediting(id)
+  if(!active && ((mods & (guiControlKey + guiPhysicalControlKey)) != 0 || (length(key) > 1 && key != "Space"))) false else {
+    val context = guiGet(guiLongs[id][hInput], "inputContext")
+    guiReadingInput = true
+    val handled = (sendA(context, selector("handleEvent:"), event) & 255L) != 0L
+    guiAppInputRead(id)
+    guiReadingInput = false
+    active || handled
+  }
+}
+
 def backendNativeCanvas(id: Int): NativeCanvas = __fail("gui: native canvas handles require Windows")
 
 def guiFilesIn(board: Long): List<String> = {
@@ -3765,9 +3859,11 @@ def guiHearFocus(): Unit = {
   if(now != last) {
     guiFocusKnown = now
     if(last >= 0 && guiAlive(last)) {
+      if(guiIsCanvas(guiKind(last)) && guiInput(last)) guiAppInputFocus(last, false)
       guiRaise(last, aFocus)
     }
     if(now >= 0) {
+      if(guiIsCanvas(guiKind(now)) && guiInput(now)) guiAppInputFocus(now, true)
       guiRaise(now, aFocus)
     }
   }
@@ -3865,7 +3961,8 @@ def guiKeyDown(id: Int, event: Long): Boolean = {
       guiLinkStops(id)
     }
     val lines = guiIsTable(kind) || guiIsList(kind) || guiIsTree(kind)
-    if(guiKeyed(id, mods, key)) true
+    if(guiIsCanvas(kind) && guiInput(focused) && guiAppFilter(focused, event, key, mods)) true
+    else if(guiKeyed(id, mods, key)) true
     else if(focused >= 0 && !editing && guiLinesKey(focused, key, mods)) true
     else if(guiIsCanvas(kind) && guiHasKeys(focused) && key != "Tab" &&
         ((mods & guiPhysicalControlKey) != 0 || command != "")) {
@@ -4072,6 +4169,15 @@ def guiTold(id: Int, name: Long, sender: Long): Unit = if(name == selector("catc
         guiToggled(id, if(guiIsTree(kind)) guiNodeOf(sendA(guiHandle(id), selector("itemAtRow:"), long(line))) else guiRowAt(id, line))
       }
     }
+    else if(guiIsCanvas(kind) && (name == selector("textDidChange:") || name == selector("textViewDidChangeSelection:"))) {
+      // Candidate selections can also arrive outside a key event.
+      if(guiInput(id) && !guiReadingInput) {
+        guiReadingInput = true
+        guiAppInputRead(id)
+        guiReadingInput = false
+        guiWake()
+      }
+    }
     else if(name == selector("textViewDidChangeSelection:")) {
       if(guiIsRich(id)) {
         guiRaise(id, aSelect)
@@ -4197,7 +4303,7 @@ def guiMouseEvent(id: Int, view: Long, event: Long): Unit = {
       guiRaise(id, aMain)
     }
   } else if(guiIsCanvas(kind) && guiInts[id][pEnabled] == 1) {
-    if(what == 1 && guiHasKeys(id)) {
+    if(what == 1 && (guiHasKeys(id) || guiInput(id))) {
       guiSet(guiGet(view, "window"), "makeFirstResponder:", view)
     }
     if(guiHasMouse(id)) {

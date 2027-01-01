@@ -738,7 +738,7 @@ def guiAddStops(id: Int, into: Array<Int>): Unit = foreach(kid in guiKids[id]) {
         into.push(kid)
       }
       guiAddStops(kid, into)
-    } else if(guiInts[kid][pEnabled] == 1 && guiTakesKeys(kind) && (!guiIsCanvas(kind) || guiInts[kid][pHigh] == 1)) {
+    } else if(guiInts[kid][pEnabled] == 1 && guiTakesKeys(kind) && (!guiIsCanvas(kind) || guiHasKeys(kid) || guiInput(kid))) {
       into.push(kid)
     }
   }

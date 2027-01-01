@@ -3,6 +3,13 @@
 // places them where the layout says.
 
 export {
+  extern "imm32.dll" def guiImmGet(window: Long): Long = "ImmGetContext"
+  extern "imm32.dll" def guiImmRelease(window: Long, context: Long): Int = "ImmReleaseContext"
+  extern "imm32.dll" def guiImmAssociate(window: Long, context: Long): Long = "ImmAssociateContext"
+  extern "imm32.dll" def guiImmNotify(context: Long, action: Int, index: Int, value: Int): Int = "ImmNotifyIME"
+  extern "imm32.dll" def guiImmRead(context: Long, index: Int, data: Long, capacity: Int): Int = "ImmGetCompositionStringW"
+  extern "imm32.dll" def guiImmCandidate(context: Long, form: Long): Int = "ImmSetCandidateWindow"
+  extern "imm32.dll" def guiImmPosition(context: Long, form: Long): Int = "ImmSetCompositionWindow"
   extern "kernel32.dll" def getLocaleInfo(locale: Int, what: Int, into: Long, size: Int): Int = "GetLocaleInfoW"
   extern "kernel32.dll" def getModuleHandle(name: Long): Long = "GetModuleHandleW"
   extern "kernel32.dll" def getModuleHandleByName(name: String): Long = "GetModuleHandleA"
@@ -5431,7 +5438,8 @@ def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
     val kind = guiKind(id)
     val mods = guiModsNow()
     val key = guiKeyName(code)
-    if(guiPartOf(window) == guiEditPart) guiEditorKey(id, window, key, mods)
+    if(guiIsCanvas(kind) && guiPreediting(id)) false
+    else if(guiPartOf(window) == guiEditPart) guiEditorKey(id, window, key, mods)
     else {
       if(guiIsNumber(kind) && (key == "Enter" || mods >= guiControlKey)) {
         guiReadNumber(id)
@@ -5446,7 +5454,7 @@ def guiKeyDown(window: Long, code: Int, message: Long): Boolean = {
         }
         true
       }
-      else if(guiIsCanvas(kind) && guiHasKeys(id) && key != "Tab" && mods < guiAltKey) {
+      else if(guiIsCanvas(kind) && (guiHasKeys(id) || guiInput(id)) && key != "Tab" && mods < guiAltKey) {
         guiCanvasKey(id, window, key, mods, message)
         true
       } else if(key == "Tab" && mods < guiControlKey && (mods == guiShiftKey || !guiIsTextArea(kind) || guiInts[id][pMany] == 1)) {
@@ -5578,16 +5586,35 @@ def guiEditorKey(id: Int, field: Long, key: String, mods: Int): Boolean = {
   } else false
 }
 
+// WM_CHAR carries UTF-16 code units, possibly split across dispatches.
+def guiCanvasCharacter(id: Int, code: Int): String = {
+  val previous = guiInts[id][pFlag]
+  guiInts[id][pFlag] = 0
+  if(code >= 55296 && code < 56320) {
+    guiInts[id][pFlag] = code
+    ""
+  } else if(previous != 0 && code >= 56320 && code < 57344) {
+    val before = guiStackTop
+    val wide = guiRoom(8L)
+    __pokeWord(wide, long(previous) + long(code) * 65536L)
+    val text = guiNarrow(wide)
+    guiStackTop = before
+    text
+  } else guiLetter(code)
+}
+
 def guiCanvasKey(id: Int, window: Long, key: String, mods: Int, message: Long): Unit = {
   // The letters come as messages of their own, WM_CHAR and those next to it.
   translateMessage(message)
   mutable text = ""
   while(peekMessage(message, window, 258, 259, 1) != 0) {
     if(guiInt32(message + 8L) == 258) {
-      text = text + guiLetter(int(__peekWord(message + 16L)))
+      val code = int(__peekWord(message + 16L))
+      text = text + (if(guiInput(id)) guiCanvasCharacter(id, code) else guiLetter(code))
     }
   }
-  if(key != "" || text != "") {
+  if(guiInput(id) && text != "" && mods < guiControlKey) guiCommit(id, text)
+  else if(guiHasKeys(id) && (key != "" || text != "")) {
     guiTyped(id, if(key == "") text else key, if(mods >= guiControlKey) "" else text, mods)
   }
 }
@@ -5614,7 +5641,8 @@ def guiReceive(window: Long, message: Int, first: Long, second: Long): Long = {
       else if(part == guiSidePart) (if(guiIsDrop(kind)) guiDropListSays(id, window, message, first, second) else if(kind == guiTextFieldKind) guiOfferSays(id, window, message, first, second) else guiHeadSays(id, window, message, first, second))
       else if(kind == guiWindowKind) guiWindowSays(id, window, message, first, second)
       else if(guiIsScroll(kind)) guiScrollSays(id, window, message, first, second)
-      else if(guiIsCanvas(kind) || guiIsImage(kind)) guiCanvasSays(id, kind, window, message, first, second)
+      else if(guiIsCanvas(kind)) guiCanvasMessage(id, kind, window, message, first, second)
+      else if(guiIsImage(kind)) guiCanvasSays(id, kind, window, message, first, second)
       else if(kind == guiTextFieldKind || guiIsTextArea(kind) || guiIsNumber(kind)) guiFieldSays(id, kind, window, message, first, second)
       else if(guiIsList(kind) || guiIsTable(kind) || guiIsTree(kind)) guiLinesSay(id, kind, window, message, first, second)
       else if(guiIsDrop(kind)) guiDropSays(id, window, message, first, second)
@@ -6081,6 +6109,8 @@ def guiWindowSays(id: Int, window: Long, message: Int, first: Long, second: Long
     numbers[pDpi] = guiLow(first)
     guiDpi = numbers[pDpi]
     guiRestyleAll(id)
+    val focused = guiWidgetOf(getFocus())
+    if(focused >= 0 && guiOwner(focused) == id && guiIsCanvas(guiKind(focused)) && guiInput(focused)) backendCandidateWindow(focused)
     if(guiMakesWindowIcon) {
       backendWindowIcon(id)
     }
@@ -6192,12 +6222,147 @@ def guiWindowsPointer(id: Int, window: Long, message: Int, pointer: Int): Boolea
   handled
 }
 
+// ---- canvas input method. Windows' default context can be shared with
+// another control, so only position or reset it on the focused canvas.
+def backendInputMethod(id: Int, enabled: Boolean): Unit = {
+  val window = guiHandle(id)
+  if(enabled) {
+    if(guiLongs[id][hInput] != 0L) {
+      guiImmAssociate(window, guiLongs[id][hInput])
+      guiLongs[id][hInput] = 0L
+    }
+    backendCandidateWindow(id)
+  } else {
+    guiInts[id][pFlag] = 0
+    if(getFocus() == window) guiResetInput(id)
+    guiLongs[id][hInput] = guiImmAssociate(window, 0L)
+  }
+}
+
+def guiResetInput(id: Int): Unit = {
+  val window = guiHandle(id)
+  val context = guiImmGet(window)
+  if(context != 0L) {
+    // NI_COMPOSITIONSTR, CPS_CANCEL
+    guiImmNotify(context, 21, 4, 0)
+    guiImmRelease(window, context)
+  }
+  guiCancelComposition(id)
+}
+
+def backendCandidateWindow(id: Int): Unit = {
+  val window = guiHandle(id)
+  val n = guiInts[id]
+  if(getFocus() == window && n[pCaretHeight] > 0) {
+    val context = guiImmGet(window)
+    if(context != 0L) {
+      val before = guiStackTop
+      val form = guiRoom(32L)
+      val dpi = guiInts[guiOwner(id)][pDpi]
+      val x = n[pCaretX] * dpi / 96
+      val y = n[pCaretY] * dpi / 96
+      val right = x + guiMost(1, n[pCaretWidth] * dpi / 96)
+      val bottom = y + guiMost(1, n[pCaretHeight] * dpi / 96)
+      // COMPOSITIONFORM CFS_POINT, then CANDIDATEFORM CFS_EXCLUDE.
+      guiSetInt32(form + 4L, 2)
+      guiSetInt32(form + 8L, x)
+      guiSetInt32(form + 12L, y)
+      guiImmPosition(context, form + 4L)
+      guiSetInt32(form + 4L, 128)
+      guiSetInt32(form + 12L, bottom)
+      guiSetRect(form + 16L, x, y, right, bottom)
+      guiImmCandidate(context, form)
+      guiStackTop = before
+      guiImmRelease(window, context)
+      ()
+    }
+  }
+}
+
+def guiImmText(context: Long, index: Int): String = {
+  val bytes = guiImmRead(context, index, 0L, 0)
+  if(bytes <= 0) "" else {
+    val room = guiAllocate(long(bytes) + 2L)
+    val count = guiImmRead(context, index, room, bytes)
+    val text = if(count > 0 && count <= bytes) guiNarrow(room) else ""
+    guiFree(room)
+    text
+  }
+}
+
+def guiImmPreedit(id: Int, context: Long, text: String): Unit = {
+  // GCS_CURSORPOS and GCS_COMPATTR. ATTR_TARGET_CONVERTED and
+  // ATTR_TARGET_NOTCONVERTED mark the selected clause.
+  mutable start = guiMost(0, guiImmRead(context, 128, 0L, 0))
+  mutable end = start
+  val bytes = guiImmRead(context, 16, 0L, 0)
+  if(bytes > 0) {
+    val room = guiAllocate(long(bytes))
+    val count = guiFewest(bytes, guiImmRead(context, 16, room, bytes))
+    mutable at = 0
+    while(at < count) {
+      val attr = __peekByte(room + long(at))
+      if(attr == 1 || attr == 3) {
+        if(start == end) start = at
+        end = at + 1
+      } else if(start != end) at = count
+      at += 1
+    }
+    guiFree(room)
+  }
+  guiComposition(id, "preedit", text, guiCharacterOffset(text, start, true), guiCharacterOffset(text, end, true))
+}
+
+def guiImmChanged(id: Int, flags: Int): Unit = {
+  val window = guiHandle(id)
+  val context = guiImmGet(window)
+  if(context != 0L) {
+    // CJK input methods can commit a prefix and start another preedit in
+    // the very same message. Never let DefWindowProc echo it as WM_CHAR.
+    if((flags & 2048) != 0) guiCommit(id, guiImmText(context, 2048))
+    if((flags & 184) != 0) {
+      val text = guiImmText(context, 8)
+      if(text != "") guiImmPreedit(id, context, text)
+    }
+    guiImmRelease(window, context)
+  }
+  if((flags & 8191) == 0) guiCancelComposition(id)
+}
+
+def guiCanvasMessage(id: Int, kind: Int, window: Long, message: Int, first: Long, second: Long): Long = {
+  guiMessageAnswer(id, window, message, first, second) match {
+    case Some(answer) => answer
+    case None => if(!guiAlive(id)) 0L else guiCanvasSays(id, kind, window, message, first, second)
+  }
+}
+
 def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, second: Long): Long = {
   val numbers = guiInts[id]
   val x = guiLow(second) * 96 / guiDpi
   val y = guiHigh(second) * 96 / guiDpi
   val listens = guiIsCanvas(kind) && guiHasMouse(id)
-  if(message == 15) {
+  val input = guiIsCanvas(kind) && guiInput(id)
+  if(input && message == 641) {
+    // WM_IME_SETCONTEXT: the canvas draws the composition, Windows the candidates.
+    defWindowProc(window, message, first, second & 2147483647L)
+  } else if(input && message == 269) {
+    // WM_IME_STARTCOMPOSITION
+    numbers[pPreedit] = 1
+    backendCandidateWindow(id)
+    0L
+  } else if(input && message == 271) {
+    guiImmChanged(id, int(second))
+    0L
+  } else if(input && message == 270) {
+    guiCancelComposition(id)
+    0L
+  } else if(input && message == 646) {
+    // WM_IME_CHAR is redundant with GCS_RESULTSTR.
+    0L
+  } else if(input && message == 258) {
+    if(!guiPreediting(id)) guiCommit(id, guiCanvasCharacter(id, int(first)))
+    0L
+  } else if(message == 15) {
     guiPaintInside(window, (dc, graphics, width, height) => guiPaintCanvas(id, dc, graphics, width, height))
   } else if(message == 20) 1L
   else if(listens && guiHasPointer(id) && message == 588) {
@@ -6273,6 +6438,11 @@ def guiCanvasSays(id: Int, kind: Int, window: Long, message: Int, first: Long, s
     }
     0L
   } else if(message == 7 || message == 8) {
+    if(input && message == 7) backendCandidateWindow(id)
+    if(input && message == 8) {
+      numbers[pFlag] = 0
+      if(guiPreediting(id)) guiResetInput(id)
+    }
     guiKeysMoved(id, window, message == 7)
     0L
   } else if(message == 32 && guiIsImage(kind) && numbers[pFlag] == 1) {

@@ -1,0 +1,113 @@
+// ---- canvas text input
+
+export {
+  // The selection is [start, end) in Unicode characters of the preedit text.
+  record CompositionEvent { action: String; text: String; start: Int; end: Int }
+}
+
+// These common slots have no other use on a plain canvas. pInput is 0
+// initially, 2 with a listener only, 1 while enabled and -1 after disabling.
+// pPreedit is 1 during composition, 2 while waiting for GTK to finish.
+val pInput = pEditRow
+val pPreedit = pEditColumn
+val pCaretX = pSortColumn
+val pCaretY = pSortOrder
+val pCaretWidth = pMods
+val pCaretHeight = pMany
+val hInput = hMore
+
+val guiCompositions: Array<CompositionEvent> = Array#empty()
+mutable guiCompositionAt = 0
+
+def guiNextComposition(): CompositionEvent = {
+  val event = guiCompositions[guiCompositionAt]
+  guiCompositionAt += 1
+  if(guiCompositionAt == guiCompositions.size()) {
+    while(guiCompositions.size() > 0) guiCompositions.pop()
+    guiCompositionAt = 0
+  }
+  event
+}
+
+def guiInput(id: Int): Boolean = guiInts[id][pInput] == 1
+def guiPreediting(id: Int): Boolean = guiInts[id][pPreedit] != 0
+
+def guiComposition(id: Int, action: String, text: String, start: Int, end: Int): Unit = {
+  // An input method can finish before a focus change is delivered. Even when
+  // focus was moved by the program, the final text or cancellation is owed.
+  guiInts[id][pPreedit] = guiOne(action == "preedit")
+  guiCompositions.push(CompositionEvent { action; text; start; end })
+  guiRaisedIds.push(id)
+  guiRaisedActs.push(aComposition)
+}
+
+def guiCancelComposition(id: Int): Unit = if(guiPreediting(id)) {
+  guiComposition(id, "cancel", "", 0, 0)
+}
+
+def guiCommit(id: Int, text: String): Unit = if(guiInput(id) && text != "") {
+  guiComposition(id, "commit", text, 0, 0)
+}
+
+// Windows and AppKit supply UTF-16 offsets. GTK attributes use UTF-8 bytes.
+def guiCharacterOffset(text: String, offset: Int, utf16: Boolean): Int = {
+  mutable at = 0
+  mutable units = 0
+  mutable count = 0
+  val size = String#byteLength(text)
+  while(at < size && units < offset) {
+    val lead = String#byteAt(text, at)
+    val bytes = if(lead < 128) 1 else if(lead < 224) 2 else if(lead < 240) 3 else 4
+    at += bytes
+    units += (if(utf16) (if(bytes == 4) 2 else 1) else bytes)
+    count += 1
+  }
+  count
+}
+
+export {
+  // Register for IME preedit, commit and cancel events. Enable with setInputMethod.
+  def onComposition(canvas: Widget, handler: (CompositionEvent) => Unit): Unit = {
+    val id = guiCanvasOf(canvas)
+    guiOn(id, aComposition, () => handler(guiNextComposition()))
+    if(guiInts[id][pInput] == 0) guiInts[id][pInput] = 2
+  }
+
+  // Enable text entry in Insert mode, disable it to return to ordinary key events.
+  def setInputMethod(canvas: Widget, enabled: Boolean): Unit = {
+    val id = guiCanvasOf(canvas)
+    if(guiInts[id][pInput] == 0) {
+      guiOn(id, aComposition, () => { guiNextComposition(); () })
+    }
+    val state = if(enabled) 1 else -1
+    if(guiInts[id][pInput] != state) {
+      guiInts[id][pInput] = state
+      if(!enabled) guiCancelComposition(id)
+      backendInputMethod(id, enabled)
+    }
+  }
+
+  // Caret rectangle for the input method, in logical canvas units.
+  def setCandidateWindow(canvas: Widget, x: Int, y: Int, width: Int, height: Int): Unit = {
+    val id = guiCanvasOf(canvas)
+    if(width < 0 || height <= 0) __fail("gui: invalid caret rectangle")
+    val numbers = guiInts[id]
+    numbers[pCaretX] = x
+    numbers[pCaretY] = y
+    numbers[pCaretWidth] = width
+    numbers[pCaretHeight] = height
+    if(guiInput(id)) backendCandidateWindow(id)
+  }
+
+  // Replay a composition through the same event queue as platform input.
+  def compositionAt(canvas: Widget, event: CompositionEvent): Unit = {
+    val id = guiCanvasOf(canvas)
+    if(guiInput(id)) {
+      if(event.action == "cancel") guiCancelComposition(id)
+      else if(event.action == "commit") guiCommit(id, event.text)
+      else if(event.action == "preedit" && event.start >= 0 && event.end >= event.start && event.end <= length(event.text)) {
+        guiComposition(id, event.action, event.text, event.start, event.end)
+      } else __fail("gui: invalid composition event")
+    }
+  }
+}

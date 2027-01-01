@@ -1,0 +1,73 @@
+import std.gui
+
+extern "imm32.dll" def probeContext(h: Long): Long = "ImmGetContext"
+extern "imm32.dll" def probeRelease(h: Long, context: Long): Int = "ImmReleaseContext"
+extern "user32.dll" def probeSend(h: Long, message: Int, first: Long, second: Long): Long = "SendMessageW"
+extern "user32.dll" def probePost(h: Long, message: Int, first: Long, second: Long): Int = "PostMessageW"
+
+val win = window("Canvas messages")
+val area = canvas(win, 320, 120)
+val h = nativeCanvas(area).handle
+mutable hits = 0
+def register(value: Long): Unit = {
+  onNativeCanvasMessage(area, (m) => {
+    assert(m.handle == h)
+    if(m.message == 32769) {
+      hits += 1
+      Some(value + m.wParam + m.lParam)
+    } else None
+  })
+}
+register(100L)
+show(win)
+focus(area)
+step(false)
+assert(probeSend(h, 32769, 4L, 5L) == 109L)
+register(200L)
+assert(probeSend(h, 32769, 4L, 5L) == 209L)
+mutable result = ""
+mutable keys = 0
+onKey(area, (e) => { keys += 1 })
+onComposition(area, (e) => { result += e.action + e.text })
+shortcut(win, "F5", () => { keys += 10 })
+val initialContext = probeContext(h)
+if(initialContext != 0L) { probeRelease(h, initialContext); () }
+setInputMethod(area, false)
+assert(probeContext(h) == 0L)
+setInputMethod(area, true)
+val restored = probeContext(h)
+assert(restored == initialContext)
+if(restored != 0L) { probeRelease(h, restored); () }
+setCandidateWindow(area, 32, 32, 1, 24)
+probeSend(h, 269, 0L, 0L)
+probePost(h, 256, 116L, 1L)
+probePost(h, 256, 37L, 1L)
+step(false)
+assert(keys == 0)
+probeSend(h, 271, 0L, 0L)
+probeSend(h, 270, 0L, 0L)
+probeSend(h, 258, 12354L, 0L)
+probeSend(h, 258, 55357L, 0L)
+probeSend(h, 258, 56832L, 0L)
+step(false)
+assert(result == "cancelcommitあcommit😀")
+probeSend(h, 269, 0L, 0L)
+setInputMethod(area, false)
+probeSend(h, 270, 0L, 0L)
+step(false)
+assert(result == "cancelcommitあcommit😀cancel")
+clearNativeCanvasMessage(area)
+assert(probeSend(h, 32769, 4L, 5L) == 0L && hits == 2)
+onNativeCanvasMessage(area, (m) => if(m.message == 32769) {
+  clearNativeCanvasMessage(area)
+  Some(7L)
+} else None)
+assert(probeSend(h, 32769, 0L, 0L) == 7L)
+assert(probeSend(h, 32769, 0L, 0L) == 0L)
+onNativeCanvasMessage(area, (m) => {
+  if(m.message == 2) hits += 1
+  None
+})
+close(win)
+assert(hits == 2)
+println("ok")
