@@ -475,7 +475,10 @@ def unicodeWidth(t: UnicodeTables, codes: Array<Int>, from: Int, to: Int): Int =
   mutable i = from
   while(i < to) {
     val info = unicodeInfo(t, codes[i])
-    if(width == 0) width = (info >> 7) & 3
+    // U+FF9E and U+FF9F extend the grapheme but each occupies a cell.
+    // Combining dakuten and handakuten (U+3099, U+309A) add no width.
+    if(codes[i] == 65438 || codes[i] == 65439) width += 1
+    else if(width == 0) width = (info >> 7) & 3
     // Shown as an emoji because of the sign behind it, and a flag of two letters.
     if(codes[i] == 65039 && i > from && ((unicodeInfo(t, codes[i - 1]) >> 6) & 1) == 1) width = 2
     if((info & 15) == 6 && i > from) width = 2
@@ -485,7 +488,7 @@ def unicodeWidth(t: UnicodeTables, codes: Array<Int>, from: Int, to: Int): Int =
 }
 
 // How many columns `text` takes in a terminal or anything else whose letters all have
-// the same width: Chinese, Japanese and Korean characters and emoji take two, marks none.
+// the same width: Chinese, Japanese and Korean characters and emoji take two, combining marks none.
 export def displayWidth(text: String): Int = {
   val t = unicodeTables()
   val codes = codePoints(text)
