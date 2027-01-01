@@ -11,6 +11,7 @@ export {
   enum guiShape {
     case GuiPath(steps: Array<Double>, thickness: Double, color: Int)
     case GuiWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
+    case GuiFamilyWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int, family: String)
     case GuiMonoWords(x: Double, y: Double, words: String, size: Int, bold: Boolean, color: Int)
     case GuiPicture(x: Double, y: Double, width: Double, height: Double, path: String)
     case GuiRaster(x: Double, y: Double, width: Double, height: Double, surface: Int, left: Int, top: Int, columns: Int, rows: Int, smooth: Boolean)
@@ -25,7 +26,10 @@ export {
   record PointerEvent { action: String; x: Int; y: Int; button: String; clicks: Int; wheel: Int; shift: Boolean; ctrl: Boolean; alt: Boolean; device: String; pointerId: Int; pressure: Double; tiltX: Double?; tiltY: Double? }
 
   // A key pressed on a canvas: its name as in a shortcut, and what it types.
-  record KeyEvent { key: String; text: String; shift: Boolean; ctrl: Boolean; alt: Boolean }
+  record KeyEvent {
+    key: String; text: String; shift: Boolean; ctrl: Boolean; alt: Boolean
+    command: Boolean; control: Boolean
+  }
 }
 
 val guiShapes: Array<Array<guiShape>> = Array#empty()
@@ -243,8 +247,10 @@ def guiArc(steps: Array<Double>, x: Double, y: Double, r: Double, begin: Double,
 
 export {
   // A line of text whose upper left corner is at `x`, `y`; `size` is in points.
-  def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false): Unit =
-    guiDraw(canvas, GuiWords(double(x), double(y), words, size, bold, guiRgb(color)))
+  // An installed family can be selected by name, as for textWidth.
+  def drawText(canvas: Widget, x: Int, y: Int, words: String, size: Int, color: String, bold: Boolean = false, family: String = ""): Unit =
+    if(family == "") guiDraw(canvas, GuiWords(double(x), double(y), words, size, bold, guiRgb(color)))
+    else guiDraw(canvas, GuiFamilyWords(double(x), double(y), words, size, bold, guiRgb(color), family))
 
   // Draw a line in the system's fixed-pitch font. Characters outside that
   // font (such as ideographs and emoji) may use a wider fallback font.
@@ -258,9 +264,9 @@ export {
   }
 
   // How wide `drawText` writes `words`.
-  def textWidth(words: String, size: Int, bold: Boolean = false): Int = {
+  def textWidth(words: String, size: Int, bold: Boolean = false, family: String = ""): Int = {
     guiStart()
-    backendTextWidth(words, size, bold)
+    backendTextWidth(words, size, bold, false, family)
   }
 
   // The picture in a file, such as a PNG or a JPEG, with its upper left corner at
@@ -716,7 +722,12 @@ def guiNextPointer(): PointerEvent = {
 }
 
 def guiTyped(id: Int, key: String, text: String, mods: Int): Unit = if(guiMuted == 0 && guiAlive(id)) {
-  guiKeys.push(KeyEvent { key; text; shift = mods % 2 == 1; ctrl = mods / 2 % 2 == 1; alt = mods / 4 % 2 == 1 })
+  val primary = (mods & guiControlKey) != 0
+  guiKeys.push(KeyEvent {
+    key; text; shift = (mods & guiShiftKey) != 0; ctrl = primary; alt = (mods & guiAltKey) != 0
+    command = backendUsesCommand() && primary
+    control = if(backendUsesCommand()) (mods & guiPhysicalControlKey) != 0 else primary
+  })
   guiRaise(id, aKey)
 }
 

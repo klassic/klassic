@@ -121,7 +121,27 @@ pressKey(paper, "a")
 pressKey(paper, "Shift+B")
 pressKey(paper, "Left")
 steps()
+mutable primaryV = 0
+mutable physicalV = 0
+onKey(paper, (event) => {
+  assert(event.key == "V" && event.text == "")
+  if(event.ctrl) primaryV += 1
+  if(event.control) physicalV += 1
+  assert(event.command != event.control)
+})
+pressKey(paper, "Cmd+V")
+pressKey(paper, "Ctrl+V")
+pressKey(paper, "Control+V")
+steps()
+assert((primaryV == 2 && physicalV == 1) || (primaryV == 3 && physicalV == 3))
 println(textWidth("wide", 12) > textWidth("i", 12))
+val sampleText = "Tokyo 東京"
+val unavailable = "Klassic Missing Font 9814"
+assert(textWidth(sampleText, 14, family = unavailable) == textWidth(sampleText, 14))
+drawText(paper, 0, 0, sampleText, 14, "#222222", family = unavailable)
+drawText(paper, 0, 20, sampleText, 14, "#222222", family = "Courier New")
+assert(textWidth(sampleText, 14, family = "Courier New") > 0)
+steps()
 println(attempt(() => drawIcon(paper, "unicorn", 0, 0, 24, "text")))
 
 // ---- a dialog

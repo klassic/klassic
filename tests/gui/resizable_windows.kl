@@ -22,3 +22,36 @@ setResizable(win, true)
 assert(windowStyle(handle, -16) == before)
 close(win)
 println("ok")
+
+// A panel is laid out below the toolbar without a native child window.
+val layoutWin = window("Panel", 760, 480).padding(0).spacing(0)
+button(toolbar(layoutWin), "Tool")
+val holder = panel(layoutWin).grow()
+val paper = canvas(holder, 300, 180)
+place(paper, 0, 0, 300, 180)
+mutable calls = 0
+mutable wide = 0
+mutable tall = 0
+onResize(holder, (w, h) => {
+  calls += 1
+  wide = w
+  tall = h
+  place(paper, 0, 0, w, h)
+})
+show(layoutWin)
+foreach(i in range(0, 10)) step(false)
+assert(wide > 300 && tall > 180 && tall < 480)
+assert(canvasSize(paper) == (wide, tall))
+val lastWidth = wide
+val lastHeight = tall
+setWindowSize(layoutWin, 810, 490)
+foreach(i in range(0, 10)) step(false)
+assert(wide > lastWidth && tall > lastHeight)
+assert(canvasSize(paper) == (wide, tall))
+// A named font and the UI font have separate cache entries.
+assert(textWidth("iiii", 18, family = "Consolas") == textWidth("WWWW", 18, family = "Consolas"))
+assert(textWidth("iiii", 18) < textWidth("WWWW", 18))
+val beforeIdle = calls
+foreach(i in range(0, 10)) step(false)
+assert(calls == beforeIdle)
+close(layoutWin)

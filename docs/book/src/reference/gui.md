@@ -602,11 +602,28 @@ There are `fillRect`, `drawRect`, `fillRoundRect`, `drawRoundRect`, `fillOval`,
 `drawImage` (PNG or JPEG) and `drawIcon`. A canvas keeps what is drawn, so
 nothing has to be drawn again when the window was covered; `clear(canvas, color)`
 begins anew. `textWidth(words, size, bold)` helps to place text.
+Both `drawText` and `textWidth` accept an optional `family` argument.
+Use the same installed family, size and weight for both calls, for example
+`drawText(paper, 0, 0, "Tokyo 東京", 14, "#222222", family = "Meiryo")`
+and `textWidth("Tokyo 東京", 14, family = "Meiryo")`. An unavailable
+family falls back to the platform default. The system handles missing glyphs.
 
 `onMouse` gives a `MouseEvent` with `action` (`"press"`, `"release"`, `"move"`,
 `"drag"`, `"wheel"`, `"leave"`), `x`, `y`, `button`, `clicks`, `wheel`, `shift`,
 `ctrl` and `alt`. `onKey` gives a `KeyEvent` with `key`, the `text` it types,
-and the same three. `onResize(canvas, (width, height) => ...)` is the time to
+and the same three. On macOS, `ctrl` means Command. On other systems it
+means Control. Use `command` and `control` for the physical keys. For
+`shortcut`, menu items and `pressKey`, both `Ctrl+V` and `Cmd+V` mean
+the platform paste chord. Use `Control+V` for physical Control on every
+system. A registered shortcut takes priority over `onKey`. Code constructing
+a `KeyEvent` directly must supply both new Boolean fields.
+
+`onResize(panel, (width, height) => ...)` reports the space allocated to
+the panel after layout, excluding any sibling toolbar. A handler can call
+`place` to size the children. Moving a panel without resizing it does not
+trigger another notification.
+
+`onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
 ### Drawing with a pen

@@ -59,7 +59,6 @@ def guiNewFigure(parent: Widget, what: Int, text: String, value: Int, items: Lis
   guiFigures.push(GuiFigure { id; what; most; size; items = Array#fromList(items); numbers = Array#empty(); ends = Array#empty(); state = Array#fromList([-1, 0, -1, -1]) })
   guiTexts[id][tText] = text
   guiInts[id][pValue] = value
-  guiInts[id][pSpan] = 2
   guiOn(id, aSize, () => guiFigureStale(id))
   guiOn(id, aFocus, () => guiFigureHeard(id))
   guiFigureChanged(id)

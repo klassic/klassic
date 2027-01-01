@@ -383,9 +383,11 @@ val pLength = 42
 val pWrong = 43
 // A top-level window whose size only the program can change.
 val pFixedWindow = 44
+// Resize subscriptions are independent of the column span in a grid.
+val pNotifySize = 45
 // The places from here on are the system's.
-val pOwn = 45
-val guiNumberCount = 67
+val pOwn = 46
+val guiNumberCount = 68
 
 val hHandle = 0
 // What lies in the window for it, if that is not the handle.
@@ -516,6 +518,7 @@ def guiChild(kind: Int, parent: Widget): Int = {
 }
 
 def guiOn(id: Int, act: Int, handler: () => Unit): Unit = {
+  if(act == aSize) guiInts[id][pNotifySize] = 1
   guiActs[id][act] = __handler(handler)
 }
 

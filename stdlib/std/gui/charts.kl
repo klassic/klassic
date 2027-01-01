@@ -114,7 +114,6 @@ def guiMakeChart(parent: Widget, kind: Int, labels: List<String>, series: List<(
   val (names, values) = guiSeriesOf(series)
   guiCharts.push(GuiChart { id; kind; stacked; labels; names; values; write = (value) => guiPlainNumber(value); title = ""; colors = []; hot = -1 })
   guiChartPlots.push(guiNoPlot)
-  guiInts[id][pSpan] = 2
   guiOn(id, aSize, () => guiChartStale(id))
   guiOn(id, aMouse, () => guiChartMouse(id, guiNextMouse()))
   guiInts[id][pLow] = 1
@@ -833,6 +832,7 @@ def guiShapeAt(shape: guiShape, x: Double, y: Double): guiShape = shape match {
     shape
   }
   case GuiWords(left, top, words, size, bold, color) => GuiWords(left + x, top + y, words, size, bold, color)
+  case GuiFamilyWords(left, top, words, size, bold, color, family) => GuiFamilyWords(left + x, top + y, words, size, bold, color, family)
   case GuiMonoWords(left, top, words, size, bold, color) => GuiMonoWords(left + x, top + y, words, size, bold, color)
   case GuiPicture(left, top, width, height, path) => GuiPicture(left + x, top + y, width, height, path)
   case GuiRaster(left, top, width, height, surface, sx, sy, columns, rows, smooth) => GuiRaster(left + x, top + y, width, height, surface, sx, sy, columns, rows, smooth)
