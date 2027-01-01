@@ -39,16 +39,13 @@ impl HeapGeometry {
 
     /// The geometry and bounds a direct build's configuration asks for.
     pub(crate) fn for_config(config: &crate::NativeCompilerConfig) -> Result<Self, String> {
-        // Windows commits the whole heap at the start if idle pages are to be
-        // released (`on_demand.rs`).
-        let committed_at_once = config.target == crate::NativeTarget::WindowsX86_64
-            && config.gc_uncommit_delay_ns.is_some();
+        // Delayed uncommit changes which pages are committed on Windows,
+        // but it must not reduce the amount of live data a program can hold.
         let hard_max = if config.gc_hard_max == 0
-            && !committed_at_once
             && !config.gc_pre_touch
             && config.gc_large_pages == crate::GcLargePages::Off
         {
-            super::geometry::DEFAULT_LAZY_HARD_MAX
+            super::geometry::DEFAULT_ORDINARY_HARD_MAX
         } else {
             config.gc_hard_max
         };
@@ -66,8 +63,8 @@ impl HeapGeometry {
         geometry.live_limit = config.gc_live_limit;
         geometry.young_rate_limit = config.gc_young_rate_limit;
         geometry.allocation_rate_limit = config.gc_allocation_rate_limit;
-        if config.gc_pause_samples {
-            geometry = geometry.with_sample_buffers()?;
+        if config.gc_pause_samples || config.gc_verify {
+            geometry = geometry.with_diagnostics(config.gc_pause_samples, config.gc_verify)?;
         }
         Ok(geometry)
     }

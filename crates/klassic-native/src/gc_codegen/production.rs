@@ -709,7 +709,7 @@ fn emit_leaves<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     roots::emit_step(a);
     a.ret();
     a.bind_text_label(l.tlab_page);
-    heap::emit_tlab_page_locked(a);
+    heap::emit_tlab_page_with_shared_starts(a);
     a.ret();
     a.bind_text_label(l.source_access);
     root_lifetime::source_access::emit_source_access(a);

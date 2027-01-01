@@ -15,6 +15,12 @@ pressure. See the [capability table](g01-g15-status.md) for tests and
 limits, and the [0.16.0 measurements](release-0.16.0.md) for stop times,
 allocation stalls, memory and throughput.
 
+The production collector tracks object starts in a shared bitmap. Young
+pages do not need a second page-local bitmap or a separate clearing pass
+when reclaimed. Only `--gc-verify` reserves a scratch bitmap to check
+object starts (32 MiB for a 4 GiB heap). Old page metadata still covers
+the entire shared page pool.
+
 The original G01-G15 specification, `klassic-generational-zgc-instructions.md`,
 was removed from the tree on 2026-12-21. When a document here cites "the
 spec" or "section 11" (latency matrix) or "section 12" (completion report),

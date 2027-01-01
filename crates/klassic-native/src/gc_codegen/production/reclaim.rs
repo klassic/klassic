@@ -317,7 +317,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     let idle = a.create_text_label();
     let spent = a.create_text_label();
     let payload = a.create_text_label();
-    let starts = a.create_text_label();
     let published_starts = a.create_text_label();
     let marks = a.create_text_label();
     let have = a.create_text_label();
@@ -358,8 +357,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_imm8(R::V0, FIRST_ZERO_STAGE);
     a.jcc_label(C::AboveOrEqual, zero_stage);
 
-    // A page range: clear the payload, start bits, forward cells,
-    // published starts and marks before publishing the new incarnation.
+    // Clear the payload, published starts and marks before publishing
+    // the new incarnation.
     a.load_ptr(R::V0, R::V9, cursor);
     a.load_ptr(R::V1, R::V9, limit);
     a.cmp_reg_reg(R::V0, R::V1);
@@ -369,10 +368,8 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
     a.cmp_reg_imm8(R::V0, 0);
     a.jcc_label(C::Equal, payload);
     a.cmp_reg_imm8(R::V0, 1);
-    a.jcc_label(C::Equal, starts);
-    a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Equal, published_starts);
-    a.cmp_reg_imm8(R::V0, 3);
+    a.cmp_reg_imm8(R::V0, 2);
     a.jcc_label(C::Equal, marks);
     if l.worker.is_some() {
         // All metadata can be cleared during a payload lease. Retirement
@@ -424,10 +421,6 @@ pub(super) fn emit_reclaim<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) 
         defer_payload(a, g);
         a.jmp_label(part_done);
     }
-    a.bind_text_label(starts);
-    a.load_ptr(R::V7, R::V8, page(offset_of!(AllocationPage, starts)));
-    a.mov_imm64(R::V1, STARTS_WORDS);
-    a.jmp_label(have);
     a.bind_text_label(published_starts);
     a.load_ptr(R::V7, R::V8, page(offset_of!(AllocationPage, start)));
     a.shr_reg_imm8(R::V7, 10);
@@ -586,13 +579,6 @@ pub(super) fn emit_clean_young_page<E: PortableAsm>(a: &mut E, l: &Labels<E::Tex
     a.shr_reg_imm8(R::V1, g.half.trailing_zeros() as u8);
     a.shl_reg_imm8(R::V1, 1);
     a.store_ptr(R::V2, g.layout.page_generations as i32, R::V1);
-    a.mov_reg_reg(R::V1, R::V0);
-    a.shl_reg_imm8(R::V1, (STARTS_WORDS * 8).trailing_zeros() as u8);
-    a.add_reg_reg(R::V1, R::V3);
-    a.add_reg_imm32(R::V1, g.layout.starts as i32);
-    a.store_ptr(R::V6, d(offset_of!(AllocationPage, starts)), R::V1);
-    a.mov_imm64(R::V1, STARTS_WORDS);
-    a.store_ptr(R::V6, d(offset_of!(AllocationPage, starts_words)), R::V1);
     a.mov_reg_reg(R::V7, R::V2);
     a.add_reg_imm32(R::V7, g.layout.young_page_epochs as i32);
     a.load_ptr(R::V0, R::V3, d(super::RT_YOUNG_ALLOCATION_EPOCH));

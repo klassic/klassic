@@ -11,6 +11,16 @@ use std::mem::{offset_of, size_of};
 /// `(V7=ctx, V6=page, V2=bind/close 0/1) -> OK/invalid 0/2`, heap lock held.
 #[allow(dead_code)]
 pub(crate) fn emit_tlab_page_locked<E: PortableAsm>(a: &mut E) {
+    emit_tlab_page(a, true);
+}
+
+/// Production publishes starts to one heap-wide bitmap. The standalone
+/// TLAB ABI and its callers still require a page-local bitmap.
+pub(super) fn emit_tlab_page_with_shared_starts<E: PortableAsm>(a: &mut E) {
+    emit_tlab_page(a, false);
+}
+
+fn emit_tlab_page<E: PortableAsm>(a: &mut E, page_starts: bool) {
     let invalid = a.create_text_label();
     let close = a.create_text_label();
     let publish = a.create_text_label();
@@ -43,17 +53,20 @@ pub(crate) fn emit_tlab_page_locked<E: PortableAsm>(a: &mut E) {
     for field in [
         offset_of!(P, incarnation),
         offset_of!(P, identity_base),
-        offset_of!(P, starts),
         offset_of!(P, start),
     ] {
         a.load_ptr(R::V0, R::V6, field as i32);
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, invalid);
     }
-    a.load_ptr(R::V0, R::V6, offset_of!(P, starts) as i32);
-    a.and_reg_imm32(R::V0, 7);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, invalid);
+    if page_starts {
+        a.load_ptr(R::V0, R::V6, offset_of!(P, starts) as i32);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::Equal, invalid);
+        a.and_reg_imm32(R::V0, 7);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, invalid);
+    }
     a.load_ptr(R::V9, R::V6, offset_of!(P, start) as i32);
     a.load_ptr(R::V10, R::V6, offset_of!(P, limit) as i32);
     a.cmp_reg_reg(R::V9, R::V10);
@@ -74,12 +87,14 @@ pub(crate) fn emit_tlab_page_locked<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Below, invalid);
     a.mov_reg_reg(R::V0, R::V10);
     a.sub_reg_reg(R::V0, R::V9); // span
-    a.mov_reg_reg(R::V1, R::V0);
-    a.add_reg_imm32(R::V1, 1023);
-    a.shr_reg_imm8(R::V1, 10);
-    a.load_ptr(R::V11, R::V6, offset_of!(P, starts_words) as i32);
-    a.cmp_reg_reg(R::V11, R::V1);
-    a.jcc_label(C::Below, invalid);
+    if page_starts {
+        a.mov_reg_reg(R::V1, R::V0);
+        a.add_reg_imm32(R::V1, 1023);
+        a.shr_reg_imm8(R::V1, 10);
+        a.load_ptr(R::V11, R::V6, offset_of!(P, starts_words) as i32);
+        a.cmp_reg_reg(R::V11, R::V1);
+        a.jcc_label(C::Below, invalid);
+    }
     a.shr_reg_imm8(R::V0, 4);
     a.sub_reg_imm8(R::V0, 1);
     a.load_ptr(R::V1, R::V6, offset_of!(P, identity_base) as i32);
