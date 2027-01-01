@@ -5202,12 +5202,40 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
     let expected = fs::read_to_string(directory.join(format!("{name}.out")))
         .unwrap_or_else(|error| panic!("{name}.out: {error}"))
         .replace("\r\n", "\n");
+    let extended = std::env::var("KLASSIC_CI_QUICK_GC").as_deref() != Ok("true");
+    for flags in native_program_flags(name, extended) {
+        let start = std::time::Instant::now();
+        let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
+        let seconds = start.elapsed().as_secs();
+        if seconds >= 60 {
+            // Not `eprintln`, which is shown only when the test fails.
+            let _ = writeln!(std::io::stderr(), "{name} {flags:?} took {seconds} s");
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "{name} {flags:?}\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(run.status.success(), "{name} {flags:?}");
+    }
+}
+
+fn native_program_flags(name: &str, extended: bool) -> Vec<&'static [&'static str]> {
+    let mut cases = Vec::new();
     for flags in [
         &[][..],
         &["--gc-stress"],
         &["--gc-verify"],
         &["--gc=legacy", "--gc-stress"],
     ] {
+        // Every fixture, including new ones, runs normally and with verification.
+        if !extended
+            && flags.contains(&"--gc-stress")
+            && !matches!(name, "closures_with_state" | "arrays_in_generic_records")
+        {
+            continue;
+        }
         // The legacy collector starts a thread only when the main program
         // is done, and these wait for their threads.
         if matches!(
@@ -5266,21 +5294,43 @@ fn check_native_program(directory: &std::path::Path, name: &str) {
             }
             _ => flags,
         };
-        let start = std::time::Instant::now();
-        let run = build_and_run(&source_path, flags, &["first", "second one"], "typed");
-        let seconds = start.elapsed().as_secs();
-        if seconds >= 60 {
-            // Not `eprintln`, which is shown only when the test fails.
-            let _ = writeln!(std::io::stderr(), "{name} {flags:?} took {seconds} s");
-        }
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            expected,
-            "{name} {flags:?}\n{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        assert!(run.status.success(), "{name} {flags:?}");
+        cases.push(flags);
     }
+    cases
+}
+
+#[test]
+fn quick_gc_preserves_normal_and_verified_runs() {
+    let mut stress = Vec::new();
+    for file in fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/native-programs"
+    ))
+    .unwrap()
+    {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "kl") {
+            continue;
+        }
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let quick = native_program_flags(name, false);
+        let full = native_program_flags(name, true);
+        assert!(
+            quick.contains(&&[][..]) && quick.contains(&&["--gc-verify"][..]),
+            "{name}"
+        );
+        assert!(quick.iter().all(|flags| full.contains(flags)));
+        if quick.len() > 2 {
+            assert_eq!(quick, full);
+            assert_eq!(quick.len(), 4);
+            stress.push(name.to_string());
+        }
+    }
+    stress.sort();
+    assert_eq!(stress, ["arrays_in_generic_records", "closures_with_state"]);
+    assert_eq!(native_program_flags("tls", true).len(), 2);
+    assert_eq!(native_program_flags("concurrent", true).len(), 3);
+    assert!(native_program_flags("compress", true).contains(&&["--gc=legacy"][..]));
 }
 
 /// Run `source` as a program file and compare what it prints.

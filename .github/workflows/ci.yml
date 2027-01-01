@@ -17,6 +17,11 @@ on:
       - 'bucket/klassic.json'
   workflow_dispatch:
     inputs:
+      mode:
+        description: Verification coverage (does not publish)
+        type: choice
+        options: [quick, full]
+        default: quick
       gc_performance:
         description: Collect long GC traces on GitHub-hosted runners
         type: boolean
@@ -49,8 +54,16 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tree: ${{ steps.source.outputs.tree }}
+      suite: ${{ steps.scope.outputs.suite }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: scope
+        env:
+          MODE: ${{ inputs.mode || 'quick' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: python3 tools/ci_verification.py scope
       - id: source
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
 
@@ -60,11 +73,12 @@ jobs:
       contents: read
       actions: read
     concurrency:
-      group: klassic-verify-${{ needs.source.outputs.tree }}
+      group: klassic-verify-${{ needs.source.outputs.suite }}-${{ needs.source.outputs.tree }}
       queue: max
     uses: ./.github/workflows/verify.yml
     with:
       tree: ${{ needs.source.outputs.tree }}
+      suite: ${{ needs.source.outputs.suite }}
       fresh: ${{ github.event_name == 'workflow_dispatch' }}
 
   gc-performance:

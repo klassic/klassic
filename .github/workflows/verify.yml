@@ -6,6 +6,9 @@ on:
       verified:
         value: ${{ jobs.record.outputs.verified }}
     inputs:
+      suite:
+        type: string
+        required: true
       tree:
         type: string
         required: true
@@ -19,6 +22,11 @@ on:
 permissions:
   contents: read
   actions: read
+
+env:
+  SUITE: ${{ inputs.suite }}
+  KLASSIC_CI_QUICK_GC: ${{ startsWith(inputs.suite, 'quick') && !contains(inputs.suite, '-gc') }}
+  KLASSIC_CI_QUICK_GUI: ${{ startsWith(inputs.suite, 'quick') && !contains(inputs.suite, '-gui') }}
 
 jobs:
   plan:
@@ -34,6 +42,17 @@ jobs:
           TREE: ${{ inputs.tree }}
           FRESH: ${{ inputs.fresh }}
         run: python3 tools/ci_verification.py
+
+  lint:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/cache-cargo
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
 
   wasm:
     needs: plan
@@ -52,23 +71,10 @@ jobs:
           package-manager-cache: false
       - name: Build the shared compiler
         run: cargo build --locked --release --bin klassic
-      - name: Link portable examples from compiled Wasm modules without sources
-        run: |
-          python3 tools/test_module_programs.py target/release/klassic --target wasm32-wasip1
-          python3 tools/test_module_programs.py target/release/klassic --target wasm32-unknown-unknown
-      - name: Publish, import and relink the bundled modules
-        run: >-
-          python3 tools/test_stdlib_modules.py target/release/klassic
-          linux-x86_64 aarch64-unknown-linux-gnu aarch64-apple-darwin
-          x86_64-pc-windows-msvc wasm32-unknown-unknown wasm32-wasip1 web
-      - name: Verify unrelated edits reuse the Notes GUI
-        run: >-
-          python3 tools/test_gui_incremental.py target/release/klassic
-          linux-x86_64 aarch64-unknown-linux-gnu aarch64-apple-darwin
-          x86_64-pc-windows-msvc wasm32-unknown-unknown web
-      - name: Check dependency invalidation and byte-identical linking
-        run: python3 tools/benchmark_modules.py target/release/klassic --verify-api --verify-layout --verify-bodies --sizes 100 1000
+      - name: Verify source-free modules, invalidation and output equivalence
+        run: python3 tools/ci_modules.py target/release/klassic "$SUITE"
       - name: Record build and execution times on the runner
+        if: inputs.suite == 'full'
         run: |
           python3 tools/benchmark_modules.py target/release/klassic --phases --sizes 10 100 1000 --trials 5
           python3 tools/benchmark_modules.py target/release/klassic --session --sizes 100 --trials 5
@@ -90,7 +96,7 @@ jobs:
 
   incremental-windows:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && inputs.suite == 'full'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -178,12 +184,6 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/cache-cargo
 
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Lint
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
       - name: Refresh apt metadata for this job and install gdb for tests/debugger.rs
         run: sudo apt-get update && sudo apt-get install -y gdb
 
@@ -199,23 +199,19 @@ jobs:
           sudo apt-get install -y postgresql mysql-server redis-server
           cargo test --test postgres --test mysql --test redis -- --include-ignored
 
-      - name: Build release binary
-        id: linux-release
-        if: ${{ !cancelled() }}
-        run: cargo build --release
-
-      - name: Compare source and binary imports for all native programs
-        if: ${{ steps.linux-release.outcome == 'success' && !cancelled() }}
-        run: python3 tools/test_module_programs.py target/release/klassic
-
-      # Some 70 programs with all of std.gui: an optimized compiler builds them
-      # in a quarter of the time.
+      # Quick reuses the optimized test build and selects only the two
+      # display tests. Full also exercises the release compiler.
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
           sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
-          xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
+          if [[ "$SUITE" == full ]]; then
+            xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
+          else
+            xvfb-run -a cargo test --locked --test gui --test font -- --include-ignored --exact \
+              widgets_answer_the_same_on_every_system offline_text_keeps_the_counter_and_moves_the_baseline
+          fi
 
       - name: Upload native GC acceptance samples
         if: ${{ !cancelled() }}
@@ -225,15 +221,17 @@ jobs:
           path: ${{ runner.temp }}/klassic-gc-acceptance
           if-no-files-found: error
 
-      - name: Verify module benchmark outputs across edits
-        run: python3 tools/benchmark_modules.py target/release/klassic --sizes 10 --trials 1
-
       - name: Verify native mutators execute in parallel
-        if: ${{ !cancelled() && steps.linux-release.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 2
         env:
           KLASSIC_REQUIRE_PARALLEL: '1'
-        run: bash docs/gc/repro/mutator-scaling.sh
+        run: |
+          if [[ "$SUITE" == full ]]; then
+            bash docs/gc/repro/mutator-scaling.sh
+          else
+            python3 docs/gc/repro/mutator-scaling.py --klassic target/debug/klassic
+          fi
 
   # Apple Silicon job. Beyond keeping the REPL honest on
   # macOS, this runner is where the direct aarch64 Mach-O
@@ -291,9 +289,11 @@ jobs:
         # tests can otherwise take the CPU until the primary finishes marking.
         shell: bash
         run: |
+          extra=()
+          if [[ "$SUITE" != full ]]; then extra=(--skip every_book_example_runs --skip the_examples_have_no_errors); fi
           backlog=heap_bounds::optional_workers_join_only_a_sustained_old_mark_backlog
           limits=heap_bounds::worker_limits_cap_helpers_without_stopping_collection
-          cargo test --locked --no-fail-fast -- --skip "$backlog" --skip "$limits"
+          cargo test --locked --no-fail-fast -- --exact --skip "$backlog" --skip "$limits" "${extra[@]}"
           cargo test --locked --test gc_generational -- --test-threads=1 --exact "$backlog" "$limits"
 
       - name: Upload native GC acceptance samples
@@ -305,6 +305,7 @@ jobs:
           if-no-files-found: error
 
       - name: Generational pause times on arm64 hardware
+        if: inputs.suite == 'full'
         # A measurement, not a speed gate: it fails only when a workload
         # prints the wrong output. The collector lines in this step's log
         # are the only pause times read on arm64 hardware.
@@ -338,16 +339,24 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gdb
 
       - name: Test
-        run: cargo test --locked --no-fail-fast
+        run: |
+          extra=()
+          if [[ "$SUITE" != full ]]; then extra=(--exact --skip every_book_example_runs --skip the_examples_have_no_errors); fi
+          cargo test --locked --no-fail-fast -- "${extra[@]}"
 
-      # Some 70 programs with all of std.gui: an optimized compiler builds them
-      # in a quarter of the time.
+      # Quick reuses the optimized test build and selects only the two
+      # display tests. Full also exercises the release compiler.
       - name: Run std.gui on a virtual display
         if: ${{ !cancelled() }}
         timeout-minutes: 20
         run: |
           sudo apt-get install -y libgtk-3-0t64 fonts-dejavu-core xvfb
-          xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
+          if [[ "$SUITE" == full ]]; then
+            xvfb-run -a cargo test --release --test gui --test font -- --include-ignored
+          else
+            xvfb-run -a cargo test --locked --test gui --test font -- --include-ignored --exact \
+              widgets_answer_the_same_on_every_system offline_text_keeps_the_counter_and_moves_the_baseline
+          fi
 
       - name: Verify native mutators execute in parallel
         if: ${{ !cancelled() }}
@@ -383,13 +392,15 @@ jobs:
         # Split the three long tests by exact name. New tests still run in main.
         shell: bash
         run: |
+          extra=()
+          if [[ "$SUITE" != full ]]; then extra=(--skip every_book_example_runs --skip the_examples_have_no_errors); fi
           programs=native_programs_give_the_expected_output
           examples=gui_programs_build_for_every_target
           widgets=widgets_answer_the_same_on_every_system
           case "${{ matrix.suite }}" in
             programs) cargo test --locked --test cli_smoke -- --exact "$programs" ;;
             gui) cargo test --locked --test gui -- --exact "$examples" "$widgets" ;;
-            main) cargo test --locked --no-fail-fast -- --exact --skip "$programs" --skip "$examples" --skip "$widgets" ;;
+            main) cargo test --locked --no-fail-fast -- --exact --skip "$programs" --skip "$examples" --skip "$widgets" "${extra[@]}" ;;
             *) exit 1 ;;
           esac
 
@@ -763,7 +774,7 @@ jobs:
           exit "$failed"
 
   record:
-    needs: [plan, test, test-linux-arm64, test-windows, test-macos, wasm,
+    needs: [plan, lint, test, test-linux-arm64, test-windows, test-macos, wasm,
             incremental-windows, gc-deterministic-model, gc-sanitizers,
             vscode-extension, cross-build, cross-exec-windows, cross-exec-macos]
     if: ${{ !cancelled() }}
@@ -781,11 +792,11 @@ jobs:
         if: steps.result.outputs.record == 'true'
         env:
           TREE: ${{ inputs.tree }}
-        run: echo "$TREE" > verified-tree
+        run: echo "$SUITE $TREE" > verified-tree
       - uses: actions/upload-artifact@v7
         if: steps.result.outputs.record == 'true'
         with:
-          name: verified-${{ inputs.tree }}
+          name: verified-${{ inputs.suite }}-${{ inputs.tree }}
           path: verified-tree
           retention-days: 7
           overwrite: true

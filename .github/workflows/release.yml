@@ -74,12 +74,15 @@ jobs:
       contents: read
       actions: read
     concurrency:
-      group: klassic-verify-${{ needs.check.outputs.tree }}
+      group: klassic-verify-full-${{ needs.check.outputs.tree }}
       queue: max
     uses: ./.github/workflows/verify.yml
     with:
       tree: ${{ needs.check.outputs.tree }}
-      without_macos: ${{ inputs.without_macos || false }}
+      suite: full
+      # A published package still requires full CI on macOS, even if its
+      # distribution is omitted. Only a dry run can omit that verification.
+      without_macos: ${{ inputs.without_macos && !inputs.publish && !startsWith(github.ref, 'refs/tags/') }}
 
   release-linux:
     needs: check
@@ -231,7 +234,9 @@ jobs:
     # A job that never got a runner counts as cancelled, not as failed.
     if: >-
       !cancelled() && !failure() &&
-      needs.verify.result == 'success' && needs.verify.outputs.verified == 'true' &&
+      needs.verify.result == 'success' &&
+      (needs.verify.outputs.verified == 'full' ||
+        (needs.verify.outputs.verified == 'partial' && inputs.without_macos && !inputs.publish && !startsWith(github.ref, 'refs/tags/'))) &&
       needs.release-linux.result == 'success' && needs.release-windows.result == 'success' &&
       needs.release-vscode.result == 'success' &&
       (needs.release-macos.result == 'success' || inputs.without_macos)

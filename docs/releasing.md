@@ -31,8 +31,9 @@ Releases are fully automated by `.github/workflows/release.yml`.
    version is not the one in `Cargo.toml`, if the release notes are missing or if
    the tag is there already. A job that never got a runner, as happens with
    macOS, can be run again; the release waits for it. With `-f without_macos=true` a new run leaves macOS
-   out and says so in the notes; until the next release, `install.sh` then needs
-   `KLASSIC_VERSION` on macOS. Pushing the tag by hand
+   packaging out and says so in the notes. Publishing still requires a full
+   check including macOS (a previously verified tree is fine). Until the next
+   macOS release, set `KLASSIC_VERSION` when running `install.sh` on macOS. Pushing the tag by hand
    works as well.
 4. When the release is there, bring Homebrew and Scoop up to date, in a pull
    request:
@@ -51,13 +52,34 @@ the version and the release notes. Start the workflow on that branch with
 `--ref release-0.11`, and bring the notes and the version to `main` in the pull request of
 step 4.
 
-CI and Release queue checks by Git tree, so you can start a release while CI
-is running. A pull request, its merge and a release can share a successful
-run for seven days when the checked-out files match exactly. The verification
-summary links to the original run. Forks, incomplete checks, a run that omitted
-macOS, or an unavailable verification record cannot supply a new result.
-Start CI manually to force a fresh check. Native CI tests use optimization
-level 1 with debug assertions and overflow checks enabled.
+Pull requests and pushes to main run **quick** CI. For a release candidate,
+run **full** without publishing anything:
+
+```sh
+gh workflow run ci.yml --ref main -f mode=full
+```
+
+Release always requests full verification. You can start it while the candidate
+is being checked. Matching runs queue by Git tree and scope. For seven days a
+successful run from this repository can satisfy another request for exactly
+that tree and scope. The verification summary links to the original run.
+Manual CI starts fresh. A quick, older-format, interrupted, failed, fork or
+partial run cannot provide a full result. A lookup failure runs the tests.
+
+Quick runs every native program normally and with GC verification. It adds
+stress for two small fixtures and exercises real widgets, input, clipboard
+and disposal on each OS. Linux x64 covers the Book, examples and representative
+GUI cross builds. All platforms retain GC regressions and parallelism checks.
+Native tests use optimization level 1 with debug assertions and overflow
+checks enabled. Native, WASI and browser modules are linked without sources,
+and edits to signatures, layouts and bodies are compared with clean builds.
+
+GC, code generator and runtime changes expand the stress matrix. GUI, library,
+linker and Wasm changes expand their respective test sets. Unknown changes
+expand all sets. Full runs the complete program and widget matrices, all
+module targets, the Book and examples everywhere, Windows incremental
+measurements, five-trial benchmarks and the macOS pause report. The longer
+GC performance investigations remain separate manual runs.
 
 Packaging runs in parallel with verification. Every release builds and checks
 its own packages before publishing. It builds statically-linked `x86_64-unknown-linux-musl` and
