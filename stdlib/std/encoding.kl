@@ -1,5 +1,8 @@
 module std.encoding
 
+import std.bytes.{bytesOf, firstInvalid, rawText}
+import std.cp932_data.{cp932Data}
+
 // Bytes as text: hexadecimal and Base64 (RFC 4648).
 
 val hexDigits = "0123456789abcdef"
@@ -95,4 +98,100 @@ export def fromBase64(text: String): Array<Byte> = {
   }
   if((held & ((1 << bits) - 1)) != 0) __fail("got Base64 text with bits left over")
   bytes
+}
+
+// ---------- Windows Shift_JIS (CP932) ---------------------------------------
+
+// Slots 0..255 are single-byte mappings. Each of the 60 leading bytes
+// has 188 slots, skipping 0x7F. Zero means unassigned except for NUL.
+def cp932Table(): Array<Byte> = fromBase64(replaceAll(replaceAll(cp932Data(), "\r", ""), "\n", ""))
+
+def cp932Code(data: Array<Byte>, slot: Int): Int = int(data[2 * slot]) | (int(data[2 * slot + 1]) << 8)
+
+// Strict CP932 decoding. An invalid sequence fails at its first byte.
+export def fromShiftJis(bytes: Array<Byte>): String = {
+  val data = cp932Table()
+  val out: Array<Byte> = Array#empty()
+  mutable i = 0
+  while(i < bytes.size()) {
+    val start = i
+    val lead = int(bytes[i])
+    i += 1
+    mutable code = cp932Code(data, lead)
+    if(code == 0 && lead != 0) {
+      if(i < bytes.size()) {
+        val trail = int(bytes[i])
+        if(trail >= 64 && trail != 127 && trail <= 252) {
+          val row = if(lead < 160) lead - 129 else lead - 224 + 31
+          val column = if(trail < 127) trail - 64 else trail - 65
+          code = cp932Code(data, 256 + row * 188 + column)
+        }
+        i += 1
+      }
+      if(code == 0) __fail("invalid CP932 sequence at byte offset #{start}")
+    }
+    if(code < 128) out.push(uint8(code))
+    else {
+      if(code < 2048) out.push(uint8(192 | (code >> 6))) else {
+        out.push(uint8(224 | (code >> 12)))
+        out.push(uint8(128 | ((code >> 6) & 63)))
+      }
+      out.push(uint8(128 | (code & 63)))
+    }
+  }
+  rawText(out)
+}
+
+// Only exact round trips. For duplicate mappings the lowest byte sequence wins.
+def cp932Reverse(): Array<Int> = {
+  val data = cp932Table()
+  val reverse = Array#new(65536, 0)
+  mutable slot = 1
+  while(slot < data.size() / 2) {
+    val code = cp932Code(data, slot)
+    if(code != 0 && reverse[code] == 0) {
+      if(slot < 256) reverse[code] = slot
+      else {
+        val row = (slot - 256) / 188
+        val column = (slot - 256) % 188
+        val lead = if(row < 31) row + 129 else row - 31 + 224
+        val trail = if(column < 63) column + 64 else column + 65
+        reverse[code] = (lead << 8) | trail
+      }
+    }
+    slot += 1
+  }
+  reverse
+}
+
+// Strict CP932 encoding. Unrepresentable characters fail with their zero-based
+// character index and UTF-8 byte offset. No replacement bytes are emitted.
+export def toShiftJis(text: String): Array<Byte> = {
+  val bytes = bytesOf(text)
+  val bad = firstInvalid(bytes)
+  if(bad >= 0) __fail("invalid UTF-8 input at byte offset #{bad}")
+  val reverse = cp932Reverse()
+  val out: Array<Byte> = Array#empty()
+  mutable i = 0
+  mutable index = 0
+  while(i < bytes.size()) {
+    val start = i
+    val first = int(bytes[i])
+    i += 1
+    mutable code = first
+    if(first >= 128) {
+      val more = if(first < 224) 1 else if(first < 240) 2 else 3
+      code = first & (63 >> more)
+      while(i <= start + more) {
+        code = (code << 6) | (int(bytes[i]) & 63)
+        i += 1
+      }
+    }
+    if(code >= 65536 || code != 0 && reverse[code] == 0) __fail("cannot encode CP932 character at index #{index} (UTF-8 byte offset #{start})")
+    val value = reverse[code]
+    if(value >= 256) out.push(uint8(value >> 8))
+    out.push(uint8(value & 255))
+    index += 1
+  }
+  out
 }
