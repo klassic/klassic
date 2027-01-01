@@ -202,14 +202,18 @@ fn the_primary_returns_idle_pages_when_reclaimer_startup_fails() {
 }
 
 fn check_mark_backlog(limit: Option<u8>) {
+    // Give helpers reference fields to trace on each queued object. On fast
+    // cores the primary can clear a queue of integer-only leaves before
+    // either helper wakes, even with tens of thousands of live entries.
     let source = r#"
-enum Element { case Entry(value: Int) }
-def read(e: Element): Int = e match { case Entry(n) => n }
+enum Element { case Entry(value: Int, a: String, b: String, c: String) }
+def read(e: Element): Int = e match { case Entry(n, _, _, _) => n }
 val roots: Array<Element> = Array#empty()
 mutable i = 0
 val batches = size(CommandLine#args())
 val count = if(batches == 0) 1 else 30000 * batches
-while (i < count) { roots.push(Entry(i)); i += 1 }
+val label = "root" + count.toString()
+while (i < count) { roots.push(Entry(i, label, label, label)); i += 1 }
 def double(s: String, levels: Int): String =
     if(levels <= 0) s else double(s + s, levels - 1)
 val seed = double("a", 13)
