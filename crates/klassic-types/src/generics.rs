@@ -599,7 +599,7 @@ impl TypeChecker {
             }
         });
         for (instance, site) in self.instances[first..].iter().zip(sites) {
-            self.projection_site = Some(site);
+            self.projection_site.set(Some(site));
             if self.recursive_requirement(&instance.provided, site, &mut vec![]) {
                 return Err(type_error(
                     site,

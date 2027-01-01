@@ -30,7 +30,7 @@ pub(super) struct MethodCalls {
     /// The argument that a call of a method of strings leaves out.
     completed: HashMap<usize, Expr>,
     /// The operators that stand for a method, by the address of the expression.
-    pub(super) operators: HashMap<usize, &'static str>,
+    pub(super) operators: HashMap<usize, operators::Dispatch>,
     /// The functions and methods with nothing to arrange in them, by address.
     /// Empty for a look at everything.
     plain: HashSet<usize>,
@@ -51,6 +51,11 @@ pub(super) struct MethodCalls {
 /// order: the caller has to begin again without `skims` if it finds any.
 pub fn arrange_method_calls(mut expr: Expr, skims: bool) -> Result<(Expr, bool), Diagnostic> {
     let (skimmed, checked) = arrange_calls(&mut expr, skims);
+    // The preliminary pass can encounter an impossible unification
+    // before the regular checker diagnoses the misspelled type itself.
+    if checked.is_err() {
+        super::numeric::reject_unknown_types(&expr, std::iter::empty())?;
+    }
     checked.map(|()| (expr, skimmed))
 }
 
@@ -79,6 +84,10 @@ fn arrange_calls(expr: &mut Expr, skims: bool) -> (bool, Result<(), Diagnostic>)
                 .any(|(_, method)| klassic_syntax::written_name(method) == *name)
         })
         .collect();
+    let mut operators = operators;
+    if let Expr::Block { expressions, .. } = &*expr {
+        operators::active_classes(expressions, &mut operators);
+    }
     let mut plain = HashSet::default();
     if !any_to_arrange(expr, &with_defaults, &operators, &mut plain) {
         return (false, Ok(()));
@@ -135,20 +144,22 @@ fn any_to_arrange(
     plain: &mut HashSet<usize>,
 ) -> bool {
     let found = match expr {
-        Expr::NamedArgument { .. } => true,
+        Expr::NamedArgument { .. } | Expr::Foreach { .. } => true,
         Expr::Call {
             callee, arguments, ..
         } => {
-            matches!(callee.as_ref(), Expr::FieldAccess { field, span, .. }
-                if with_defaults.contains(field)
+            matches!(callee.as_ref(), Expr::Identifier{name,..} if operators.contains("Index") && matches!(name.as_str(),"Array#get"|"Array#set"))
+                || matches!(callee.as_ref(), Expr::FieldAccess { field, span, .. }
+                if with_defaults.contains(field) || operators.contains("dot")
                     || arguments.len() == 1 && rest_of(field, *span).is_some())
         }
         Expr::Binary { op, .. } => {
             operators::method_of(*op).is_some_and(|method| operators.contains(method))
+                || operators::binary(*op).is_some_and(|(class, _)| operators.contains(class))
         }
         Expr::Unary {
             op: UnaryOp::Minus, ..
-        } => operators.contains(operators::NEGATE),
+        } => operators.contains(operators::NEGATE) || operators.contains("Neg"),
         _ => false,
     };
     let mut found = found;

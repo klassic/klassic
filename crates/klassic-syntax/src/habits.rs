@@ -98,7 +98,7 @@ const LINKS: &[(&[&str], &str)] = &[
     (&["or"], "write `a || b`"),
     (
         &["to", "until"],
-        "numbers in a row are `range(0, 10)`, without the 10, after `import std.list`",
+        "use `0..9` or `0..<10` for the integers from 0 through 9",
     ),
     (
         &["is", "instanceof"],
@@ -321,11 +321,6 @@ impl Error<'_> {
             if is(&Star, &Star) {
                 return found("a power is `pow(a, b)`, which is a `Double`");
             }
-            if is(&Dot, &Dot) {
-                return found(
-                    "numbers in a row are `range(0, 10)`, without the 10, after `import std.list`",
-                );
-            }
             if is(&Pipe, &Greater) {
                 return found("write `f(x)`, or `x.f()` for a method");
             }
@@ -486,8 +481,7 @@ mod tests {
             "for",
             "`foreach(x in xs) { ... }`",
         ),
-        ("foreach(i in 0..9) { }", "..", "`range(0, 10)`"),
-        ("foreach(i in 0 to 9) { }", "to", "`range(0, 10)`"),
+        ("foreach(i in 0 to 9) { }", "to", "`0..9`"),
         (
             "if(true) { 1 } elif(true) { 2 }",
             "elif",

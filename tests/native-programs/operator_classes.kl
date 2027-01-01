@@ -1,0 +1,37 @@
+import std.result.{attempt}
+
+def rejected(f: () => Unit): Boolean = attempt(f) match {
+  case Ok(value) => false
+  case Err(message) => true
+}
+val events: Array<String> = Array#empty()
+record Pair { data: Array<Int> }
+extension (this: Pair) {
+  operator def get(i: Int, j: Int): Int = { events.push("get"); this.data[i + j] }
+  operator def set(i: Int, j: Int, value: Int): Unit = { events.push("set"); this.data[i + j] = value }
+}
+val p = Pair { data = Array#new(2, 5) }
+def receiver(): Pair = { events.push("receiver"); p }
+def arg(label: String, n: Int): Int = { events.push(label); n }
+receiver()[arg("first", 0), arg("second", 1)] += arg("value", 7)
+println(events)
+println(p.data)
+def ordered<A, using Compare<A, A>>(a: A, b: A): Boolean = a <= b
+val nan = 0.0 / 0.0
+println(ordered(nan, nan))
+println(shiftLeft(255B, 1))
+val numbers = Array#fromList([0, 1, 2, 3, 4])
+val backward = numbers[.. by -1]
+val independent = backward.copy()
+numbers[1..4] = numbers[0..<4]
+println(numbers)
+println(independent)
+println(backward[1..3].copy())
+numbers.push(6)
+numbers.pop()
+println(rejected(() => { backward[0]; () }))
+println(rejected(() => { 0..3 by 0; () }))
+println(rejected(() => { numbers[0..99]; () }))
+println(rejected(() => { foreach(i in 1..) { () } }))
+foreach(n in -2147483647..-2147483648 by -1) println(n)
+foreach(n in 3..<3) println(n)

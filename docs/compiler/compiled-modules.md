@@ -48,17 +48,21 @@ fingerprint covers the compiler crates, locked dependencies, runtime,
 bundled library and driver. Rebuild libraries when upgrading. A
 checksum detects accidental damage. It does not authenticate code.
 
-The version 7 file starts with a length-delimited metadata section and
+The version 8 file starts with a length-delimited metadata section and
 its own checksum. ModuleMetadata::read in the Rust library consumes this
 prefix alone and leaves the reader at the implementation. Its interface
 is available without decoding a tree or reading machine code. A second
 checksum covers the entire file, so a prefix alone cannot be linked.
 Rebuild older .klo files from source. Version 5 lacks the complete generic
-declarations. Version 6 lacked associated type equalities. The version 3
+declarations. Version 6 lacked associated type equalities. Version 7 predates
+operator derivation and the array revision counter. The version 4
 interface records each class's ordered binders,
 constructor arities, prerequisites, associated types and generic methods.
 Each instance includes the whole head, its requirements and associated
-definitions in one variable namespace. Associated type equalities travel
+definitions in one variable namespace. A derived instance carries its dot
+method and the implementation symbol. A separate flag identifies primitive
+operations supplied by the prelude. The instance head, origin and requirements
+participate in candidate comparisons and in checked call dependencies. Associated type equalities travel
 with the requirements. Their right sides use the same variable numbers
 as the arguments and result. Generic relays retain the class contracts
 used to prove equalities, even when the concrete instance is still open. The checker repeats concrete lookups

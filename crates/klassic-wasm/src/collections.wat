@@ -36,7 +36,8 @@
  call $new local.tee $out i32.wrap_i64 local.get $v i32.wrap_i64
  local.get $n i32.const 8 i32.mul i32.const 8 i32.add memory.copy local.get $out)
 (func $array_from (param $v i64) (result i64) (local $p i32)
- i32.const 12 call $alloc local.tee $p local.get $v i32.const 0 call $copy i64.store
+ i32.const 16 call $alloc local.tee $p local.get $v i32.const 0 call $copy i64.store
+ local.get $p i32.const 0 i32.store offset=12
  local.get $p local.get $v call $length i32.wrap_i64 i32.store offset=8
  local.get $p i64.extend_i32_u i64.const 38654705664 i64.or)
 (func $array_new (param $n i64) (param $value i64) (result i64)
@@ -53,6 +54,10 @@
  local.get $i local.get $a call $vector call $length i32.const 9 call $bounds
  local.get $a call $vector i32.wrap_i64 local.get $i i32.wrap_i64 i32.const 8 i32.mul i32.add
  local.get $value i64.store offset=8)
+(func $resize_revision (param $a i64) (local $n i32)
+ local.get $a i32.wrap_i64 i32.load offset=12 i32.const 1 i32.add local.tee $n
+ i32.eqz if unreachable end
+ local.get $a i32.wrap_i64 local.get $n i32.store offset=12)
 (func $push (param $a i64) (param $value i64) (local $n i32) (local $v i64)
  local.get $a call $vector local.tee $v call $length i32.wrap_i64 local.tee $n
  local.get $a i32.wrap_i64 i32.load offset=8 i32.eq if
@@ -60,11 +65,13 @@
    local.get $a i32.wrap_i64 local.get $v local.get $n i32.const 4 i32.add call $copy local.tee $v i64.store
    local.get $a i32.wrap_i64 local.get $n i32.const 2 i32.mul i32.const 4 i32.add i32.store offset=8
  end
+ local.get $a call $resize_revision
  local.get $v i32.wrap_i64 local.get $n i32.const 1 i32.add i32.store offset=4
  local.get $a local.get $n i64.extend_i32_u local.get $value call $array_set)
 (func $pop (param $a i64) (result i64) (local $n i64) (local $v i64)
  local.get $a call $vector local.tee $v call $length i64.const 1 i64.sub local.set $n
  local.get $n i64.const 0 i64.lt_s if call $empty_array end
+ local.get $a call $resize_revision
  local.get $v local.get $n call $item
  local.get $v i32.wrap_i64 local.get $n i32.wrap_i64 i32.store offset=4)
 ;; A cursor advances by one Unicode scalar. Ill-formed single bytes are

@@ -580,6 +580,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             span,
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated,
                 test,
@@ -593,6 +594,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    operator,
                     evidence_owner,
                     deprecated,
                     test,

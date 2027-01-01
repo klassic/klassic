@@ -28,7 +28,14 @@ pub(crate) fn rename_own_builtins(mut expr: Expr, program: Range<usize>) -> Expr
     let own: Vec<usize> = (0..expressions.len())
         .filter(|at| program.contains(&expressions[*at].span().start))
         .collect();
-    let builtins = klassic_types::builtin_names();
+    let mut builtins = klassic_types::builtin_names();
+    for item in expressions.iter() {
+        if let Expr::TypeClassDeclaration { methods, span, .. } = item
+            && span.start < program.start
+        {
+            builtins.extend(methods.iter().map(|m| m.name.clone()));
+        }
+    }
     // Each name with its declarations: where, and whether by a `def`.
     let mut redefined: HashMap<String, Vec<(usize, bool)>> = HashMap::default();
     for at in &own {

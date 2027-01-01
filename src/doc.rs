@@ -346,6 +346,9 @@ fn function(section: Section, item: &Expr, text: &str, notes: &[TypeNote]) -> Op
         return None;
     }
     let mut code = declaration(text, *span, body.span()).to_owned();
+    if details.operator && !code.starts_with("operator ") {
+        code.insert_str(0, "operator ");
+    }
     let is_typed = return_annotation.is_some() && param_annotations.iter().all(Option::is_some);
     if !is_typed && let Some(ty) = noted(notes, *span) {
         let ty = match &section {

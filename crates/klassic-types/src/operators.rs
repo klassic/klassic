@@ -1,17 +1,80 @@
-//! Operators on the types of a program.
-//!
-//! `a + b` for a record or an enum is `a.plus(b)`, if there is an extension
-//! method of that name for the type of `a`. The other operand and the result
-//! are of the types that the method says. An ordering asks `compare`, which
-//! answers a number below, equal to or above 0. The checker finds these
-//! expressions; `arrange_method_calls` then writes them as calls, so that no
-//! later pass knows of them.
+//! Select operator instances before lowering to class calls. Built-in
+//! selections keep the original expression for direct code generation.
+//! Legacy extensions can also supply a method during type inference.
 
 use klassic_span::collections::{HashMap, HashSet};
 use klassic_span::{Diagnostic, Span};
 use klassic_syntax::{BinaryOp, Expr, UnaryOp};
 
 use super::numeric::key;
+use super::{Constraint, free_vars};
+
+#[derive(Clone)]
+pub(super) enum Dispatch {
+    Extension(&'static str),
+    Class(&'static str),
+    Dot(String),
+    Range,
+    Index(&'static str),
+}
+
+pub(super) fn binary(op: BinaryOp) -> Option<(&'static str, &'static str)> {
+    use BinaryOp::*;
+    Some(match op {
+        Add => ("Add", "add"),
+        Subtract => ("Sub", "sub"),
+        Multiply => ("Mul", "mul"),
+        Divide => ("Div", "div"),
+        Remainder => ("Rem", "rem"),
+        BitAnd => ("BitAnd", "bitAnd"),
+        BitOr => ("BitOr", "bitOr"),
+        BitXor => ("BitXor", "bitXor"),
+        ShiftLeft => ("ShiftLeft", "shiftLeft"),
+        ShiftRight => ("ShiftRight", "shiftRight"),
+        Less | LessEqual | Greater | GreaterEqual => ("Compare", "compare"),
+        _ => return None,
+    })
+}
+
+pub(super) fn active_classes(expressions: &[Expr], active: &mut HashSet<&'static str>) {
+    if expressions.iter().any(|e| {
+        matches!(e,Expr::InstanceDeclaration{for_type_annotation:t,..}
+        if t.operator.as_ref().is_some_and(|op|op.implementation.contains("$operator")))
+    }) {
+        active.insert("dot");
+    }
+    for e in expressions {
+        match e {
+            Expr::InstanceDeclaration {
+                for_type_annotation,
+                ..
+            } if !for_type_annotation.primitive => {}
+            Expr::DefDecl { details, .. } if !details.constraints.is_empty() => {}
+            Expr::ExtensionDeclaration { methods, .. } => {
+                active_classes(methods, active);
+                continue;
+            }
+            _ => continue,
+        }
+        active.extend([
+            "Add",
+            "Sub",
+            "Mul",
+            "Div",
+            "Rem",
+            "BitAnd",
+            "BitOr",
+            "BitXor",
+            "ShiftLeft",
+            "ShiftRight",
+            "Neg",
+            "Compare",
+            "Index",
+        ]);
+        break;
+    }
+}
+
 use super::{Type, TypeChecker, display_type, resolve_user_extension_method_type, type_error};
 
 /// The method for `-a`.
@@ -158,6 +221,218 @@ impl TypeChecker {
         ))
     }
 
+    pub(super) fn has_integral_bound(&self, ty: &Type) -> bool {
+        self.promised.iter().any(|c| {
+            c.class_name == "Integral" && self.resolve(&c.arguments[0]) == self.resolve(ty)
+        })
+    }
+
+    pub(super) fn index_operator(
+        &mut self,
+        expr: &Expr,
+        callee: &Expr,
+        arguments: &[Expr],
+    ) -> Result<Option<Type>, Diagnostic> {
+        let Expr::Identifier { name, .. } = callee else {
+            return Ok(None);
+        };
+        let (class, method) = match (name.as_str(), arguments.len()) {
+            ("Array#get", 2) => ("Index", "get"),
+            ("Array#set", 3) => ("IndexSet", "set"),
+            _ => return Ok(None),
+        };
+        if !self.typeclasses.contains_key(class)
+            || (!self.promised.iter().any(|c| c.class_name == class)
+                && !self.instances.iter().any(|i| {
+                    !i.primitive && matches!(i.provided.class_name.as_str(), "Index" | "IndexSet")
+                }))
+        {
+            return Ok(None);
+        }
+        let mut args = Vec::new();
+        for arg in arguments {
+            let ty = self.infer_expr(arg)?;
+            args.push(self.resolve(&ty));
+        }
+        let known = self
+            .promised
+            .iter()
+            .any(|c| c.class_name == class && self.resolve_constraint(c).arguments == args);
+        if !known {
+            let bound = Constraint::of_class(class, args.clone());
+            match self.selected_instance(&bound, expr.span()) {
+                Some((_, i)) if i.primitive => return Ok(None),
+                None if is_declared(&args[0])
+                    && !matches!(&args[0],Type::Enum(name,_) if name==super::ARRAY) =>
+                {
+                    let given = args.iter().map(display_type).collect::<Vec<_>>().join(", ");
+                    return Err(type_error(
+                        expr.span(),
+                        format!("missing or ambiguous instance for {class}<{given}>"),
+                    ));
+                }
+                None => return Ok(None),
+                _ => {}
+            }
+        }
+        self.method_calls
+            .as_mut()
+            .unwrap()
+            .operators
+            .insert(key(expr), Dispatch::Index(method));
+        Ok(Some(if class == "IndexSet" {
+            Type::Unit
+        } else {
+            self.resolve(&Type::Applied(
+                Box::new(Type::Named(format!("{class}.Output"))),
+                args,
+            ))
+        }))
+    }
+
+    pub(super) fn dot_operator(
+        &mut self,
+        expr: &Expr,
+        callee: &Expr,
+        arguments: &[Expr],
+    ) -> Result<Option<Type>, Diagnostic> {
+        let Expr::FieldAccess { field, target, .. } = callee else {
+            return Ok(None);
+        };
+        let Some(class) = self
+            .instances
+            .iter()
+            .find(|i| {
+                i.operator
+                    .as_ref()
+                    .is_some_and(|o| o.method == *field && o.implementation.contains("$operator"))
+            })
+            .map(|i| i.provided.class_name.clone())
+        else {
+            return Ok(None);
+        };
+        let mut args = vec![self.infer_expr(target)?];
+        for arg in arguments {
+            args.push(self.infer_expr(arg)?);
+        }
+        if matches!(class.as_str(), "Index" | "IndexSet") {
+            let end = args.len() - usize::from(class == "IndexSet");
+            if end <= 1 {
+                return Ok(None);
+            }
+            let key = klassic_syntax::index_key(args.drain(1..end).collect(), |parts| {
+                Type::Enum(format!("__Tuple{}", parts.len()), parts)
+            });
+            args.insert(1, key);
+        }
+        let bound = Constraint::of_class(&class, args.iter().map(|t| self.resolve(t)).collect());
+        let Some((_, instance)) = self.selected_instance(&bound, expr.span()) else {
+            return Ok(None);
+        };
+        if instance
+            .operator
+            .as_ref()
+            .is_none_or(|op| op.method != *field)
+        {
+            return Ok(None);
+        }
+        let method = self.typeclasses[&class].methods[0].name.clone();
+        self.method_calls
+            .as_mut()
+            .unwrap()
+            .operators
+            .insert(key(expr), Dispatch::Dot(method));
+        Ok(Some(if class == "Compare" {
+            Type::Int
+        } else if class == "IndexSet" {
+            Type::Unit
+        } else {
+            self.resolve(&Type::Applied(
+                Box::new(Type::Named(format!("{class}.Output"))),
+                bound.arguments,
+            ))
+        }))
+    }
+
+    /// Preserve the operand order. During call arrangement, turn the operation
+    /// into an ordinary class call so the checked unit records its evidence.
+    fn operator_class(
+        &mut self,
+        class: &str,
+        method: &'static str,
+        args: Vec<Type>,
+        expr: &Expr,
+    ) -> Option<Type> {
+        if self.method_calls.is_none() || !self.typeclasses.contains_key(class) {
+            return None;
+        }
+        let args: Vec<_> = args.iter().map(|a| self.resolve(a)).collect();
+        let known = self
+            .promised
+            .iter()
+            .any(|c| c.class_name == class && self.resolve_constraint(c).arguments == args);
+        if !known {
+            if args.iter().any(|a| !free_vars(a).is_empty()) {
+                return None;
+            }
+            if !self
+                .instances
+                .iter()
+                .any(|i| !i.primitive && i.provided.class_name == class)
+            {
+                return None;
+            }
+            let required = Constraint::of_class(class, args.clone());
+            let candidates = self.viable_instances(&required, expr.span(), &[]);
+            if candidates.is_empty() {
+                return None;
+            }
+            // Let the ordinary class call report competing candidates.
+            if let Some((_, chosen)) = super::most_specific(&candidates) {
+                if chosen.primitive {
+                    return None;
+                }
+                // An inferred operation can be revisited after specialization.
+                // Call the selected concrete extension directly when its spelling
+                // names that unique implementation.
+                if chosen.parameters.is_empty()
+                    && !args.contains(&Type::String)
+                    && chosen.operator.as_ref().is_some_and(|o| {
+                        o.implementation == o.method
+                            && matches!(
+                                o.method.as_str(),
+                                "plus"
+                                    | "times"
+                                    | "minus"
+                                    | "dividedBy"
+                                    | "remainder"
+                                    | "negate"
+                                    | "compare"
+                            )
+                    })
+                    && self.has_operator(
+                        &args[0],
+                        chosen.operator.as_ref()?.method.as_str(),
+                        expr.span(),
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+        self.method_calls
+            .as_mut()?
+            .operators
+            .insert(key(expr), Dispatch::Class(method));
+        if class == "Compare" {
+            return Some(Type::Bool);
+        }
+        Some(self.resolve(&Type::Applied(
+            Box::new(Type::Named(format!("{class}.Output"))),
+            args,
+        )))
+    }
+
     /// The type of `lhs op rhs` if the operator stands for a method.
     pub(super) fn infer_own_operator(
         &mut self,
@@ -167,6 +442,18 @@ impl TypeChecker {
         right: &Type,
         expr: &Expr,
     ) -> Result<Option<Type>, Diagnostic> {
+        if let Some((class, method)) = binary(op)
+            && let Some(ty) =
+                self.operator_class(class, method, vec![left.clone(), right.clone()], expr)
+        {
+            return Ok(Some(ty));
+        }
+        // A non-matching legacy plus method must not shadow text concatenation.
+        if op == BinaryOp::Add
+            && (self.resolve(left) == Type::String || self.resolve(right) == Type::String)
+        {
+            return Ok(None);
+        }
         let Some(method) = method_of(op) else {
             return Ok(None);
         };
@@ -206,6 +493,9 @@ impl TypeChecker {
         operand: &Type,
         expr: &Expr,
     ) -> Result<Option<Type>, Diagnostic> {
+        if let Some(ty) = self.operator_class("Neg", "neg", vec![operand.clone()], expr) {
+            return Ok(Some(ty));
+        }
         if !self.has_operator(operand, NEGATE, expr.span()) {
             return Ok(None);
         }
@@ -228,18 +518,20 @@ impl TypeChecker {
         let ty = self.member_type(receiver, method, expr.span(), true)?;
         self.select_method(None);
         if let Some(calls) = &mut self.method_calls {
-            calls.operators.insert(key(expr), method);
+            calls
+                .operators
+                .insert(key(expr), Dispatch::Extension(method));
         }
         Ok(self.resolve(&ty))
     }
 }
 
 /// Write the operators found as calls of their methods.
-pub(super) fn replace(expr: &mut Expr, found: &HashMap<usize, &'static str>) {
+pub(super) fn replace(expr: &mut Expr, found: &HashMap<usize, Dispatch>) {
     if found.is_empty() {
         return;
     }
-    let method = found.get(&key(expr)).copied();
+    let method = found.get(&key(expr)).cloned();
     expr.for_each_child_mut(&mut |child| replace(child, found));
     let Some(method) = method else {
         return;
@@ -247,14 +539,59 @@ pub(super) fn replace(expr: &mut Expr, found: &HashMap<usize, &'static str>) {
     let span = expr.span();
     let taken = std::mem::replace(expr, Expr::Unit { span });
     *expr = match taken {
+        Expr::Foreach {
+            binding,
+            iterable,
+            body,
+            ..
+        } => range_loop(binding, *iterable, *body, span),
+        Expr::Call {
+            callee,
+            mut arguments,
+            ..
+        } => {
+            if let Dispatch::Index(name) = method {
+                *expr = Expr::Call {
+                    type_args: Default::default(),
+                    callee: Box::new(Expr::Identifier {
+                        name: name.to_string(),
+                        span,
+                    }),
+                    arguments,
+                    span,
+                };
+                return;
+            }
+            let Dispatch::Dot(name) = method else {
+                unreachable!()
+            };
+            if matches!(name.as_str(), "get" | "set") {
+                let end = arguments.len() - usize::from(name == "set");
+                let key = klassic_syntax::key_expression(arguments.drain(..end).collect(), span);
+                arguments.insert(0, key);
+            }
+            let Expr::FieldAccess { target, .. } = *callee else {
+                unreachable!()
+            };
+            arguments.insert(0, *target);
+            Expr::Call {
+                type_args: Default::default(),
+                callee: Box::new(Expr::Identifier { name, span }),
+                arguments,
+                span,
+            }
+        }
         Expr::Unary {
             op: UnaryOp::Minus,
             expr: operand,
             ..
         } => method_call(operand, method, Vec::new(), span),
         Expr::Binary { lhs, op, rhs, .. } => {
-            let call = method_call(lhs, method, vec![*rhs], span);
-            if method != COMPARE {
+            let call = method_call(lhs, method.clone(), vec![*rhs], span);
+            if !matches!(
+                method,
+                Dispatch::Class(COMPARE) | Dispatch::Extension(COMPARE)
+            ) {
                 call
             } else {
                 Expr::Binary {
@@ -269,15 +606,82 @@ pub(super) fn replace(expr: &mut Expr, found: &HashMap<usize, &'static str>) {
     };
 }
 
-fn method_call(receiver: Box<Expr>, method: &str, arguments: Vec<Expr>, span: Span) -> Expr {
+fn method_call(
+    receiver: Box<Expr>,
+    dispatch: Dispatch,
+    mut arguments: Vec<Expr>,
+    span: Span,
+) -> Expr {
+    let callee = match dispatch {
+        Dispatch::Dot(_) | Dispatch::Index(_) | Dispatch::Range => unreachable!(),
+        Dispatch::Class(method) => {
+            arguments.insert(0, *receiver);
+            Expr::Identifier {
+                name: method.into(),
+                span,
+            }
+        }
+        Dispatch::Extension(method) => Expr::FieldAccess {
+            target: receiver,
+            field: method.into(),
+            span,
+        },
+    };
     Expr::Call {
         type_args: Default::default(),
-        callee: Box::new(Expr::FieldAccess {
-            target: receiver,
-            field: method.to_string(),
-            span,
-        }),
+        callee: Box::new(callee),
         arguments,
         span,
     }
+}
+
+// Advance before the body so continue and break keep their usual meaning.
+// The private locals keep both the range and each bound single-evaluation.
+fn range_loop(binding: String, iterable: Expr, body: Expr, span: Span) -> Expr {
+    let id = |name: &str| Expr::Identifier {
+        name: name.into(),
+        span,
+    };
+    let var = |name: &str, value, mutable| Expr::VarDecl {
+        name: name.into(),
+        value: Box::new(value),
+        annotation: None,
+        mutable,
+        span,
+    };
+    let call = |name: &str, arguments| Expr::Call {
+        callee: Box::new(id(name)),
+        arguments,
+        type_args: Default::default(),
+        span,
+    };
+    let block = |expressions| Expr::Block { expressions, span };
+    let source = "$range";
+    let cursor = "$cursor";
+    let step = Expr::FieldAccess {
+        target: Box::new(id(source)),
+        field: "step".into(),
+        span,
+    };
+    let next = Expr::Binary {
+        lhs: Box::new(id(cursor)),
+        op: BinaryOp::Add,
+        rhs: Box::new(step),
+        span,
+    };
+    let increment = Expr::Assign {
+        name: cursor.into(),
+        value: Box::new(next),
+        span,
+    };
+    let each = var(&binding, call("int", vec![id(cursor)]), false);
+    block(vec![
+        var(source, iterable, false),
+        var(cursor, call("__rangeStart", vec![id(source)]), true),
+        Expr::While {
+            condition: Box::new(call("__rangeHas", vec![id(source), id(cursor)])),
+            body: Box::new(block(vec![each, increment, body])),
+            span,
+        },
+    ])
 }

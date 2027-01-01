@@ -41,3 +41,149 @@ enum __Tuple3<A, B, C> { case __Tuple3(_1: A, _2: B, _3: C) }
 enum __Tuple4<A, B, C, D> { case __Tuple4(_1: A, _2: B, _3: C, _4: D) }
 enum __Tuple5<A, B, C, D, E> { case __Tuple5(_1: A, _2: B, _3: C, _4: D, _5: E) }
 enum __Tuple6<A, B, C, D, E, F> { case __Tuple6(_1: A, _2: B, _3: C, _4: D, _5: E, _6: F) }
+
+// Operator classes. The ordered operands select the implementation.
+typeclass Add<Left, Right> {
+  type Output
+  def add(left: Left, right: Right): Output
+}
+typeclass Sub<Left, Right> {
+  type Output
+  def sub(left: Left, right: Right): Output
+}
+typeclass Mul<Left, Right> {
+  type Output
+  def mul(left: Left, right: Right): Output
+}
+typeclass Div<Left, Right> {
+  type Output
+  def div(left: Left, right: Right): Output
+}
+typeclass Rem<Left, Right> {
+  type Output
+  def rem(left: Left, right: Right): Output
+}
+typeclass BitAnd<Left, Right> {
+  type Output
+  def bitAnd(left: Left, right: Right): Output
+}
+typeclass BitOr<Left, Right> {
+  type Output
+  def bitOr(left: Left, right: Right): Output
+}
+typeclass BitXor<Left, Right> {
+  type Output
+  def bitXor(left: Left, right: Right): Output
+}
+typeclass ShiftLeft<Left, Right> {
+  type Output
+  def shiftLeft(left: Left, right: Right): Output
+}
+typeclass ShiftRight<Left, Right> {
+  type Output
+  def shiftRight(left: Left, right: Right): Output
+}
+typeclass MatMul<Left, Right> {
+  type Output
+  def matMul(left: Left, right: Right): Output
+}
+typeclass Neg<A> {
+  type Output
+  def neg(value: A): Output
+}
+typeclass Compare<Left, Right> {
+  def compare(left: Left, right: Right): Int
+}
+typeclass Numeric<A, using Add<A, A, Output = A>, Sub<A, A, Output = A>,
+Mul<A, A, Output = A>, Div<A, A, Output = A>, Neg<A, Output = A>> {}
+
+instance<A, using Plus<A>> Add<A, A> {
+  type Output = A
+  def add(left: A, right: A): A = left + right
+}
+instance<A, using Num<A>> Sub<A, A> {
+  type Output = A
+  def sub(left: A, right: A): A = left - right
+}
+instance<A, using Num<A>> Mul<A, A> {
+  type Output = A
+  def mul(left: A, right: A): A = left * right
+}
+instance<A, using Num<A>> Div<A, A> {
+  type Output = A
+  def div(left: A, right: A): A = left / right
+}
+instance<A, using Num<A>> Neg<A> {
+  type Output = A
+  def neg(value: A): A = -value
+}
+instance<A, using Add<A, A, Output = A>, Sub<A, A, Output = A>,
+Mul<A, A, Output = A>, Div<A, A, Output = A>, Neg<A, Output = A>> Numeric<A> {}
+instance<A, using Integral<A>> Rem<A, A> {
+  type Output = A
+  def rem(left: A, right: A): A = left % right
+}
+instance<A, using Integral<A>> BitAnd<A, A> {
+  type Output = A
+  def bitAnd(left: A, right: A): A = left & right
+}
+instance<A, using Integral<A>> BitOr<A, A> {
+  type Output = A
+  def bitOr(left: A, right: A): A = left | right
+}
+instance<A, using Integral<A>> BitXor<A, A> {
+  type Output = A
+  def bitXor(left: A, right: A): A = left ^ right
+}
+instance<A, using Integral<A>> ShiftLeft<A, Int> {
+  type Output = A
+  def shiftLeft(left: A, right: Int): A = left << right
+}
+instance<A, using Integral<A>> ShiftRight<A, Int> {
+  type Output = A
+  def shiftRight(left: A, right: Int): A = left >> right
+}
+instance<A, using OrderedPrimitive<A>> Compare<A, A> {
+  def compare(left: A, right: A): Int = if(left < right) -1 else if(left > right) 1 else 0
+}
+
+typeclass Index<Container, Key> {
+  type Output
+  def get(container: Container, key: Key): Output
+}
+typeclass IndexSet<Container, Key, Value> {
+  def set(container: Container, key: Key, value: Value): Unit
+}
+instance<A> Index<Array<A>, Int> {
+  type Output = A
+  def get(container: Array<A>, key: Int): A = container[key]
+}
+instance<A> IndexSet<Array<A>, Int, A> {
+  def set(container: Array<A>, key: Int, value: A): Unit = container[key] = value
+}
+instance<A> Index<List<A>, Int> {
+  type Output = A
+  def get(container: List<A>, key: Int): A = container[key]
+}
+instance<K, V> Index<Map<K, V>, K> {
+  type Output = V?
+  def get(container: Map<K, V>, key: K): V? = container[key]
+}
+instance Index<String, Int> {
+  type Output = String
+  def get(container: String, key: Int): String = container[key]
+}
+
+// Iteration uses a wide, exclusive limit so the last Int cannot wrap.
+record Range { start: Long; limit: Long; step: Long; hasStart: Boolean; hasEnd: Boolean }
+def __makeRange(first: Int, last: Int, step: Int, left: Boolean, right: Boolean, exclusive: Boolean): Range = {
+  if(step == 0) __fail("range step cannot be zero")
+  val past = if(exclusive) 0L else if(step > 0) 1L else -1L
+  Range { start = long(first); limit = long(last) + past; step = long(step); hasStart = left; hasEnd = right }
+}
+def __rangeStart(r: Range): Long = {
+  if(!r.hasStart || !r.hasEnd) __fail("iteration needs both range bounds")
+  r.start
+}
+def __rangeHas(r: Range, current: Long): Boolean =
+  if(r.step > 0L) current < r.limit else current > r.limit

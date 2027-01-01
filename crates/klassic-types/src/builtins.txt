@@ -4,6 +4,7 @@ Array#get(array, index) -- The element at an index from 0, as `array[index]`.
 Array#new(size, value) -- An array that has `value` at each of `size` places.
 Array#pop(array) -- Remove the last element and answer it; an error if there is none.
 Array#push(array, value) -- Append an element in place.
+Array#revision(array) -- A structural change counter used to check the lifetime of array views.
 Array#set(array, index, value) -- Change an element in place, as `array[index] = value`.
 Array#size(array) -- The number of elements.
 Array#toList(array) -- A list with the elements.

@@ -18,6 +18,9 @@ export {
   // The rows follow each other from top to bottom, each from left to right.
   record Image { width: Int; height: Int; pixels: Array<Byte> }
 
+  // A rectangular view keeps the image and translates local coordinates.
+  record ImageRegion { image: Image; columns: SlicePlan; rows: SlicePlan; revision: Int }
+
   // One pixel. `alpha` is how opaque it is: with 0 nothing of it is seen.
   record Pixel { red: Int; green: Int; blue: Int; alpha: Int }
 }
@@ -2020,7 +2023,29 @@ def imageIsOpaque(pixels: Array<Byte>): Boolean = {
   true
 }
 
+export extension (this: ImageRegion) {
+  operator def get(x: Int, y: Int): Pixel = {
+    __checkSlice(this.image.pixels, this.revision)
+    this.image.at(__slicePosition(this.columns, x), __slicePosition(this.rows, y))
+  }
+  operator def set(x: Int, y: Int, color: Pixel): Unit = {
+    __checkSlice(this.image.pixels, this.revision)
+    this.image.put(__slicePosition(this.columns, x), __slicePosition(this.rows, y), color)
+  }
+  operator def get(columns: Range, rows: Range): ImageRegion = {
+    __checkSlice(this.image.pixels, this.revision)
+    ImageRegion { image = this.image; columns = __subPlan(this.columns, columns); rows = __subPlan(this.rows, rows); revision = this.revision }
+  }
+}
+
 export extension (this: Image) {
+  operator def get(x: Int, y: Int): Pixel = this.at(x, y)
+  operator def set(x: Int, y: Int, color: Pixel): Unit = this.put(x, y, color)
+  operator def get(columns: Range, rows: Range): ImageRegion =
+    ImageRegion { image = this; columns = __slicePlan(columns, this.width); rows = __slicePlan(rows, this.height); revision = Array#revision(this.pixels) }
+  operator def get(x: Int, rows: Range): ImageRegion = this[x..x, rows]
+  operator def get(columns: Range, y: Int): ImageRegion = this[columns, y..y]
+
   // The pixel in column `x` and row `y`, both from 0.
   def at(x: Int, y: Int): Pixel = {
     val at = imagePlace(this, x, y)

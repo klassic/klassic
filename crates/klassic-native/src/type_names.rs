@@ -553,12 +553,15 @@ impl Renamer<'_, '_> {
                 ..
             } => {
                 let written = class_name.clone();
-                self.name(Kind::Type, class_name, *span);
+                if for_type_annotation.operator.is_none() {
+                    self.name(Kind::Type, class_name, *span);
+                }
                 self.name(Kind::Type, &mut for_type_annotation.name, *span);
                 self.constraints(constraints);
                 // The methods are those of the class, wherever it is declared.
                 for method in methods {
                     if let Expr::DefDecl { name, .. } | Expr::CompiledBinding { name, .. } = method
+                        && for_type_annotation.operator.is_none()
                         && let Some(renamed) = self.method_of(class_name, &written, name)
                     {
                         *name = renamed;
@@ -583,6 +586,13 @@ impl Renamer<'_, '_> {
     /// What `method` of a class is called, if that is not its name as written.
     fn method_of(&self, class: &str, written: &str, method: &str) -> Option<String> {
         let names = self.names;
+        if (class == separate_name(PROGRAM, written)
+            || (class == written && names.program.types.contains(written)))
+            && names.program.values.contains(method)
+        {
+            return matches!(names.meaning(Unit::Program,Kind::Value,method),Meaning::Module(ref path) if path == PROGRAM)
+                .then(|| separate_name(PROGRAM, method));
+        }
         let mut declaring = names
             .modules
             .iter()

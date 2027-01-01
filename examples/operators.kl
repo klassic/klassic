@@ -1,0 +1,28 @@
+// The left and right operands determine both the implementation and its result.
+record Vec2 { x: Int; y: Int }
+record Matrix { rows: Array<Vec2> }
+
+extension (this: Vec2) {
+  operator def times(k: Int): Vec2 = Vec2 { x = this.x * k; y = this.y * k }
+  operator def times(other: Vec2): Int = this.x * other.x + this.y * other.y
+}
+extension (this: Matrix) {
+  operator def get(i: Int, j: Int): Int = {
+    val row = this.rows[i]
+    if(j == 0) row.x else if(j == 1) row.y else __fail("invalid column")
+  }
+  operator def get(i: Int, columns: Range): List<Int> = {
+    val row = this.rows[i]
+    val cells = [row.x, row.y]
+    cells[columns]
+  }
+  operator def matMul(v: Vec2): Vec2 =
+    Vec2 { x = this.rows[0] * v; y = this.rows[1] * v }
+}
+def product<A, B, using MatMul<A, B>>(a: A, b: B): MatMul<A, B>.Output = a @ b
+val m = Matrix { rows = Array#fromList([Vec2 { x = 1; y = 2 }, Vec2 { x = 3; y = 4 }]) }
+val v = Vec2 { x = 2; y = 1 }
+println(m[1, 0])
+println(m[0, .. by -1])
+println(product(m, v))
+println(m @ v * 2)

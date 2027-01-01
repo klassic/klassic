@@ -5232,15 +5232,16 @@ println(work())
     }
 }
 
-#[test]
-fn generic_evidence_crosses_four_binary_boundaries() {
+type BinaryClient<'a> = dyn Fn(&str, Result<&str, &str>) + 'a;
+
+fn binary_modules(name: &str, run: impl Fn(&dyn Fn(&str, &str), &BinaryClient<'_>)) {
     for target in [
         "linux-x86_64",
         "wasm32-unknown-unknown",
         "wasm32-wasip1",
         "web",
     ] {
-        let p = Project::new(&format!("generics-{target}"));
+        let p = Project::new(&format!("{name}-{target}"));
         let publish = |module: &str, source: &str| {
             let file = format!("{module}.kl");
             p.write(&file, source);
@@ -5259,60 +5260,6 @@ fn generic_evidence_crosses_four_binary_boundaries() {
                 fs::remove_dir_all(&p.cache).unwrap();
             }
         };
-        publish(
-            "traits",
-            r#"module traits
-export typeclass Render<A> { def render(value: A): String }
-export typeclass Styled<A, using Render<A>> { def style(value: A): String }
-export typeclass Combine<Left, Right> {
-  type Output
-  type Label
-  def combine(x: Left, y: Right): Output
-  def labelOf(x: Left, y: Right): Label
-}
-export typeclass Convert<From, To> { def convert(value: From): To }
-export typeclass Kind<A> { def kindName(): String }
-export typeclass Mapping<F> { def transform<A, B>(values: F<A>, f: (A) => B): F<B> }
-"#,
-        );
-        publish(
-            "provider",
-            r#"module provider
-import traits
-export instance Styled<Int> { def style(value: Int): String = "number" }
-export instance Render<Int> { def render(value: Int): String = "int" }
-export instance Combine<Int, Double> {
-  type Output = Double
-  type Label = String
-  def combine(x: Int, y: Double): Double = y
-  def labelOf(x: Int, y: Double): String = "combined"
-}
-export instance<A, using Render<A>> Render<List<A>> {
-  def render(value: List<A>): String = render(head(value))
-}
-export instance Convert<Int, String> { def convert(value: Int): String = "text" }
-export instance Convert<Int, Double> { def convert(value: Int): Double = 2.5 }
-export instance Kind<Int> { def kindName(): String = "integer" }
-export instance Kind<String> { def kindName(): String = "string" }
-export instance Mapping<List> {
-  def transform<A, B>(values: List<A>, f: (A) => B): List<B> = values.map(f)
-}
-"#,
-        );
-        publish(
-            "relay",
-            r#"module relay
-import traits
-export def display<A, using Render<A>>(value: A): String = render(value)
-export def formatStyled<A, using Styled<A>>(x: A): String = render(x)
-export def plus<A, B, using Combine<A, B>>(x: A, y: B): Combine<A, B>.Output = combine(x,y)
-export def change<A, B, using Convert<A, B>>(value: A): B = convert(value)
-export extension<A, using Render<A>>(this: List<A>) {
-  def showFirst(): String = render(head(this))
-}
-"#,
-        );
-        let app = "import traits\nimport provider\nimport relay\nprintln(display(42))";
         let build = |source: &str, expected: Result<&str, &str>| {
             p.write("main.kl", source);
             let output = if target == "linux-x86_64" {
@@ -5373,6 +5320,67 @@ export extension<A, using Render<A>>(this: List<A>) {
                 "{target}"
             );
         };
+        run(&publish, &build);
+    }
+}
+
+#[test]
+fn generic_evidence_crosses_four_binary_boundaries() {
+    binary_modules("generics", |publish, build| {
+        publish(
+            "traits",
+            r#"module traits
+export typeclass Render<A> { def render(value: A): String }
+export typeclass Styled<A, using Render<A>> { def style(value: A): String }
+export typeclass Combine<Left, Right> {
+  type Output
+  type Label
+  def combine(x: Left, y: Right): Output
+  def labelOf(x: Left, y: Right): Label
+}
+export typeclass Convert<From, To> { def convert(value: From): To }
+export typeclass Kind<A> { def kindName(): String }
+export typeclass Mapping<F> { def transform<A, B>(values: F<A>, f: (A) => B): F<B> }
+"#,
+        );
+        publish(
+            "provider",
+            r#"module provider
+import traits
+export instance Styled<Int> { def style(value: Int): String = "number" }
+export instance Render<Int> { def render(value: Int): String = "int" }
+export instance Combine<Int, Double> {
+  type Output = Double
+  type Label = String
+  def combine(x: Int, y: Double): Double = y
+  def labelOf(x: Int, y: Double): String = "combined"
+}
+export instance<A, using Render<A>> Render<List<A>> {
+  def render(value: List<A>): String = render(head(value))
+}
+export instance Convert<Int, String> { def convert(value: Int): String = "text" }
+export instance Convert<Int, Double> { def convert(value: Int): Double = 2.5 }
+export instance Kind<Int> { def kindName(): String = "integer" }
+export instance Kind<String> { def kindName(): String = "string" }
+export instance Mapping<List> {
+  def transform<A, B>(values: List<A>, f: (A) => B): List<B> = values.map(f)
+}
+"#,
+        );
+        publish(
+            "relay",
+            r#"module relay
+import traits
+export def display<A, using Render<A>>(value: A): String = render(value)
+export def formatStyled<A, using Styled<A>>(x: A): String = render(x)
+export def plus<A, B, using Combine<A, B>>(x: A, y: B): Combine<A, B>.Output = combine(x,y)
+export def change<A, B, using Convert<A, B>>(value: A): B = convert(value)
+export extension<A, using Render<A>>(this: List<A>) {
+  def showFirst(): String = render(head(this))
+}
+"#,
+        );
+        let app = "import traits\nimport provider\nimport relay\nprintln(display(42))";
         build(app, Ok("int\n"));
         build(
             &format!("{app}\nprintln(kindName<Int>())"),
@@ -5403,18 +5411,280 @@ export extension<A, using Render<A>>(this: List<A>) {
             &format!("{app}\nprintln(convert(1))"),
             Err("Convert<Int, String>"),
         );
-    }
+    });
+}
+
+#[test]
+fn operator_classes_cross_binary_boundaries() {
+    binary_modules("operators", |publish, build| {
+        publish(
+            "vectors",
+            "module vectors\nexport record Vec2 { x: Int; y: Int }",
+        );
+        publish(
+            "products",
+            r#"module products
+import vectors
+export instance Mul<Double, Vec2> {
+  type Output = Int
+  def mul(k: Double, v: Vec2): Int = v.x
+}
+export instance Mul<Vec2, Int> {
+  type Output = Int
+  def mul(v: Vec2, k: Int): Int = v.x * k
+}
+export extension(this: Vec2) {
+  def plus(other: Vec2): Vec2 = Vec2 { x = this.x + other.x; y = this.y + other.y }
+  operator def times(other: Vec2): Int = this.x * other.x + this.y * other.y
+  operator def times(k: Double): Double = k + k
+  operator def matMul(other: Vec2): Int = this.x * other.x - this.y * other.y
+}
+"#,
+        );
+        publish(
+            "relay",
+            r#"module relay
+export def timesOf<A, B, using Mul<A, B>>(a: A, b: B): Mul<A, B>.Output = a * b
+export def sumOf<A, using Add<A, A, Output = A>>(a: A, b: A): A = a + b
+export def square<A, using Numeric<A>>(x: A): A = x * x
+export def mask<A, using BitAnd<A, A, Output = A>>(a: A, b: A): A = a & b
+export def lte<A, using Compare<A,A>>(a:A, b:A): Boolean = a <= b
+export def dot<A, B, using MatMul<A,B>>(a:A, b:B): MatMul<A,B>.Output = a @ b
+"#,
+        );
+        let app = "import vectors\nimport products\nimport relay\nval v = Vec2 { x = 3; y = 4 }\n";
+        build(
+            &format!(
+                "{app}println(timesOf(v, 4))\nprintln(v * 3)\nprintln(mul(v, 5))\nprintln(square(7))"
+            ),
+            Ok("12\n9\n15\n49\n"),
+        );
+        build(
+            &format!(
+                "{app}println(sumOf(v, v).x)\nprintln(add(v, v).x)\nprintln(v.plus(v).x)\nprintln((v + v).x)"
+            ),
+            Ok("6\n6\n6\n6\n"),
+        );
+        build(
+            &format!(
+                "{app}println(v.times(v))\nprintln(v * 2.5)\nprintln(timesOf(v,v))\nprintln(mask(7, 3))\nprintln(lte(1,2))\nprintln(v @ v * 2)\nprintln(dot(v, v))"
+            ),
+            Ok("25\n5.0\n25\n3\ntrue\n-14\n-7\n"),
+        );
+        build(
+            &format!("{app}println(2.5 * v)\nprintln(timesOf(2.5, v))\nprintln(v * 2.5)"),
+            Ok("3\n3\n5.0\n"),
+        );
+        build(
+            &format!(
+                "{app}instance Mul<Vec2, Double> {{ type Output = Double; def mul(v: Vec2,k: Double): Double = k }}"
+            ),
+            Err("first instance of Mul"),
+        );
+        build(&format!("{app}println(timesOf(4, v))"), Err("Mul"));
+        build(
+            r#"import relay
+instance Mul<Int, Int> { type Output = Int; def mul(a: Int, b: Int): Int = 7 }
+println(2 * 3)
+println(mul(2, 3))
+println(timesOf(2, 3))"#,
+            Ok("7\n7\n7\n"),
+        );
+    });
+}
+
+#[test]
+fn operator_classes_pack_index_keys_and_update_once() {
+    binary_modules("operator-index", |publish, build| {
+        publish(
+            "grids",
+            r#"module grids
+export record Grid { values: Array<Int> }
+"#,
+        );
+        publish(
+            "access",
+            r#"module access
+import grids
+export extension(this: Grid) {
+  operator def get(i: Int, j: Int): Int = this.values[i * 2 + j]
+  operator def set(i: Int, j: Int, value: Int): Unit = this.values[i * 2 + j] = value
+  operator def get(i: String): Int = this.values[0]
+  operator def get(a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int): Int = a+b+c+d+e+f+g
+}
+"#,
+        );
+        publish(
+            "keys",
+            r#"module keys
+export def pick<C,K,using Index<C,K>>(c:C,k:K):Index<C,K>.Output = c[k]
+export def write<C,K,V,using IndexSet<C,K,V>>(c:C,k:K,v:V):Unit = c[k]=v
+"#,
+        );
+        let app = r#"import grids
+import access
+import keys
+val grid=Grid { values=Array#new(4,0) }
+grid[0,1] = 3
+grid[0,1] += 2
+println(grid[(0,1)])
+write(grid,(1,0),8)
+println(pick(grid,(1,0)))
+println(grid[1,2,3,4,5,6,7])
+println(grid.get(0,1))
+println(grid["x"])"#;
+        build(app, Ok("5\n8\n28\n5\n0\n"));
+        build(&format!("{app}\ngrid[0,0] = \"oops\""), Err("IndexSet"));
+        build(&format!("{app}\ngrid[\"key\"] = 5"), Err("IndexSet"));
+        build(
+            &format!("{app}\nprintln(pick([8],0))\nprintln(pick(\"K\",0))"),
+            Ok("5\n8\n28\n5\n0\n8\nK\n"),
+        );
+    });
+}
+
+#[test]
+fn operator_classes_ranges_slices_and_ownership() {
+    binary_modules("operator-views", |publish, build| {
+        publish(
+            "owned",
+            r#"module owned
+export record Owner { data: Array<Int> }
+export instance Disposable<Owner> { def dispose(value: Owner): Unit = () }
+"#,
+        );
+        publish(
+            "views",
+            r#"module views
+import owned
+export def window(o: Owner, r: Range): MutableSlice<Int> = o.data[r]
+export extension(this: Owner) {
+  operator def get(r: Range): MutableSlice<Int> = window(this, r)
+}
+"#,
+        );
+        publish(
+            "ranges",
+            r#"module ranges
+import owned
+import views
+export def region(o:Owner): MutableSlice<Int> = o[1..]
+export def sum(r: Range): Long = {
+  mutable total = 0L
+  foreach(i in r) { if (i == 2) continue; total += long(i) }
+  total
+}
+"#,
+        );
+        let app = r#"import owned
+import views
+import ranges
+def read(): Int = {
+  auto o = Owner { data = Array#new(3, 5) }
+  region(o)[0]
+}
+"#;
+        build(
+            &format!(
+                "{app}println(read())\nprintln(sum(0..<7 by 2))\nprintln(sum(10..0 by -2))\nprintln(sum(2147483646..2147483647))"
+            ),
+            Ok("5\n10\n28\n4294967293\n"),
+        );
+        build(
+            &format!(
+                "{app}def escape(): MutableSlice<Int> = {{ auto o = Owner {{ data = Array#new(3,5) }}; region(o) }}\nprintln(escape()[0])"
+            ),
+            Err("resource"),
+        );
+        build(
+            &format!("{app}val a = Array#new(3,1)\na[..].readOnly()[0]=2"),
+            Err("IndexSet"),
+        );
+        build(
+            &format!(
+                "{app}{}",
+                r#"val a = Array#fromList([0,1,2,3,4])
+val sub = a[1..<4]
+sub[0] = 9
+println(a)
+println(sub[.. by -1].copy())
+a[1..4] = a[0..3]
+println(a)
+a[0..4 by 2] = 7
+println(a)
+println(a[..].readOnly()[0])
+println("abc"[.. by -1])
+println([1,2,3,4][1..2])
+val b=buffer(3,1)
+b[1..]=2
+println(b[..].copy())"#
+            ),
+            Ok(
+                "[0, 9, 2, 3, 4]\n[3, 2, 9]\n[0, 0, 9, 2, 3]\n[7, 0, 7, 2, 7]\n7\ncba\n[2, 3]\n[1, 2, 2]\n",
+            ),
+        );
+    });
 }
 
 #[test]
 fn generic_evidence_rechecks_specializations_without_dependency_sources() {
+    let original = "import traits\nexport instance<A> Pick<List<A>> { def pick(x: List<A>): String = \"general\" }";
+    let extra = "export instance Pick<String> { def pick(x:String): String = \"string\" }";
+    let special = "export instance Pick<List<Int>> { def pick(x:List<Int>): String = \"special\" }";
+    let relay = "import traits\nimport provider\nexport def chosen(): String = pick([1])\nexport def choose<A, using Pick<A>>(x:A):String = pick(x)";
+    specialization_edits(
+        "specialize",
+        "export typeclass Pick<A> { def pick(x:A): String }",
+        original,
+        extra,
+        special,
+        relay,
+        "[1]",
+    );
+}
+
+#[test]
+fn operator_classes_recheck_derived_specializations() {
+    specialization_edits(
+        "operator-edits",
+        "export record Parcel<A> { item: A }",
+        "import traits\nexport extension<A>(this: Parcel<A>) { operator def times(k: Int): String = \"general\" }",
+        "export instance Mul<Parcel<String>, Double> { type Output = String; def mul(v:Parcel<String>, k:Double): String = \"other\" }",
+        "export instance Mul<Parcel<Int>, Int> { type Output = String; def mul(v:Parcel<Int>, k:Int): String = \"special\" }",
+        "import traits\nimport provider\nexport def chosen(): String = Parcel { item = 1 } * 2\nexport def choose<A, using Mul<A, Int, Output = String>>(x:A):String = x * 2",
+        "Parcel { item = 1 }",
+    );
+}
+
+#[test]
+fn operator_classes_recheck_primitive_specializations() {
+    specialization_edits(
+        "primitive-edits",
+        "export record Tag {}",
+        "import traits\nexport def label(n: Int): String = if(n == 6) \"general\" else \"special\"",
+        "export instance Mul<Tag, Int> { type Output = Int; def mul(a:Tag, k:Int): Int = k }",
+        "export instance Mul<Int, Int> { type Output = Int; def mul(a:Int, k:Int): Int = 7 }",
+        "import traits\nimport provider\nexport def chosen(): String = label(2 * 3)\nexport def choose<A, using Mul<A, Int, Output = Int>>(x:A):String = label(x * 3)",
+        "2",
+    );
+}
+
+fn specialization_edits(
+    name: &str,
+    traits: &str,
+    original: &str,
+    extra: &str,
+    special: &str,
+    relay: &str,
+    input: &str,
+) {
     for target in [
         "linux-x86_64",
         "wasm32-wasip1",
         "wasm32-unknown-unknown",
         "web",
     ] {
-        let p = Project::new(&format!("specialize-{target}"));
+        let p = Project::new(&format!("{name}-{target}"));
         let publish = |name: &str, body: &str| {
             let file = format!("{name}.kl");
             p.write(&file, &format!("module {name}\n{body}\n"));
@@ -5429,15 +5699,7 @@ fn generic_evidence_rechecks_specializations_without_dependency_sources() {
             assert_eq!(code, Some(0), "{target} {log}");
             fs::remove_file(p.root.join(file)).unwrap();
         };
-        let original = "import traits\nexport instance<A> Pick<List<A>> { def pick(x: List<A>): String = \"general\" }";
-        let extra = "export instance Pick<String> { def pick(x:String): String = \"string\" }";
-        let special =
-            "export instance Pick<List<Int>> { def pick(x:List<Int>): String = \"special\" }";
-        let relay = "import traits\nimport provider\nexport def chosen(): String = pick([1])\nexport def choose<A, using Pick<A>>(x:A):String = pick(x)";
-        publish(
-            "traits",
-            "export typeclass Pick<A> { def pick(x:A): String }",
-        );
+        publish("traits", traits);
         publish("provider", original);
         publish("relay", relay);
         if p.cache.exists() {
@@ -5445,7 +5707,7 @@ fn generic_evidence_rechecks_specializations_without_dependency_sources() {
         }
         p.write(
             "main.kl",
-            "import traits\nimport provider\nimport relay\nprintln(chosen())\nprintln(choose([1]))",
+            &format!("import traits\nimport provider\nimport relay\nprintln(chosen())\nprintln(choose({input}))"),
         );
         let verify = |value: Option<&str>| {
             let mut clean = None;
@@ -5485,6 +5747,8 @@ fn generic_evidence_rechecks_specializations_without_dependency_sources() {
             }
         };
         verify(Some("general"));
+        publish("provider", &original.replace("general", "edited"));
+        verify(Some("edited"));
         publish("provider", &format!("{original}\n{extra}"));
         verify(Some("general"));
         publish(

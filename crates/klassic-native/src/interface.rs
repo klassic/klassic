@@ -36,6 +36,7 @@ pub enum Declaration {
     Class(String, Vec<String>, Constraints, Vec<String>, Vec<Method>),
     Instance(
         String,
+        Option<klassic_syntax::OperatorOrigin>,
         Vec<String>,
         String,
         Constraints,
@@ -195,6 +196,7 @@ fn signature(item: &Expr) -> Option<Declaration> {
             ..
         } => Instance(
             class_name.to_string(),
+            for_type_annotation.operator.clone(),
             for_type_annotation.type_params.clone(),
             for_type_annotation.annotation.text.clone(),
             constraints(rules),
@@ -232,7 +234,7 @@ fn signature(item: &Expr) -> Option<Declaration> {
 }
 
 impl Interface {
-    pub(crate) const VERSION: u32 = 3;
+    pub(crate) const VERSION: u32 = 4;
     fn layouts(&self) -> impl Iterator<Item = &Declaration> {
         self.exports
             .iter()

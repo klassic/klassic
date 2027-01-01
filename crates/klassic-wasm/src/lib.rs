@@ -1554,6 +1554,9 @@ impl<'a> Linker<'a> {
                         "i64.const 0 i64.const 0 call $array_new".into()
                     }
                     "Array#fromList" if arguments.len() == 1 => format!("{args}call $array_from"),
+                    "Array#revision" if arguments.len() == 1 => {
+                        format!("{args}i32.wrap_i64 i32.load offset=12 i64.extend_i32_u ")
+                    }
                     "Array#size" | "size" if arguments.len() == 1 => {
                         format!("{args}call $vector call $length")
                     }

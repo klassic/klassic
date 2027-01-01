@@ -198,9 +198,19 @@ pub struct TypeClassMethod {
     pub annotation: TypeAnnotation,
 }
 
+/// A derived operator retains its dot spelling and distinct implementation symbol.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct OperatorOrigin {
+    pub method: String,
+    pub implementation: String,
+}
+
 /// The type an instance is for, including the name used for dispatch.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct InstanceTarget {
+    /// Only the standard prelude can supply an intrinsic implementation.
+    pub primitive: bool,
+    pub operator: Option<OperatorOrigin>,
     pub type_params: Vec<String>,
     pub associated_types: Vec<(String, TypeAnnotation)>,
     /// Lexical scope of a derived instance, whose generated code has
@@ -421,6 +431,8 @@ impl ExitKind {
 /// What a `def` says besides its name and its body.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DefDetails {
+    /// The method opts in to derivation of an operator instance.
+    pub operator: bool,
     /// Private instance scope supplied by a specialization request.
     pub evidence_owner: Option<String>,
     pub type_params: Vec<String>,
@@ -2165,6 +2177,38 @@ fn tuple_name(parts: usize, span: Span) -> Result<String, Diagnostic> {
     }
 }
 
+/// Wide keys are five leading components and another key in slot six.
+/// Their value, type and projections all follow the same grouping.
+pub fn index_key<T>(mut parts: Vec<T>, mut pack: impl FnMut(Vec<T>) -> T) -> T {
+    assert!(!parts.is_empty());
+    while parts.len() > 1 {
+        let start = (parts.len() - 2) / (LARGEST_TUPLE - 1) * (LARGEST_TUPLE - 1);
+        let tail = parts.split_off(start);
+        parts.push(pack(tail));
+    }
+    parts.pop().unwrap()
+}
+
+pub fn key_expression(parts: Vec<Expr>, span: Span) -> Expr {
+    index_key(parts, |keys| {
+        array_call(&format!("{TUPLE_PREFIX}{}", keys.len()), keys, span)
+    })
+}
+
+pub fn key_component(mut key: Expr, mut index: usize, mut count: usize, span: Span) -> Expr {
+    let access = |target: Expr, n: usize| Expr::FieldAccess {
+        target: Box::new(target),
+        field: format!("_{n}"),
+        span,
+    };
+    while count > LARGEST_TUPLE && index >= LARGEST_TUPLE - 1 {
+        key = access(key, LARGEST_TUPLE);
+        index -= LARGEST_TUPLE - 1;
+        count -= LARGEST_TUPLE - 1;
+    }
+    access(key, index + 1)
+}
+
 fn array_call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
         type_args: Default::default(),
@@ -2211,7 +2255,7 @@ fn assign_element(
     };
     let mut expressions = Vec::new();
     let mut once = |name: &str, part: Expr| {
-        if matches!(part, Expr::Identifier { .. } | Expr::Int { .. }) {
+        if matches!(part, Expr::Int { .. }) {
             return part;
         }
         let part_span = part.span();
@@ -2448,6 +2492,7 @@ fn default_value(
     Expr::DefDecl {
         name: default_name(function, position),
         details: Box::new(DefDetails {
+            operator: false,
             evidence_owner: None,
             type_params: type_params.to_vec(),
             constraints: Vec::new(),
@@ -3266,6 +3311,8 @@ impl Parser {
             private_to: None,
             class_name: class_name.into(),
             for_type_annotation: Box::new(InstanceTarget {
+                primitive: false,
+                operator: None,
                 type_params,
                 associated_types,
                 derived_at: None,
@@ -3393,13 +3440,22 @@ impl Parser {
                 self.consume_separators();
                 continue;
             }
+            let operator =
+                matches!(&self.peek().kind, TokenKind::Identifier(name) if name=="operator");
+            if operator {
+                self.bump();
+            }
             if !matches!(self.peek().kind, TokenKind::Def) {
                 return Err(Diagnostic::parse(
                     self.peek().span,
                     "expected `def` inside extension declaration",
                 ));
             }
-            methods.push(self.parse_function_declaration()?);
+            let mut method = self.parse_function_declaration()?;
+            if let Expr::DefDecl { details, .. } = &mut method {
+                details.operator = operator;
+            }
+            methods.push(method);
             methods.append(&mut self.default_values);
             self.consume_separators();
         }
@@ -4508,6 +4564,7 @@ impl Parser {
         Ok(Expr::DefDecl {
             name,
             details: Box::new(DefDetails {
+                operator: false,
                 evidence_owner: None,
                 type_params,
                 constraints,
@@ -4630,6 +4687,7 @@ impl Parser {
         Ok(Expr::DefDecl {
             name,
             details: Box::new(DefDetails {
+                operator: false,
                 evidence_owner: None,
                 type_params: Vec::new(),
                 constraints: Vec::new(),
@@ -5047,7 +5105,7 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, Diagnostic> {
-        self.parse_left_associative(Self::parse_or_else, |kind| match kind {
+        self.parse_left_associative(Self::parse_range, |kind| match kind {
             TokenKind::Less => Some(BinaryOp::Less),
             TokenKind::LessEqual => Some(BinaryOp::LessEqual),
             TokenKind::Greater => Some(BinaryOp::Greater),
@@ -5057,6 +5115,76 @@ impl Parser {
     }
 
     /// `a ?? b`. The lexer keeps the two characters apart, as for `<<`.
+    fn parse_range(&mut self) -> Result<Expr, Diagnostic> {
+        let dots = |p: &Self| {
+            matches!(p.peek().kind, TokenKind::Dot) && p.touched_by(p.index, &TokenKind::Dot)
+        };
+        let start = self.peek().span;
+        let number = |value| Expr::Int {
+            value,
+            kind: IntLiteralKind::Int,
+            span: start,
+        };
+        let has_start = !dots(self);
+        let first = if has_start {
+            self.parse_or_else()?
+        } else {
+            number(0)
+        };
+        if !dots(self) {
+            return Ok(first);
+        }
+        self.bump();
+        let exclusive = self.touched_by(self.index, &TokenKind::Less);
+        self.bump();
+        if exclusive {
+            self.bump();
+        }
+        let by = |p: &Self| matches!(&p.peek().kind,TokenKind::Identifier(s) if s=="by");
+        let has_end = !by(self)
+            && !matches!(
+                self.peek().kind,
+                TokenKind::Newline
+                    | TokenKind::Semicolon
+                    | TokenKind::Eof
+                    | TokenKind::Comma
+                    | TokenKind::RBracket
+                    | TokenKind::RParen
+                    | TokenKind::RBrace
+            );
+        if exclusive && !has_end {
+            return Err(Diagnostic::parse(
+                self.peek().span,
+                "expected an upper bound after ..<",
+            ));
+        }
+        let last = if has_end {
+            self.parse_or_else()?
+        } else {
+            number(0)
+        };
+        let step = if by(self) {
+            self.bump();
+            self.parse_or_else()?
+        } else {
+            number(1)
+        };
+        let span = start.merge(self.tokens[self.index - 1].span);
+        let flag = |value| Expr::Bool { value, span };
+        Ok(array_call(
+            "__makeRange",
+            vec![
+                first,
+                last,
+                step,
+                flag(has_start),
+                flag(has_end),
+                flag(exclusive),
+            ],
+            span,
+        ))
+    }
+
     fn parse_or_else(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_shift()?;
         let mut links = 0;
@@ -5136,6 +5264,15 @@ impl Parser {
         let mut links = 0;
         loop {
             let op = match self.peek().kind {
+                TokenKind::At => {
+                    let token = self.bump().span;
+                    check_links(&mut links, token)?;
+                    self.consume_separators();
+                    let rhs = self.parse_unary()?;
+                    let span = expr.span().merge(rhs.span());
+                    expr = array_call("$matMul", vec![expr, rhs], span);
+                    continue;
+                }
                 TokenKind::Star => BinaryOp::Multiply,
                 TokenKind::Slash => BinaryOp::Divide,
                 TokenKind::Percent if !self.at_percent_literal() => BinaryOp::Remainder,
@@ -5361,8 +5498,15 @@ impl Parser {
             if self.at_index(&expr) {
                 self.bump();
                 self.consume_separators();
-                let at = self.parse_expression()?;
+                let mut indices = vec![self.parse_expression()?];
                 self.consume_separators();
+                while matches!(self.peek().kind, TokenKind::Comma) {
+                    self.bump();
+                    self.consume_separators();
+                    indices.push(self.parse_expression()?);
+                    self.consume_separators();
+                }
+                let at = key_expression(indices, expr.span().merge(self.peek().span));
                 let end = match self.peek().kind {
                     TokenKind::RBracket => self.bump().span,
                     TokenKind::Eof => {
@@ -7680,6 +7824,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             ..
         } => {
             let DefDetails {
+                operator,
                 evidence_owner,
                 deprecated,
                 test,
@@ -7692,6 +7837,7 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
             Expr::DefDecl {
                 name,
                 details: Box::new(DefDetails {
+                    operator,
                     evidence_owner,
                     deprecated,
                     test,

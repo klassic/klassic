@@ -25,6 +25,7 @@
 - [Records](./tour/records.md)
 - [Modules and Imports](./tour/modules.md)
 - [Type Classes](./tour/type-classes.md)
+- [Operators, indices and slices](./tour/operators.md)
 - [Resource Cleanup with `using` and `finally`](./tour/cleanup.md)
 - [Trust Surface](./tour/trust.md)
 
