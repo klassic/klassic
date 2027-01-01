@@ -759,7 +759,9 @@ impl<'a> Tables<'a> {
         }
         // A variable is known in a block of its own, inside of the blocks of
         // those that were there before it.
-        variables.sort_by_key(|it| (it.start, std::cmp::Reverse(it.end)));
+        // Replayed callbacks can install independent captures in another
+        // order. Keep their DWARF entries deterministic within a block.
+        variables.sort_by_key(|it| (it.start, std::cmp::Reverse(it.end), it.name.as_str()));
         let mut blocks: Vec<(usize, usize)> = Vec::new();
         for variable in variables {
             while blocks.last().is_some_and(|(_, end)| *end <= variable.start) {

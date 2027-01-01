@@ -2076,6 +2076,59 @@ fn is_native_host(target: &str) -> bool {
 }
 
 #[test]
+fn replayed_threads_supply_globals_read_through_nested_calls() {
+    // #1044 can reuse a task during the very first build. #1040 needs a
+    // second process to import the stored worker after a source edit.
+    for (name, symbol, source) in [
+        (
+            "folder",
+            "__mod_std_concurrent__task",
+            r#"
+import std.terminal.{withRawTerminal, readKey}
+import std.concurrent.{task}
+def nextKey(f: () => String?): String? = {
+  if(args().isEmpty()) return f()
+  val input = task(f)
+  input.await()
+}
+withRawTerminal(() => println(nextKey(() => readKey()) ?? ""))
+"#,
+        ),
+        (
+            "http",
+            "__mod_std_workers__workersWatch",
+            r#"
+import std.http.{serveOn, respond}
+import std.net.{listen}
+val s = listen(0)
+thread(() => serveOn(s, (r) => respond(200, r.path), threads = 2))
+s.close()
+"#,
+        ),
+    ] {
+        let p = Project::new(&format!("thread-globals-{name}"));
+        let build = |flags: &[&str]| {
+            let args = ["build", "--explain-rebuild", "main.kl", "-o", "app.exe"];
+            let (status, _, log) = p.run(&[&args[..], flags].concat());
+            assert_eq!(status, Some(0), "{name}: {log}");
+            log
+        };
+        p.write("main.kl", source);
+        build(&[]);
+        p.write("main.kl", &format!("{source}// unrelated edit\n"));
+        let log = build(&[]);
+        assert!(
+            log.contains(&format!("reuse native object {symbol}")),
+            "{name}: {log}"
+        );
+        let app = p.root.join("app.exe");
+        let replayed = fs::read(&app).unwrap();
+        build(&["--no-cache"]);
+        assert!(replayed == fs::read(app).unwrap(), "{name}");
+    }
+}
+
+#[test]
 fn replayed_closures_supply_the_globals_of_their_callees() {
     for target in [
         "linux-x86_64",
