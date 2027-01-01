@@ -78,6 +78,7 @@ struct Body {
     literals: Vec<Literal>,
     closures: Vec<Closure>,
     boxes: Vec<String>,
+    joined_products: Vec<String>,
     cells: Vec<CellImport>,
     stops: Vec<(usize, usize)>,
     roots: Vec<bool>,
@@ -96,6 +97,7 @@ pub(super) enum BindingFact {
     // A value method can be shadowed by an extension with the same
     // receiver and arity. Save negative lookups with the built-in call.
     Function(usize),
+    TracedProduct,
 }
 
 pub(super) type BindingQueries =
@@ -104,6 +106,7 @@ pub(super) type BindingQueries =
 impl<M: Machine> Emitter<M> {
     pub(super) fn binding_query(&self, fact: BindingFact, name: &str) -> bool {
         let value = match fact {
+            BindingFact::TracedProduct => self.traced_products.contains(name),
             BindingFact::Assigned => self.mutable_names.contains(name),
             BindingFact::Shared => {
                 self.used_by_functions.contains(name) || self.must_box.contains(name)
@@ -445,6 +448,8 @@ fn intrinsic(name: &str) -> bool {
             | "__int"
             | "__field"
             | "__object"
+            | "__header"
+            | "__counts"
             | "__item"
             | "__inPlace"
             | "__ownedBy"
@@ -1031,6 +1036,7 @@ impl<M: Machine> Emitter<M> {
             Recovery => &mut self.recover_cell,
             RandomState => &mut self.random_state_cell,
             TextPosition => &mut self.text_place.cells,
+            ClosureTable => &mut self.closure_table,
             ForeignRegisters => &mut self.foreign.registers,
         };
         let fresh = place.is_none();
@@ -3295,6 +3301,7 @@ impl<M: Machine> Emitter<M> {
             }
             generic_hidden.extend(observed.templates);
             self.wants_box.extend(object.boxes);
+            self.joined_products.extend(object.joined_products);
             let mut ids = Vec::new();
             for c in object.closures {
                 let captures = c
@@ -3599,6 +3606,7 @@ impl<M: Machine> Emitter<M> {
         let first_closure = self.closures.len();
         self.object_members.clear();
         self.object_boxes.clear();
+        self.object_joins.clear();
         self.has_unrelocated_effect = false;
         *self.binding_queries.get_mut() = Some(BindingQueries::default());
         let result = self.expression(body);
@@ -4040,6 +4048,7 @@ impl<M: Machine> Emitter<M> {
                 literals,
                 closures,
                 boxes: self.object_boxes.clone(),
+                joined_products: self.object_joins.clone(),
                 cells,
                 stops,
                 prefixes,

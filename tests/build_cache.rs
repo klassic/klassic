@@ -3286,6 +3286,49 @@ export {
 }
 
 #[test]
+fn a_reused_scalar_tuple_can_flow_to_a_nullable_comparison() {
+    let p = Project::new("nullable-tuple");
+    p.write(
+        "pairs.kl",
+        r#"module pairs
+export {
+  def pair(n: Double): (Double, Int) = (n, 3)
+  def choose(up: Boolean): (Int) => Int =
+    if(up) (n: Int) => n + 1 else (n: Int) => n - 1
+}
+"#,
+    );
+    let (code, _, err) = p.run(&["build", "--gc-verify", "--emit-module", "pairs.kl"]);
+    assert_eq!(code, Some(0), "{err}");
+    fs::remove_file(p.root.join("pairs.kl")).unwrap();
+    let main = r#"import pairs
+val before = if(true) (x: Int) => x + 3 else (x: Int) => x - 3
+val f = choose(true)
+println(f(before(1)))
+val t = pair(-0.0)
+"#;
+    for (comparison, expected) in [
+        ("println(t == (0.0, 3))", "5\ntrue\n"),
+        ("val d: Double? = 0.0\nprintln((d, 3) == t)", "5\ntrue\n"),
+        ("val d: Double? = null\nprintln(t == (d, 3))", "5\nfalse\n"),
+        ("println(t == (0.0, 3))", "5\ntrue\n"),
+    ] {
+        p.write("main.kl", &format!("{main}{comparison}\n"));
+        for cold in [false, true] {
+            let mut flags = vec!["build", "--gc-verify", "main.kl", "-o", "test.exe"];
+            if cold {
+                flags.push("--no-cache");
+            }
+            let (code, _, err) = p.run(&flags);
+            assert_eq!(code, Some(0), "{err}");
+            let output = Command::new(p.root.join("test.exe")).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, expected.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn precompiled_dispatch_closures_and_recursion_survive_module_relocation() {
     let library = r#"module corelib
 export {

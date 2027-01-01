@@ -1279,13 +1279,14 @@ pub(crate) enum SharedCell {
     Recovery,
     RandomState,
     TextPosition,
+    ClosureTable,
 }
 
 pub(crate) const SHARED_CASES: usize = 8;
 
 impl SharedCell {
     // Static enum cells follow the lazily allocated runtime imports.
-    pub const CASE_START: usize = Self::TextPosition as usize + 1;
+    pub const CASE_START: usize = Self::ClosureTable as usize + 1;
     // Process state is installed by the executable entry point. On x64
     // these imports denote data symbols. On arm64 it lives in registers.
     pub const ENVIRONMENT: usize = Self::CASE_START + SHARED_CASES;
@@ -1302,7 +1303,7 @@ impl SharedCell {
             Self::ForeignUsed | Self::RandomState => 1,
             Self::ForeignBuffer => Self::TEXT_WORDS,
             Self::TableSeed => 3,
-            Self::TableOwner | Self::Recovery => 1,
+            Self::TableOwner | Self::Recovery | Self::ClosureTable => 1,
             Self::TextPosition => 4,
             Self::ForeignRegisters => THREAD_REGISTER_CELLS,
         }

@@ -1,0 +1,38 @@
+record Sample { n: Long; d: Double; ok: Boolean }
+enum Reading { case Value(n: Long, d: Double); case Empty }
+record Maybe { n: Long? }
+record Message { text: String }
+
+val max = 9223372036854775807L
+val min = -9223372036854775807L - 1L
+def check(n: Long, d: Double): Unit = {
+  val sample = Sample { n; d; ok = true }
+  val reading = Value(n, d)
+  reading match {
+    case Value(a, b) => {
+      assert(sample.ok && sample.n == a && a == n)
+      if(d != d) assert(b != b && sample.d != sample.d)
+      else {
+        assert(b == d && sample.d == d)
+        if(d == 0.0) assert(1.0 / sample.d == 1.0 / d && 1.0 / b == 1.0 / d)
+        assert((%[sample: "record"])[Sample { n; d; ok = true }] == "record")
+        assert((%[reading: "enum"])[Value(n, d)] == "enum")
+      }
+    }
+    case Empty => assert(false)
+  }
+}
+foreach(d in [0.0, -0.0, 5.0e-324, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0]) {
+  check(max, d)
+  check(min, d)
+}
+println([Some(7), None])
+println([Some("value"), None])
+println([Maybe { n = null }, Maybe { n = max }])
+val texts = [Message { text = "literal" }]
+val names = %[head(texts).text: "literal"]
+println(names["lite" + "ral"])
+def op(b: Boolean): (Int) => Int = if(b) (n: Int) => n + 1 else (n: Int) => n - 1
+val f = op(true)
+val g = op(false)
+println(g(f(42)))

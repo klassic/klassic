@@ -592,11 +592,8 @@ impl Keyed for EnumShape {
     }
 }
 
-/// The value type of one list element of element type `elem`.
-/// A scalar value held directly in a GP register (not a heap pointer).
-/// The GC's uniform pointer representation requires these to be boxed
-/// into a single-slot RAW_BYTES object when stored in a POINTER_RECORD
-/// slot (a record field or a cons-cell value), and unboxed on read.
+/// A scalar held in a general purpose register. Traced fields store these
+/// as inline values or boxes. Scalar-only products store the register bits.
 fn is_boxed_scalar(ty: ValueType) -> bool {
     matches!(
         ty,
@@ -1230,6 +1227,7 @@ struct Emitter<M: Machine> {
     object_closures: Vec<(u32, Option<usize>)>,
     object_members: Vec<(usize, u32, ValueType)>,
     object_boxes: Vec<String>,
+    object_joins: Vec<String>,
     // Set while emitting a body if it uses state the object cannot replay.
     has_unrelocated_effect: bool,
     /// Whether the program ignores SIGPIPE at some time.
@@ -1292,6 +1290,7 @@ struct Emitter<M: Machine> {
     tree_get_label: Option<Label>,
     text_place: generator_text_place::TextPlace<M>,
     hash_secret: Option<Address<M>>,
+    closure_table: Option<Address<M>>,
     /// Whether the program can recover from a failure.
     uses_attempt: bool,
     /// Whether it keeps the records of `generator_recover.rs`.
@@ -1525,7 +1524,9 @@ struct Emitter<M: Machine> {
     /// The `mutable` names to box because a function value captures them, and
     /// those found on the way that were not (see `generator_closures`).
     must_box: HashSet<String>,
+    traced_products: HashSet<String>,
     wants_box: HashSet<String>,
+    joined_products: HashSet<String>,
     closures: Indexed<ClosureDef>,
     fresh_names: usize,
     global_uses: Rc<GlobalUses>,
@@ -2434,7 +2435,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
             self.emit_root_load();
         } else {
-            self.emit_enum_object(tag, &parts);
+            self.emit_enum_object(tag, &parts, self.raw_variant(enum_index, tag, &payload));
         }
         // An enum with no type parameters has one shape for every value, taken
         // from its declaration. A generic one whose arguments this constructor
@@ -2461,9 +2462,8 @@ impl<M: Machine> Emitter<M> {
     /// Build the object of a case, whose fields are on the machine stack: the
     /// tag, a plain number, and then the fields. That is a shape whose first
     /// word the collector does not follow.
-    fn emit_enum_object(&mut self, tag: usize, fields: &[Part]) {
-        self.emit_gc_alloc_object(fields.len() + 1, crate::gc_shape::BuiltinShape::PointerList);
-        self.emit_fill_object(8, fields);
+    fn emit_enum_object(&mut self, tag: usize, fields: &[Part], raw: bool) {
+        self.emit_product(fields, raw, 1, crate::gc_shape::BuiltinShape::PointerList);
         self.asm.mov_imm64(Reg::X1, tag as u64);
         self.asm.str_imm(Reg::X1, Reg::X0, 0);
     }
@@ -2483,7 +2483,7 @@ impl<M: Machine> Emitter<M> {
             if !crate::expr_references_any_name(program, &names) {
                 continue;
             }
-            self.emit_enum_object(tag, &[]);
+            self.emit_enum_object(tag, &[], self.gc_gen.is_some());
             let slot = self.reserve_locals(8);
             self.store_slot(Reg::X0, slot);
             self.emit_root_frame_slot(slot);
@@ -2759,6 +2759,8 @@ impl<M: Machine> Emitter<M> {
         if from == to {
             return actual;
         }
+        let raw = self.raw_record(from);
+        let target = to;
         let from = self.records[from as usize].fields.clone();
         let to = self.records[to as usize].fields.clone();
         let mut positions = Vec::with_capacity(to.len());
@@ -2775,12 +2777,14 @@ impl<M: Machine> Emitter<M> {
         let record = self.reserve_locals(8);
         self.store_slot(Reg::X0, record);
         self.emit_root_frame_slot(record);
+        let mut parts = Vec::with_capacity(to.len());
         for position in positions {
             self.load_slot(Reg::X0, record);
-            self.emit_gc_load_ptr(Reg::X0, 8 * position as u32);
-            self.push_rooted(Reg::X0);
+            let ty = from[position].1;
+            self.emit_product_field(raw, 8 * position as u32, ty);
+            parts.push(self.push_part(ty));
         }
-        self.emit_record_object(to.len());
+        self.emit_record_parts(target, &parts);
         self.close_temp_roots(mark);
         expected
     }
@@ -2938,7 +2942,9 @@ impl<M: Machine> Emitter<M> {
             return None;
         }
         let mut merged = Vec::with_capacity(left_shape.len());
-        for (left_payload, right_payload) in left_shape.iter().zip(right_shape.iter()) {
+        for (tag, (left_payload, right_payload)) in
+            left_shape.iter().zip(right_shape.iter()).enumerate()
+        {
             let mut fields = Vec::with_capacity(left_payload.len());
             for (left_field, right_field) in left_payload.iter().zip(right_payload.iter()) {
                 // Payloads can be enums themselves -- `Ok(Step(...))` --
@@ -2956,6 +2962,15 @@ impl<M: Machine> Emitter<M> {
                     return None;
                 }
                 fields.push(field);
+            }
+            if !fields.iter().copied().all(is_boxed_scalar) {
+                for payload in [left_payload, right_payload] {
+                    self.note_join(Self::layout_key(
+                        &self.generic_enums[left_enum].0,
+                        Some(tag),
+                        payload.iter().copied(),
+                    ));
+                }
             }
             merged.push(fields);
         }
@@ -2998,6 +3013,11 @@ impl<M: Machine> Emitter<M> {
                 return None;
             }
             fields.push((name.clone(), merged));
+        }
+        if !fields.iter().all(|(_, ty)| is_boxed_scalar(*ty)) {
+            for record in [&left, &right] {
+                self.note_join(Self::record_key(record));
+            }
         }
         let index = match self
             .records
@@ -3193,10 +3213,7 @@ impl<M: Machine> Emitter<M> {
                         continue;
                     }
                     self.load_slot(Reg::X0, slot);
-                    self.emit_gc_load_ptr(Reg::X0, position as u32 * 8);
-                    if is_boxed_scalar(*ty) {
-                        self.emit_unbox_present(*ty);
-                    }
+                    self.emit_present_field(false, position as u32 * 8, *ty);
                     let part = self.reserve_locals(8);
                     self.store_slot(Reg::X0, part);
                     let part = Matched {
@@ -3218,12 +3235,13 @@ impl<M: Machine> Emitter<M> {
                     ));
                 };
                 let fields = self.records[index as usize].fields.clone();
+                let raw = self.raw_record(index);
                 for (position, (argument, (_, ty))) in args.iter().zip(fields).enumerate() {
                     if matches!(argument, Pattern::Wildcard { .. }) {
                         continue;
                     }
                     self.load_slot(Reg::X0, slot);
-                    self.emit_load_field(Reg::X0, position as u32 * 8, ty);
+                    self.emit_product_field(raw, position as u32 * 8, ty);
                     let part = self.reserve_locals(8);
                     self.store_slot(Reg::X0, part);
                     let part = Matched {
@@ -3238,7 +3256,7 @@ impl<M: Machine> Emitter<M> {
                 Ok(true)
             }
             Pattern::Constructor { name, args, .. } => {
-                let (tag, fields) = match ty {
+                let (enum_index, tag, fields) = match ty {
                     ValueType::Enum(shape) => {
                         let (enum_index, payloads) = self.enum_shapes[shape as usize].clone();
                         let Some((which, tag, arity)) = self.enum_variant(name) else {
@@ -3247,7 +3265,7 @@ impl<M: Machine> Emitter<M> {
                         if which != enum_index || arity != args.len() {
                             return Err(unsupported(span, "a pattern from another enum"));
                         }
-                        (tag, payloads[tag].clone())
+                        (enum_index, tag, payloads[tag].clone())
                     }
                     other => {
                         return Err(unsupported(
@@ -3269,16 +3287,14 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.asm.cmp_imm(Reg::X0, tag as u32);
                 self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
+                let raw = self.raw_variant(enum_index, tag, &fields);
                 for (position, argument) in args.iter().enumerate() {
                     let field_ty = fields[position];
                     if matches!(argument, Pattern::Wildcard { .. }) {
                         continue;
                     }
                     self.load_slot(Reg::X0, slot);
-                    self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
-                    if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present(field_ty);
-                    }
+                    self.emit_present_field(raw, (position as u32 + 1) * 8, field_ty);
                     let field_slot = self.reserve_locals(8);
                     self.store_slot(Reg::X0, field_slot);
                     let field = Matched {
@@ -4097,8 +4113,6 @@ impl<M: Machine> Emitter<M> {
             Expr::String { value, .. } => {
                 let offset = self.asm.intern_string_object(value);
                 self.asm.load_rodata_address(Reg::X0, offset);
-                // Materialise the literal as a real heap object (see
-                // emit_heap_string_copy) so `Str` is always traceable.
                 self.emit_heap_string_copy();
                 Ok(ValueType::Str)
             }
@@ -4315,7 +4329,7 @@ impl<M: Machine> Emitter<M> {
                         for ((_, given), (_, kept)) in typed.into_iter().zip(fields) {
                             self.merge_types(given, kept);
                         }
-                        self.emit_object_of(&parts);
+                        self.emit_record_parts(index, &parts);
                         return Ok(ValueType::Record(index));
                     }
                     return Err(unsupported(*span, &format!("record `{name}`")));
@@ -4340,7 +4354,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     parts.push(self.push_part(ty));
                 }
-                self.emit_object_of(&parts);
+                self.emit_record_parts(index as u32, &parts);
                 Ok(ValueType::Record(index as u32))
             }
             // Structural literal `record { x: 1; y: 2 }`: the shape
@@ -4357,7 +4371,7 @@ impl<M: Machine> Emitter<M> {
                     parts.push(self.push_part(ty));
                 }
                 let index = self.intern_structural_record(typed);
-                self.emit_object_of(&parts);
+                self.emit_record_parts(index, &parts);
                 Ok(ValueType::Record(index))
             }
             Expr::FieldAccess {
@@ -4395,10 +4409,7 @@ impl<M: Machine> Emitter<M> {
                     return Err(unsupported(*span, &format!("field `{field}`")));
                 };
                 let ty = info.fields[position].1;
-                // Every record slot is a heap pointer (M6), so the read goes
-                // through the load barrier; the scalar inside its box is
-                // then a plain unbarriered load.
-                self.emit_load_field(Reg::X0, (position * 8) as u32, ty);
+                self.emit_product_field(self.raw_record(index), (position * 8) as u32, ty);
                 Ok(ty)
             }
             Expr::Call { .. } if let Some(lookup) = self.noted_lookup(expr) => {
@@ -6553,12 +6564,6 @@ impl<M: Machine> Emitter<M> {
         }
     }
 
-    /// Unbox the scalar in x0, stopping the program if it is null.
-    fn emit_unbox_present(&mut self, ty: ValueType) {
-        self.emit_require_present(Reg::X0, "null used as a value");
-        self.emit_unbox_scalar(ty);
-    }
-
     fn emit_unbox_scalar(&mut self, ty: ValueType) {
         self.emit_unbox_scalar_in(Reg::X0, ty);
     }
@@ -7191,8 +7196,12 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(done);
     }
 
-    /// x0 = an object of its own for the string in x0, which is a literal.
+    /// Only the legacy collector requires a managed copy. The generational
+    /// collector accepts aligned external strings with the same length prefix.
     fn emit_heap_string_copy(&mut self) {
+        if self.gc_gen.is_some() {
+            return;
+        }
         let label = *self
             .string_copy_label
             .get_or_insert_with(|| self.asm.new_label());
@@ -8563,12 +8572,13 @@ impl<M: Machine> Emitter<M> {
     /// `acc`. The field holds a reference, or a scalar's box.
     fn emit_append_field(
         &mut self,
+        raw: bool,
         acc: u32,
         offset: u32,
         ty: ValueType,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        self.emit_load_field(Reg::X0, offset, ty);
+        self.emit_product_field(raw, offset, ty);
         self.emit_value_to_str(ty, "rendering", span)?;
         self.asm.mov_reg(Reg::X1, Reg::X0);
         self.load_slot(Reg::X0, acc);
@@ -8610,11 +8620,11 @@ impl<M: Machine> Emitter<M> {
         self.store_slot(Reg::X0, acc);
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_append_field(acc, 0, self.types.elem_value_type(key), span)?;
+        self.emit_append_field(false, acc, 0, self.types.elem_value_type(key), span)?;
         self.emit_append_literal(acc, ": ");
         self.load_slot(Reg::X0, cursor);
         self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_append_field(acc, 8, self.types.elem_value_type(value), span)?;
+        self.emit_append_field(false, acc, 8, self.types.elem_value_type(value), span)?;
         self.load_slot(Reg::X0, acc);
         self.push_rooted(Reg::X0);
         self.emit_chain_append(texts);
@@ -8711,11 +8721,12 @@ impl<M: Machine> Emitter<M> {
         let fields = info.fields.clone();
         let mark = self.open_temp_roots();
         let (record, acc) = self.open_text(&open);
+        let raw = self.raw_record(index);
         for (position, (name, ty)) in fields.iter().enumerate() {
             let before = if position > 0 { ";" } else { "" };
             self.emit_append_literal(acc, &format!("{before} {name}{sets} "));
             self.load_slot(Reg::X0, record);
-            self.emit_append_field(acc, 8 * position as u32, *ty, span)?;
+            self.emit_append_field(raw, acc, 8 * position as u32, *ty, span)?;
         }
         self.emit_append_literal(acc, if fields.is_empty() { "}" } else { " }" });
         self.load_slot(Reg::X0, acc);
@@ -8764,6 +8775,139 @@ impl<M: Machine> Emitter<M> {
             self.push_rooted(Reg::X0);
             Part::Reference
         }
+    }
+
+    // A nullable and a non-nullable instantiation can flow to the same
+    // consumer, even through a collection. They must agree on a traced
+    // representation. Use stable names and scalar types, never local IDs.
+    fn layout_key(
+        name: &str,
+        tag: Option<usize>,
+        fields: impl Iterator<Item = ValueType>,
+    ) -> Option<String> {
+        use std::fmt::Write;
+        let mut key = format!("{name}:{tag:?}");
+        for ty in fields {
+            if !is_boxed_scalar(ty) {
+                return None;
+            }
+            write!(&mut key, ":{ty:?}").unwrap();
+        }
+        Some(key)
+    }
+
+    fn record_key(record: &RecordInfo) -> Option<String> {
+        let mut key =
+            Self::layout_key(&record.name, None, record.fields.iter().map(|(_, ty)| *ty))?;
+        if record.name.is_empty() {
+            for (name, _) in &record.fields {
+                key.push(':');
+                key.push_str(name);
+            }
+        }
+        Some(key)
+    }
+
+    fn note_join(&mut self, key: Option<String>) {
+        if self.gc_gen.is_some()
+            && let Some(key) = key
+        {
+            if !self.object_joins.contains(&key) {
+                self.object_joins.push(key.clone());
+            }
+            self.joined_products.insert(key);
+        }
+    }
+
+    fn raw_product(&self, key: Option<String>) -> bool {
+        self.gc_gen.is_some()
+            && key.is_some_and(|k| {
+                !self.binding_query(generator_object::BindingFact::TracedProduct, &k)
+            })
+    }
+
+    fn raw_variant(&self, index: usize, tag: usize, fields: &[ValueType]) -> bool {
+        self.raw_product(Self::layout_key(
+            &self.generic_enums[index].0,
+            Some(tag),
+            fields.iter().copied(),
+        ))
+    }
+
+    fn raw_record(&self, index: u32) -> bool {
+        self.raw_product(Self::record_key(&self.records[index as usize]))
+    }
+
+    fn emit_product_field(&mut self, raw: bool, offset: u32, ty: ValueType) {
+        if !raw {
+            self.emit_load_field(Reg::X0, offset, ty);
+        } else if offset >= FAR {
+            self.asm.add_reg_imm(Reg::X0, Reg::X0, offset);
+            self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
+        } else {
+            self.asm.ldr_imm(Reg::X0, Reg::X0, offset);
+        }
+    }
+
+    /// Store x1 at a byte offset in x0, including fields beyond the ARM64
+    /// scaled immediate range.
+    fn emit_store_word(&mut self, offset: u32) {
+        if offset < FAR {
+            self.asm.str_imm(Reg::X1, Reg::X0, offset);
+        } else {
+            self.asm.add_reg_imm(Reg::X8, Reg::X0, offset);
+            self.asm.str_imm(Reg::X1, Reg::X8, 0);
+        }
+    }
+
+    fn emit_record_parts(&mut self, index: u32, parts: &[Part]) {
+        self.emit_product(
+            parts,
+            self.raw_record(index),
+            0,
+            crate::gc_shape::BuiltinShape::PointerRecord,
+        );
+    }
+
+    fn emit_product(
+        &mut self,
+        parts: &[Part],
+        raw: bool,
+        prefix: usize,
+        traced: crate::gc_shape::BuiltinShape,
+    ) {
+        if raw {
+            debug_assert!(parts.iter().all(|p| matches!(p, Part::Scalar(_))));
+            self.emit_gc_alloc_object(
+                parts.len() + prefix,
+                crate::gc_shape::BuiltinShape::RawBytes,
+            );
+            for at in (prefix..prefix + parts.len()).rev() {
+                self.asm.extend_branches();
+                self.asm.pop(Reg::X1);
+                self.emit_store_word(8 * at as u32);
+            }
+        } else {
+            self.emit_gc_alloc_object(parts.len() + prefix, traced);
+            self.emit_fill_object(8 * prefix as u32, parts);
+        }
+    }
+
+    /// A non-reference first word, followed by ordinary traced fields.
+    fn emit_header(&mut self, parts: &[Part]) {
+        if self.gc_gen.is_none() {
+            self.emit_object_of(parts);
+            return;
+        }
+        debug_assert!(matches!(parts[0], Part::Scalar(ValueType::Int)));
+        self.emit_gc_alloc_object(parts.len(), crate::gc_shape::BuiltinShape::PointerList);
+        self.emit_fill_object(8, &parts[1..]);
+        self.asm.pop(Reg::X1);
+        self.asm.str_imm(Reg::X1, Reg::X0, 0);
+    }
+
+    fn emit_header_word(&mut self) {
+        self.emit_product_field(self.gc_gen.is_some(), 0, ValueType::Int);
     }
 
     /// Build a record of the parts on the machine stack; its address is then
@@ -8835,12 +8979,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X8, 1 << 63 | 1);
             self.asm.orr_reg(Reg::X1, Reg::X1, Reg::X8);
         }
-        if offset < FAR {
-            self.asm.str_imm(Reg::X1, Reg::X0, offset);
-        } else {
-            self.asm.add_reg_imm(Reg::X8, Reg::X0, offset);
-            self.asm.str_imm(Reg::X1, Reg::X8, 0);
-        }
+        self.emit_store_word(offset);
         self.asm.branch(done, BranchKind::Unconditional);
         self.asm.bind(object);
         let label = match self.init_boxed_label {
@@ -8880,9 +9019,26 @@ impl<M: Machine> Emitter<M> {
     /// x0 = the field of type `ty` at `offset` of the object in `base`: a
     /// reference, or a scalar as it is. Clobbers x8.
     fn emit_load_field(&mut self, base: Reg, offset: u32, ty: ValueType) {
+        self.emit_tagged_field(base, offset, ty, false);
+    }
+
+    /// A nullable scalar can reach a pattern with a non-null scalar type.
+    /// Check the stored word before decoding. The decoded number may be zero.
+    fn emit_present_field(&mut self, raw: bool, offset: u32, ty: ValueType) {
+        if raw {
+            self.emit_product_field(true, offset, ty);
+        } else {
+            self.emit_tagged_field(Reg::X0, offset, ty, true);
+        }
+    }
+
+    fn emit_tagged_field(&mut self, base: Reg, offset: u32, ty: ValueType, check: bool) {
         if !is_boxed_scalar(ty) || self.gc_gen.is_none() {
             self.emit_gc_load_ptr(base, offset);
             if is_boxed_scalar(ty) {
+                if check {
+                    self.emit_require_present(Reg::X0, "null used as a value");
+                }
                 self.emit_unbox_scalar(ty);
             }
             return;
@@ -8894,6 +9050,9 @@ impl<M: Machine> Emitter<M> {
             self.asm.ldr_imm(Reg::X8, Reg::X0, 0);
         } else {
             self.asm.ldr_imm(Reg::X8, base, offset);
+        }
+        if check {
+            self.emit_require_present(Reg::X8, "null used as a value");
         }
         // Only the word of a scalar in place has bit 63 set.
         self.asm.cmp_imm(Reg::X8, 0);
@@ -9282,10 +9441,8 @@ impl<M: Machine> Emitter<M> {
         let not_found = self.asm.new_label();
         self.asm.bind(loop_start);
         self.asm.branch(not_found, BranchKind::CompareZero(Reg::X2));
-        // Both cell slots are heap pointers, so both reads are barriered
-        // (x0/x8 clobbered, the cursor x2 and candidate x1 preserved).
-        self.emit_gc_load_ptr(Reg::X2, 0); // x0 = boxed element pointer
-        self.emit_unbox_scalar(ValueType::Int);
+        // The scalar fast path preserves the cursor x2 and candidate x1.
+        self.emit_load_field(Reg::X2, 0, ValueType::Int);
         self.asm.cmp_reg(Reg::X0, Reg::X1);
         self.asm.branch(found, BranchKind::Conditional(Cond::Eq));
         self.emit_gc_load_ptr(Reg::X2, 8); // x0 = next
@@ -11734,15 +11891,13 @@ impl<M: Machine> Emitter<M> {
             if *arity > 0 {
                 self.emit_append_literal(acc, "(");
                 let fields = payloads[tag].clone();
+                let raw = self.raw_variant(enum_index, tag, &fields);
                 for (position, field_ty) in fields.iter().copied().take(*arity).enumerate() {
                     if position > 0 {
                         self.emit_append_literal(acc, ", ");
                     }
                     self.load_slot(Reg::X0, value);
-                    self.emit_gc_load_ptr(Reg::X0, (position as u32 + 1) * 8);
-                    if is_boxed_scalar(field_ty) {
-                        self.emit_unbox_present(field_ty);
-                    }
+                    self.emit_present_field(raw, (position as u32 + 1) * 8, field_ty);
                     self.emit_value_to_str(field_ty, "rendering", span)?;
                     self.asm.mov_reg(Reg::X1, Reg::X0);
                     self.load_slot(Reg::X0, acc);
@@ -16212,7 +16367,10 @@ fn emit_with_collector<M: Machine + Default>(
             continue;
         }
         let image = image?;
-        if !found.wants_box.is_subset(&known.must_box) {
+        if !found.wants_box.is_subset(&known.must_box)
+            || !found.joined_products.is_subset(&known.traced_products)
+        {
+            known.traced_products.extend(found.joined_products);
             known.must_box.extend(found.wants_box);
         } else if let Some(image) = image {
             // The roots were numbered as they were the first time.
@@ -16336,6 +16494,7 @@ impl Mentions {
 struct Known {
     /// The `mutable` bindings that are captured by function values.
     must_box: HashSet<String>,
+    traced_products: HashSet<String>,
     /// The values that cannot be in parts (`generator_escape.rs`), to which an
     /// attempt adds itself.
     whole: Rc<RefCell<HashSet<Span>>>,
@@ -16351,6 +16510,7 @@ struct Known {
 struct Found {
     link_units: Vec<generator_object::Unit>,
     wants_box: HashSet<String>,
+    joined_products: HashSet<String>,
     roots_in_cells: Option<Vec<bool>>,
     roots: u32,
 }
@@ -16517,6 +16677,7 @@ fn emit_program_knowing<M: Machine + Default>(
         is_draft: !known.roots_are_known,
         assigned_by_functions: facts.assigned_by_functions.clone(),
         must_box: known.must_box.clone(),
+        traced_products: known.traced_products.clone(),
         whole: Rc::clone(&known.whole),
         owners: facts.owners.clone(),
         roots_in_cells: known.roots_in_cells.clone(),
@@ -16702,6 +16863,7 @@ fn emit_program_knowing<M: Machine + Default>(
         // Helper symbols are imports of the saved object. They have
         // definitions in the previously linked image already.
         found.wants_box = std::mem::take(&mut emitter.wants_box);
+        found.joined_products = std::mem::take(&mut emitter.joined_products);
         found.roots = emitter.roots;
         found.link_units = std::mem::take(&mut emitter.link_units);
         return Ok(Some(Vec::new()));
@@ -16803,6 +16965,7 @@ fn emit_program_knowing<M: Machine + Default>(
     }
 
     found.wants_box = std::mem::take(&mut emitter.wants_box);
+    found.joined_products = std::mem::take(&mut emitter.joined_products);
     found.roots = emitter.roots;
     if !known.roots_are_known {
         let phase = session.measure("native helpers", phase);

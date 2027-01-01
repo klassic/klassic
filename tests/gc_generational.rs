@@ -80,6 +80,50 @@ fn gc_stats(stderr: &str) -> std::collections::HashMap<String, u64> {
         .collect()
 }
 
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+#[test]
+fn literals_and_captureless_functions_do_not_allocate_in_the_loop() {
+    let source = write_source(
+        "static_values",
+        r#"
+def chosen(flag: Boolean): (Int) => Int = if (flag) (x: Int) => x + 1 else (x: Int) => x - 1
+def test(n: Int): Int = {
+  mutable sum = 0
+  mutable i = 0
+  while (i < n) {
+    val f = chosen(i % 2 == 0)
+    val s = if (i % 2 == 0) "abc" else "def"
+    sum += f(length(s))
+    i += 1
+  }
+  sum
+}
+println(test(1000))
+"#,
+    );
+    let binary = temp_path("static_values", if cfg!(windows) { "exe" } else { "bin" });
+    for flags in [
+        &["--gc=generational", "--gc-log", "--gc-verify"][..],
+        &["--gc=legacy", "--gc-stress"],
+    ] {
+        let built = build(flags, &source, &binary);
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(&binary).output().expect("run static values");
+        let _ = fs::remove_file(&binary);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stderr}");
+        assert_eq!(run.stdout, b"3000\n");
+        if flags.contains(&"--gc-log") {
+            assert_eq!(gc_stats(&stderr)["allocated_bytes"], 0, "{stderr}");
+        }
+    }
+    let _ = fs::remove_file(source);
+}
+
 #[allow(dead_code)]
 fn json_gc_summary(stderr: &str) -> std::collections::HashMap<&str, u64> {
     let fields = stderr
@@ -2159,8 +2203,8 @@ mod linux {
         use std::fmt::Write;
 
         const FIELDS: usize = 16_386;
-        // Too large to be kept in place of a reference, so every field
-        // refers to an object.
+        // Compare the same wide payload with and without a reference. Every
+        // Long in the traced layout must be boxed, including the final one.
         const VALUE: &str = "9000000000000000000L, ";
         let mut source = String::from("enum Wide { case Big(");
         for i in 0..FIELDS - 1 {
@@ -2178,19 +2222,33 @@ mod linux {
         );
         source.push_str(&"_, ".repeat(FIELDS - 1));
         source.push_str("last) => last })\n");
-        let run = build_and_run(
-            "wide_record",
-            &["--gc=generational", "--gc-log", "--gc-verify"],
-            &source,
-        );
-        let stderr = String::from_utf8_lossy(&run.stderr);
-        assert!(run.status.success(), "{stderr}");
-        assert_eq!(run.stdout, b"15480000\n9000000000000000099\n");
-        let stats = gc_stats(&stderr);
-        assert!(stats["old_objects"] > 0, "{stats:?}");
-        assert_eq!(stats["old_published"], stats["old_objects"], "{stats:?}");
-        assert!(stats["remset_flipped"] >= FIELDS as u64, "{stats:?}");
-        assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+        for traced in [false, true] {
+            let program = if traced {
+                source
+                    .replace("case Big(f0:", "case Big(label: String, f0:")
+                    .replace("val x = Big(", "val x = Big(\"tag\", ")
+                    .replace("case Big(_,", "case Big(_, _,")
+            } else {
+                source.clone()
+            };
+            let run = build_and_run(
+                "wide_record",
+                &["--gc=generational", "--gc-log", "--gc-verify"],
+                &program,
+            );
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{stderr}");
+            assert_eq!(run.stdout, b"15480000\n9000000000000000099\n");
+            let stats = gc_stats(&stderr);
+            assert!(stats["old_objects"] > 0, "{stats:?}");
+            assert_eq!(stats["old_published"], stats["old_objects"], "{stats:?}");
+            if traced {
+                assert!(stats["remset_flipped"] >= FIELDS as u64, "{stats:?}");
+            } else {
+                assert_eq!(stats["remset_flipped"], 0, "{stats:?}");
+            }
+            assert_eq!(stats["unmarked_copied"], 0, "{stats:?}");
+        }
     }
 
     #[test]

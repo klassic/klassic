@@ -3,7 +3,7 @@
 //! A lambda bound to a name or handed to a function is compiled where it is
 //! called and never exists at run time. One that ends up in a list, a record,
 //! a variable that changes or the result of an `if` does: it becomes an object
-//! `[boxed id][captured values...]`, and its type, `ValueType::Closure`, is the
+//! `[id (boxed only in legacy mode)][captured values...]`, and its type, `ValueType::Closure`, is the
 //! set of lambdas the value can be. A call compares the id and calls the
 //! lambda's body, compiled as an ordinary function whose first argument is the
 //! object. So no signature is needed, and a body is specialised per argument
@@ -484,6 +484,16 @@ impl<M: Machine> Emitter<M> {
         let id = self.closure_id(params, body, types, text);
         self.object_closures.push((id, Some(self.asm.code_end())));
         self.asm.mov_closure_id(id);
+        if captures.is_empty() && self.gc_gen.is_some() {
+            // Relocate the ID as usual when reusing a compiled function.
+            // The final ID indexes an immutable, word-aligned singleton.
+            let table = self.shared_cell(crate::machine::SharedCell::ClosureTable);
+            self.asm.lsl_imm(Reg::X0, Reg::X0, 3);
+            self.load_cell_address(Reg::X1, table);
+            self.asm.ldr_imm(Reg::X1, Reg::X1, 0);
+            self.asm.add_reg(Reg::X0, Reg::X1, Reg::X0);
+            return Ok(ValueType::Closure(self.types.closure_set(vec![id])));
+        }
         let mut parts = vec![self.push_part(ValueType::Int)];
         for Capture { name, ty, source } in captures {
             // What the slot of the object holds: a number, or a reference.
@@ -517,7 +527,7 @@ impl<M: Machine> Emitter<M> {
             }
             parts.push(self.push_part(kept));
         }
-        self.emit_object_of(&parts);
+        self.emit_header(&parts);
         Ok(ValueType::Closure(self.types.closure_set(vec![id])))
     }
 
@@ -551,12 +561,16 @@ impl<M: Machine> Emitter<M> {
         };
         let ty = self.closures[id].captures[at].1;
         self.expression(&crate::en_ident(SELF, value.span()))?;
-        self.emit_gc_load_ptr(Reg::X0, 8 * (at as u32 + 1));
         let boxed = self.is_shared_capture(name);
         let heap = is_heap_pointer(ty);
-        if !boxed && !heap {
-            self.emit_unbox_scalar(ty);
-        }
+        let kept = if boxed || heap {
+            ValueType::Ptr
+        } else if is_boxed_scalar(ty) {
+            ty
+        } else {
+            ValueType::Int
+        };
+        self.emit_load_field(Reg::X0, 8 * (at as u32 + 1), kept);
         let slot = self.store_scoped_value(boxed || heap);
         self.bind_local(name, ty, slot);
         if boxed {
@@ -956,8 +970,7 @@ impl<M: Machine> Emitter<M> {
             ("__handler", [value]) => return self.emit_handler(value).map(Some),
             (CLOSURE_ID, [value]) => {
                 self.expression(value)?;
-                self.emit_gc_load_ptr(Reg::X0, 0);
-                self.emit_unbox_scalar(ValueType::Int);
+                self.emit_header_word();
                 return Ok(Some(ValueType::Int));
             }
             _ => {}
@@ -966,8 +979,7 @@ impl<M: Machine> Emitter<M> {
             return Ok(None);
         };
         self.expression(value)?;
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_unbox_scalar(ValueType::Int);
+        self.emit_header_word();
         // Dispatch tests refer to the same link-local symbol as the
         // constructor. Both operands use the backend's fixed-width fixup.
         self.asm.mov_reg(Reg::X1, Reg::X0);
@@ -1193,8 +1205,7 @@ impl<M: Machine> Emitter<M> {
                 Some(entry) => entry,
                 None => *self.function_text_label.insert(self.asm.new_label()),
             };
-            self.emit_gc_load_ptr(Reg::X0, 0);
-            self.emit_unbox_scalar(ValueType::Int);
+            self.emit_header_word();
             self.asm.branch(entry, BranchKind::Link);
             self.emit_heap_string_copy();
             return;
@@ -1208,8 +1219,7 @@ impl<M: Machine> Emitter<M> {
             self.emit_interned_string(&first);
             return;
         }
-        self.emit_gc_load_ptr(Reg::X0, 0);
-        self.emit_unbox_scalar(ValueType::Int);
+        self.emit_header_word();
         let end = self.asm.new_label();
         self.asm.mov_reg(Reg::X1, Reg::X0);
         for (id, text) in texts {

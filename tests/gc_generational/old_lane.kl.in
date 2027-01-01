@@ -8,7 +8,8 @@ def size(links: Chain, sum: Int): Int = links match {
   case End => sum
   case Link(next) => size(next, sum + 1)
 }
-def unwrap(item: Held): String = item match { case Text(value) => value }
+// The objects under test must age on the heap. A literal alone lives in read-only data.
+def unwrap(item: Held): String = item match { case Text(value) => substring(value, 1, length(value)) }
 def unbox(box: Box): String = box match { case Boxed(link) => link }
 mutable holder = Boxed("")
 def churn(input: String, count: Int): Int = {
@@ -33,8 +34,8 @@ def churnAndRebox(input: String, count: Int): Int = {
   bytes
 }
 def age(seed: String): String = {
-  val keep = unwrap(Text("keep"))
-  val anchor = unwrap(Text("anchor"))
+  val keep = unwrap(Text("!keep"))
+  val anchor = unwrap(Text("!anchor"))
   holder = Boxed(keep)
   // Objects of the least size: both ends of a page meet the start of one,
   // whatever the order in which several threads promote them.
@@ -47,7 +48,7 @@ def age(seed: String): String = {
   println(size(filler, 0) + size(later, 0))
   anchor
 }
-val seed = unwrap(Text("@SEED@"))
+val seed = unwrap(Text("!@SEED@"))
 val wide = hold(age(seed))
 val retained = seed + seed
 mutable result = 0
