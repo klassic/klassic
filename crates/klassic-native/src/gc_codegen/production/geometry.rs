@@ -138,7 +138,6 @@ pub(super) struct Layout {
     pub(super) page_generations: u64,
     /// Per heap page, the Young allocation epoch last bound to it.
     pub(super) young_page_epochs: u64,
-    pub(super) starts: u64,
     pub(super) roots: u64,
     pub(super) roots_bytes: u64,
     pub(super) remset: u64,
@@ -268,12 +267,12 @@ impl HeapGeometry {
             max_large_payload: old_half - reserve_bytes - 4096,
             layout: Layout::EMPTY,
         };
-        geometry.layout = layout(&geometry, false);
+        geometry.layout = layout(&geometry, false, false);
         geometry
     }
 
-    pub(super) fn with_sample_buffers(mut self) -> Result<Self, String> {
-        self.layout = layout(&self, true);
+    pub(super) fn with_diagnostics(mut self, sampling: bool, verify: bool) -> Result<Self, String> {
+        self.layout = layout(&self, sampling, verify);
         self.check()?;
         Ok(self)
     }
@@ -314,11 +313,11 @@ impl HeapGeometry {
                 "the runtime block and exit report fit",
             ),
             (
-                l.pages < l.starts && l.starts < l.roots && l.roots < l.near,
+                l.pages < l.young_slots && l.young_slots < l.roots && l.roots < l.near,
                 "metadata regions are ordered",
             ),
             (
-                [l.starts, l.roots]
+                [l.young_slots, l.roots]
                     .iter()
                     .all(|offset| offset.is_multiple_of(8)),
                 "metadata regions are word aligned",
@@ -368,7 +367,6 @@ impl Layout {
         young_slots: 0,
         page_generations: 0,
         young_page_epochs: 0,
-        starts: 0,
         roots: 0,
         roots_bytes: 0,
         remset: 0,
@@ -402,12 +400,11 @@ impl Layout {
     };
 }
 
-fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
+fn layout(g: &HeapGeometry, sampling: bool, verify: bool) -> Layout {
     let heap_pages = g.pages + g.old_pages;
     let pages = round_up(stats::SNAPSHOT_END as u64, 4096);
     let young_slots = pages + heap_pages * size_of::<AllocationPage>() as u64;
-    let starts = young_slots + g.pages * 8;
-    let roots = round_up(starts + g.pages * STARTS_WORDS * 8, 64);
+    let roots = round_up(young_slots + g.pages * 8, 64);
     let roots_bytes = size_of::<RootStorage>() as u64
         + ROOT_CELLS * size_of::<RootCell>() as u64
         + JOURNAL_ENTRIES * size_of::<RootChange>() as u64;
@@ -425,10 +422,9 @@ fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
     let pin_counts = reloc_members + heap_pages * 8;
     let object_starts = round_up(pin_counts + heap_pages * 8, 64);
     let reloc_starts = object_starts + g.object_start_words * 8;
-    let verify_starts = reloc_starts + g.object_start_words * 8;
     // The per-page arrays a larger heap no longer fits in the runtime block
     // follow the bitmaps (zero bytes at the default geometry).
-    let mut spill = verify_starts + g.object_start_words * 8;
+    let mut spill = reloc_starts + g.object_start_words * 8;
     let mut place = |count: u64, runtime: u64, field: usize| {
         if count <= runtime {
             field
@@ -465,11 +461,14 @@ fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
     let park_samples = pause_samples + PAUSE_SAMPLE_CAPACITY * sample_bytes;
     let stall_samples = park_samples + PARK_SAMPLE_CAPACITY * sample_bytes;
     let cycle_events = round_up(stall_samples + STALL_SAMPLE_CAPACITY * sample_bytes, 4096);
-    let near = round_up(
+    // Keep optional verification scratch after the fixed metadata, so
+    // toggling it leaves all offsets used by ordinary allocation unchanged.
+    let verify_starts = round_up(
         cycle_events + super::cycle_log::CAPACITY * super::cycle_log::BYTES,
         4096,
     );
-    let remset = near;
+    let near = verify_starts + if verify { g.object_start_words * 8 } else { 0 };
+    let remset = round_up(near, 4096);
     let remset2 = round_up(remset + g.remset_entries * 8, 4096);
     let mstack = round_up(remset2 + g.remset_entries * 8, 4096);
     let total = round_up(mstack + g.mstack_entries * 8, 4096);
@@ -478,7 +477,6 @@ fn layout(g: &HeapGeometry, sampling: bool) -> Layout {
         young_slots,
         page_generations,
         young_page_epochs,
-        starts,
         roots,
         roots_bytes,
         remset,
@@ -539,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             g.layout.page_generations,
-            round_up(g.layout.verify_starts + g.object_start_words * 8, 8)
+            round_up(g.layout.reloc_starts + g.object_start_words * 8, 8)
         );
         assert_eq!(
             g.layout.pause_samples,
@@ -551,9 +549,33 @@ mod tests {
     }
 
     #[test]
+    fn only_verification_reserves_a_second_start_bitmap() {
+        for limit in [MIN_HARD_MAX, 192 * MIB, 4096 * MIB, MAX_HARD_MAX] {
+            for sampling in [false, true] {
+                let g = HeapGeometry::new(limit)
+                    .unwrap()
+                    .with_diagnostics(sampling, false)
+                    .unwrap();
+                let normal = g.layout;
+                let checked = g.with_diagnostics(sampling, true).unwrap().layout;
+                assert_eq!(normal.near, normal.verify_starts);
+                assert_eq!(checked.verify_starts, normal.verify_starts);
+                assert_eq!(checked.near - normal.near, g.object_start_words * 8);
+                assert_eq!(normal.roots, round_up(normal.young_slots + g.pages * 8, 64));
+                assert_eq!(
+                    normal.old_inbound_epochs - normal.old_inbound_rows,
+                    (g.pages + g.old_pages) * old_inbound::ROW_BYTES
+                );
+                assert!(checked.remset >= checked.near);
+                assert!(checked.remset.is_multiple_of(4096));
+            }
+        }
+    }
+
+    #[test]
     fn only_tracing_reserves_pause_park_and_stall_buffers() {
         let normal = HeapGeometry::new(MAX_HARD_MAX).unwrap();
-        let sampled = normal.with_sample_buffers().unwrap();
+        let sampled = normal.with_diagnostics(true, false).unwrap();
         assert_eq!(normal.layout.pause_samples, normal.layout.cycle_events);
         assert_eq!(
             sampled.layout.cycle_events - sampled.layout.pause_samples,
@@ -605,7 +627,7 @@ mod tests {
             hard_max += 37 * MIB;
         }
         let g = HeapGeometry::new(MAX_HARD_MAX).unwrap();
-        assert!(g.layout.young_scan_top as u64 > g.layout.verify_starts);
+        assert!(g.layout.young_scan_top as u64 > g.layout.reloc_starts);
         assert!(g.layout.young_dirty > g.layout.young_scan_top);
         assert!(g.layout.remset_page_moved > g.layout.young_dirty);
     }
