@@ -103,6 +103,39 @@ One that others download needs a signature with a Developer ID and notarization
 by Apple, or they have to allow it in the system settings. On Linux, a menu entry
 is a `.desktop` file, which the package of the program brings along.
 
+### Windows file properties
+
+For the **Details** tab in Explorer, pass a UTF-8 JSON file to a Windows build.
+This works on any build host, with or without a console.
+
+```bash
+klassic build --target x86_64-pc-windows-msvc --version-info setup.json --icon notes.png setup.kl -o Setup.exe
+```
+
+For example, `setup.json` could contain
+
+```json
+{
+  "FileDescription": "Notes インストーラー",
+  "CompanyName": "Example",
+  "ProductName": "Notes",
+  "OriginalFilename": "Setup.exe",
+  "FileVersionNumber": "1.2.0.34",
+  "ProductVersionNumber": "1.2.0.0",
+  "FileVersion": "1.2 preview 34",
+  "ProductVersion": "1.2 preview"
+}
+```
+
+All entries are optional strings. The two `Number` fields set the fixed
+versions. Each takes four decimal components from 0 to 65535 and defaults
+to `0.0.0.0`. The two display versions default to those numbers.
+`Comments`, `InternalName`, `LegalCopyright` and `LegalTrademarks` are
+also accepted. Avoid duplicate keys, NUL characters and version resources
+larger than 65535 bytes. Invalid metadata fails the build before replacing
+the executable. This embeds `VERSIONINFO` alongside the manifest, icon
+and embedded files. Signing the resulting file is a separate step.
+
 ## WebAssembly preview
 
 The compiler can also write a WebAssembly module. The preview shares the

@@ -104,12 +104,10 @@ impl ExecutionConfig {
 
 /// What `build` makes of a program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum ProgramKind {
-    /// One that is started in a terminal.
-    #[default]
-    Console,
-    /// `--windowed`: one with windows, perhaps with the picture of its icon.
-    Windowed { icon: Option<PathBuf> },
+pub struct ProgramKind {
+    pub windowed: bool,
+    pub icon: Option<PathBuf>,
+    pub version_info: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -858,11 +856,13 @@ fn parse_build(
     let mut input = None;
     let mut output = None;
     let mut icon = None;
+    let mut version_info = None;
     let mut windowed = false;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         let earlier = match argument.as_str() {
             "-o" => output.replace(PathBuf::from(rest.next()?)),
+            "--version-info" => version_info.replace(PathBuf::from(rest.next()?)),
             "--icon" => icon.replace(PathBuf::from(rest.next()?)),
             "--windowed" => {
                 windowed = true;
@@ -876,12 +876,12 @@ fn parse_build(
             return None;
         }
     }
-    let kind = if windowed || icon.is_some() {
-        ProgramKind::Windowed { icon }
-    } else {
-        ProgramKind::Console
+    let kind = ProgramKind {
+        windowed: windowed || icon.is_some(),
+        icon,
+        version_info,
     };
-    if emit_module && (input.is_none() || !matches!(kind, ProgramKind::Console)) {
+    if emit_module && (input.is_none() || kind != ProgramKind::default()) {
         return None;
     }
     Some(match input {
@@ -948,7 +948,7 @@ pub fn usage() -> String {
         "Usage: klassic [--deny-warnings] [--deny-trust] [--warn-trust] [--target <target>] \
          (-f <fileName> [<args>...] | -e <expression> [-- <args>...] | \
          run <fileName> [<args>...] | <fileName> [<args>...] | \
-         serve [file.kl] | clean | build --emit-module [--jobs N] <file.kl>... | build [--emit-module] [--module-dir <directory>] [--session] [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [<fileName>] [-o <output>] | run [-- <args>...] | \
+         serve [file.kl] | clean | build --emit-module [--jobs N] <file.kl>... | build [--emit-module] [--module-dir <directory>] [--session] [--jobs N] [--timings] [--explain-rebuild] [--no-cache] [--windowed] [--icon <picture>] [--version-info <file.json>] [<fileName>] [-o <output>] | run [-- <args>...] | \
          debug [--with gdb|lldb] <fileName> [<args>...] | \
          profile [--stacks <file>] [--stacks-memory <file>] <fileName> [<args>...] | \
          check [--fix] [--json] <path>... | test [--name <text>] [--coverage] [--min-coverage <percent>] [--json] [<path>...] | \
@@ -989,6 +989,7 @@ for the detected host (or for an explicit --target), written directly by \
 klassic with no external compiler, assembler, or linker; with --windowed it is an application \
 without a console: on Windows no console window opens, on macOS <output>.app is a bundle; --icon \
 gives it the square <picture>, a PNG or ICO file, as its icon\n\
+--version-info <file.json> embeds Windows version details for a Windows executable\n\
        debug <fileName>   : run <fileName> with <args> in gdb or lldb, whichever is here, with \
 its values shown as Klassic writes them; debug --script names the file that \
 teaches them to a debugger that is started in another way\n\

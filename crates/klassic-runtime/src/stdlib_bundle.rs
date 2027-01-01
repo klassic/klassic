@@ -290,6 +290,7 @@ const STD_MAP_SOURCE: &str = include_str!("../../../stdlib/std/map.kl");
 const STD_ARRAY_SOURCE: &str = include_str!("../../../stdlib/std/array.kl");
 const STD_SORTING_SOURCE: &str = include_str!("../../../stdlib/std/sorting.kl");
 const STD_BYTES_SOURCE: &str = include_str!("../../../stdlib/std/bytes.kl");
+const STD_CP932_DATA_SOURCE: &str = include_str!("../../../stdlib/std/cp932_data.kl");
 const STD_ENCODING_SOURCE: &str = include_str!("../../../stdlib/std/encoding.kl");
 const STD_HASH_SOURCE: &str = include_str!("../../../stdlib/std/hash.kl");
 const STD_REGEX_SOURCE: &str = include_str!("../../../stdlib/std/regex.kl");
@@ -642,6 +643,11 @@ pub const STDLIB_MODULES: &[EmbeddedModule] = &[
         path: "std.bytes",
         diagnostic_name: "<stdlib std.bytes>",
         source: STD_BYTES_SOURCE,
+    },
+    EmbeddedModule {
+        path: "std.cp932_data",
+        diagnostic_name: "<stdlib std.cp932_data>",
+        source: STD_CP932_DATA_SOURCE,
     },
     EmbeddedModule {
         path: "std.encoding",

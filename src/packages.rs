@@ -319,11 +319,10 @@ pub fn main_program(directory: &Path) -> Result<MainProgram, String> {
         source: root.join(main),
         project_files: project_files(root).collect(),
         executable: root.join("build").join(name),
-        kind: match (&project.manifest.icon, project.manifest.windowed) {
-            (None, false) => ProgramKind::Console,
-            (icon, _) => ProgramKind::Windowed {
-                icon: icon.as_ref().map(|icon| root.join(icon)),
-            },
+        kind: ProgramKind {
+            windowed: project.manifest.windowed || project.manifest.icon.is_some(),
+            icon: project.manifest.icon.as_ref().map(|icon| root.join(icon)),
+            version_info: None,
         },
     })
 }

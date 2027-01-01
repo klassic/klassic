@@ -1,0 +1,13 @@
+あ
+[130, 160]
+日本語ｶﾅ髙①～
+93fa967b8ceab6c5eee087408160
+0080a0fdfefff040f9fc
+81be875481ca
+[]
+Err(invalid CP932 sequence at byte offset 3)
+Err(invalid CP932 sequence at byte offset 0)
+Err(invalid CP932 sequence at byte offset 1)
+Err(cannot encode CP932 character at index 2 (UTF-8 byte offset 4))
+Err(cannot encode CP932 character at index 0 (UTF-8 byte offset 0))
+Err(invalid UTF-8 input at byte offset 1)

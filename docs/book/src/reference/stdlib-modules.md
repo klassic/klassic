@@ -785,6 +785,20 @@ val text  = stdinAll()        // stdin contents
 if(isEmpty(files)) exitWith(1)
 ```
 
+For incremental input on native targets, keep one `val input = stdinReader()`
+per process. The reader buffers up to 16 KiB from the same stream as
+`StandardInput#all()`. Switching to other readers or batch calls can skip
+buffered bytes.
+
+- `input.readLine(maxBytes = 1048576)` returns `Some(text)` for each UTF-8
+  line, including `Some("")` for an empty line. It removes LF or CRLF,
+  returns a final unterminated line and then returns `None`. The byte limit
+  excludes the line ending and can be zero. Invalid UTF-8 and oversized lines
+  fail after consuming the line. Use `attempt` from `std.result` to continue.
+- `input.readSome(maxBytes = 16384)` returns `Array<Byte>` with up to the
+  positive limit, empty only at EOF. It waits for available bytes and can
+  split a UTF-8 character. Both operations consume the same buffer in order.
+
 `startProcess(program, arguments, joinErrors = false)` starts a program and goes
 on beside it, where `Process#run` waits for its end. It fails if the program
 cannot be started. What the program writes to its error stream goes where this
@@ -1088,6 +1102,30 @@ println(toHex("Hi".toBytes()))              // 4869
 println(toBase64("Hello".toBytes()))        // SGVsbG8=
 println(fromBase64("SGVsbG8=").toText())    // Hello
 ```
+
+`fromShiftJis(bytes)` and `toShiftJis(text)` use the same strict Windows
+CP932 mapping on every host. The bundled table comes from the Python
+`cp932` decoder and includes half-width kana, NEC and IBM extensions,
+and user-defined characters.
+
+```kl
+import std.encoding.{fromShiftJis, toShiftJis}
+
+println(fromShiftJis(Array#fromList([130B, 160B]))) // あ
+println(toShiftJis("あ"))                          // [130, 160]
+```
+
+Invalid or truncated sequences report the zero-based offset of the first
+byte of the sequence. Encoding reports the character index and the UTF-8
+byte offset, both zero-based. Convert the whole text before opening a file
+for writing. Use `attempt` to handle errors without writing partial output.
+
+Encoding accepts only characters that decode back to the same Unicode
+value. For example, `81 60` maps to `～` (U+FF5E). The similar `〜`
+(U+301C) fails to encode. When multiple byte sequences decode to the
+same character, encoding uses the lowest one. Both `87 9C` and `81 BE`
+decode to `∪`, which encodes as `81 BE`. Keep the original bytes if exact
+byte preservation matters.
 
 ## std.hash
 

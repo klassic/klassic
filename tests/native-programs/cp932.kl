@@ -1,0 +1,17 @@
+import std.encoding.{fromShiftJis, toShiftJis, fromHex, toHex}
+import std.result.{attempt}
+import std.bytes.{rawText}
+
+println(fromShiftJis(Array#fromList([130B, 160B])))
+println(toShiftJis("あ"))
+println(fromShiftJis(fromHex("93fa967b8ceab6c5eee087408160")))
+println(toHex(toShiftJis("日本語ｶﾅ髙①～")))
+println(toHex(toShiftJis(fromShiftJis(fromHex("0080a0fdfefff040f9fc")))))
+println(toHex(toShiftJis(fromShiftJis(fromHex("879cfa4afa54")))))
+println(toShiftJis(fromShiftJis(Array#empty())))
+println(attempt(() => fromShiftJis(fromHex("4182a082"))))
+println(attempt(() => fromShiftJis(fromHex("827f"))))
+println(attempt(() => fromShiftJis(fromHex("4181ad"))))
+println(attempt(() => toShiftJis("aあ🙂")))
+println(attempt(() => toShiftJis("〜")))
+println(attempt(() => toShiftJis(rawText(fromHex("41c080")))))

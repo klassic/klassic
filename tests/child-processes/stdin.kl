@@ -1,0 +1,15 @@
+import std.process.{stdinReader}
+import std.result.{attempt}
+import std.encoding.{toHex}
+
+val input = stdinReader()
+println(input.readLine())
+println(input.readLine(0))
+println(toHex(input.readSome(1)))
+println(input.readLine(3))
+println(attempt(() => input.readLine()).isErr())
+println(attempt(() => input.readLine(2)).isErr())
+println(input.readLine(2))
+println(input.readLine())
+println(input.readLine())
+println(input.readSome().size())
