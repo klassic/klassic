@@ -214,10 +214,10 @@ def randomPoisson(g: Generator, mean: Double): Long = {
   0L
 }
 
-def randomSample(g: Generator, xs: List<'a>, count: Int): List<'a> = {
+def randomSample<A>(g: Generator, xs: List<A>, count: Int): List<A> = {
   if(count < 0 || count > size(xs)) __fail("#{count} of #{size(xs)} values cannot be chosen")
   val all = Array#fromList(xs)
-  val chosen: Array<'a> = Array#empty()
+  val chosen: Array<A> = Array#empty()
   mutable i = 0
   while(i < count) {
     val other = i + int(randomBelow(g, uint64(all.size() - i)))
@@ -262,14 +262,14 @@ export extension (this: Generator) {
   def poisson(mean: Double): Long =
     if(!(mean >= 0.0 && mean <= 1.0e9)) __fail("#{mean} is not between 0 and 1000000000") else randomPoisson(this, mean)
 
-  def oneOf(choices: List<'a>): 'a = {
+  def oneOf<A>(choices: List<A>): A = {
     if(isEmpty(choices)) __fail("there is nothing to choose from")
     choices[int(randomBelow(this, uint64(size(choices))))]
   }
 
   // One of the values, each as likely as the number behind it says: `[("a", 3.0),
   // ("b", 1.0)]` gives "a" three times as often as "b".
-  def weighted(choices: List<('a, Double)>): 'a = {
+  def weighted<A>(choices: List<(A, Double)>): A = {
     mutable sum = 0.0
     foreach((_, weight) in choices) {
       if(!(weight >= 0.0)) __fail("#{weight} is not a weight")
@@ -290,10 +290,10 @@ export extension (this: Generator) {
   }
 
   // The values in another order, each order as likely as any other.
-  def shuffle(xs: List<'a>): List<'a> = randomSample(this, xs, size(xs))
+  def shuffle<A>(xs: List<A>): List<A> = randomSample(this, xs, size(xs))
 
   // `count` of the values, none of them twice, in any order.
-  def sample(xs: List<'a>, count: Int): List<'a> = randomSample(this, xs, count)
+  def sample<A>(xs: List<A>, count: Int): List<A> = randomSample(this, xs, count)
 
   // Another generator whose values have nothing to do with those of this one.
   def fork(): Generator = randomSpread(randomBits(this))

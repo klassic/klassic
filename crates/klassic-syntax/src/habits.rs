@@ -36,12 +36,12 @@ const BEGINNINGS: &[(&[&str], &str)] = &[
     ),
     (
         &["trait", "interface", "protocol"],
-        "what types have in common is declared by `typeclass Show<a> where { show: (a) => String }`",
+        "what types have in common is declared by `typeclass Show<A> { def show(value: A): String }`",
     ),
     (
         &["impl"],
         "methods are added by `extension (this: Point) { def ... }`, an instance of a type \
-         class by `instance Show<Int> where { def show(x) = ... }`",
+         class by `instance Show<Int> { def show(value: Int): String = ... }`",
     ),
     (
         &["type", "typealias", "typedef", "newtype"],

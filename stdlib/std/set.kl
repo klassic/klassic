@@ -4,23 +4,23 @@ module std.set
 
 // Reverse a list with only the global `cons` / `foldLeft` builtins,
 // so the fold-builder below keeps insertion order.
-def setReverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
+def setReverse<A>(xs: List<A>): List<A> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
 export {
   // setMap — apply f to every element and collect results into a new Set.
-  def setMap(s: Set<'a>, f: ('a) => 'b): Set<'b> =
+  def setMap<A, B>(s: Set<A>, f: (A) => B): Set<B> =
     Set#fromList(setReverse(foldLeft(Set#toList(s))([])((acc, x) => cons(f(x))(acc))))
 
   // setFilter — keep only elements that satisfy predicate p.
-  def setFilter(s: Set<'a>, p: ('a) => Boolean): Set<'a> =
+  def setFilter<A>(s: Set<A>, p: (A) => Boolean): Set<A> =
     Set#fromList(setReverse(foldLeft(Set#toList(s))([])((acc, x) => if(p(x)) cons(x)(acc) else acc)))
 
   // setFold — fold over all elements of the set.
   // f takes (acc, element) as two separate arguments.
-  def setFold(s: Set<'a>, init: 'b, f: ('b, 'a) => 'b): 'b = foldLeft(Set#toList(s))(init)(f)
+  def setFold<A, B>(s: Set<A>, init: B, f: (B, A) => B): B = foldLeft(Set#toList(s))(init)(f)
 }
 
-export extension <a>(this: Set<a>) {
+export extension<A>(this: Set<A>) {
   def foreach(f) = { foreach(x in this) f(x) }
   def map(f) = setMap(this, f)
   def filter(p) = setFilter(this, p)

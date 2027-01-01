@@ -388,7 +388,7 @@ export {
     }
   }
 
-  instance Disposable<Surface> where {
+  instance Disposable<Surface> {
     def dispose(value: Surface): Unit = disposeSurface(value)
   }
   extension (this: Surface) {

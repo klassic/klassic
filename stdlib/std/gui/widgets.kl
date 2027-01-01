@@ -1034,7 +1034,7 @@ export {
 // Compute `work()` on another thread while the program goes on, then call `done`
 // with the value, unless the window has been closed. `work` cannot use widgets.
 // An error in it is one of the handler.
-export def inBackground(window: Widget, work: () => 'a, done: ('a) => Unit): Unit = {
+export def inBackground<A>(window: Widget, work: () => A, done: (A) => Unit): Unit = {
   val running = task(work)
   val timers: Array<Widget> = Array#empty()
   timers.push(every(window, 15, () => {

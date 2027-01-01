@@ -1,39 +1,39 @@
 // Full Type Class Example with Dictionary Passing
 
 // Define Show type class
-typeclass Show<'a> where {
-  show: ('a) => String
+typeclass Show<A> {
+  def show(value: A): String
 }
 
 // Define Eq type class
-typeclass Eq<'a> where {
-  equals: ('a, 'a) => Boolean
-  notEquals: ('a, 'a) => Boolean
+typeclass Eq<A> {
+  def equals(left: A, right: A): Boolean
+  def notEquals(left: A, right: A): Boolean
 }
 
 // Instance of Show for Int
-instance Show<Int> where {
+instance Show<Int> {
   def show(x: Int): String = "Int(" + x + ")"
 }
 
 // Instance of Show for String
-instance Show<String> where {
+instance Show<String> {
   def show(x: String): String = "\"" + x + "\""
 }
 
 // Instance of Eq for Int
-instance Eq<Int> where {
+instance Eq<Int> {
   def equals(x: Int, y: Int): Boolean = x == y
   def notEquals(x: Int, y: Int): Boolean = !(x == y)
 }
 
 // Generic function using type class constraint
-def display<'a>(x: 'a): String where Show<'a> = {
+def display<A, using Show<A>>(x: A): String = {
   show(x)
 }
 
 // Function using multiple constraints
-def showEqual<'a>(x: 'a, y: 'a): String where Show<'a>, Eq<'a> = {
+def showEqual<A, using Show<A>, Eq<A>>(x: A, y: A): String = {
   if(equals(x, y)) {
     show(x) + " equals " + show(y)
   } else {

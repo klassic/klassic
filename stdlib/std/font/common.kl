@@ -28,7 +28,7 @@ export {
   }
 }
 
-def fontMemory(bytes: Long, work: (Long) => 'a): 'a = {
+def fontMemory<A>(bytes: Long, work: (Long) => A): A = {
   val memory = __net("allocate", bytes)
   if(memory <= 0L) __fail("textOutline: out of memory")
   work(memory) finally {

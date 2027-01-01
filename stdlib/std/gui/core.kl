@@ -681,7 +681,7 @@ def guiTakeOut(numbers: Array<Int>, wanted: Int): Unit = {
 }
 
 // Remove all entries of a widget without changing the order of the others.
-def guiDiscard<a>(entries: Array<a>, gone: (a) => Boolean): Unit = {
+def guiDiscard<A>(entries: Array<A>, gone: (A) => Boolean): Unit = {
   mutable into = 0
   mutable at = 0
   while(at < entries.size()) {

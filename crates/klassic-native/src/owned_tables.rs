@@ -50,6 +50,7 @@ fn update(expr: &Expr) -> Option<(&str, &str, &[Expr], Span)> {
         return None;
     };
     let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,

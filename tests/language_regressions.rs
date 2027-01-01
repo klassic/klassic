@@ -532,7 +532,9 @@ fn the_most_specific_instance_is_meant() {
                      instance S<(Int, 'a)> where { def show(x: (Int, 'a)): String = \"l\" }\n\
                      instance S<('a, Int)> where { def show(x: ('a, Int)): String = \"r\" }\n\
                      show((1, 2))",
-            expect: Expect::Error(":4:1: missing instance for S<(Int, Int)>"),
+            expect: Expect::Error(
+                ":4:1: ambiguous instances of S: S<('a, Int)>, S<(Int, 'a)>. No single instance is more specific than all the others",
+            ),
             ..Case::DEFAULT
         },
         // The method is called for lists of anything.
@@ -608,7 +610,7 @@ fn functions_that_call_each_other_keep_to_their_signatures() {
                      def g<a>(x: a, n: Int): String = f(x, n - 1)\n\
                      f(1, 2)",
             expect: Expect::Error(
-                ":2:1: the body of `f` needs `Show<a>`, which its `where` clause does not say",
+                ":2:1: the body of `f` needs `Show<a>`, which its `using` clause does not say",
             ),
             ..Case::DEFAULT
         },
@@ -2851,7 +2853,7 @@ fn mistakes_are_found_wherever_they_are() {
         ),
         (
             format!("{two}println(zero())"),
-            ":4:9: nothing here says which instance of `Z` is meant; \
+            ":4:9: nothing here says which instance of `Z` is meant (ambiguous: Z<Int>, Z<String>); \
              give the value a type, as in `val x: T = ...`",
         ),
         (
@@ -2871,7 +2873,7 @@ fn mistakes_are_found_wherever_they_are() {
                 "{class}instance S<List<'a>> where {{ \
                  def sh(x: List<'a>): String = sh(head(x)) }}"
             ),
-            ":3:60: this needs a `S<'a>`; add it to the `where` of the instance",
+            ":3:60: this needs a `S<'a>`; add `using S<'a>` after the type parameters of the instance",
         ),
         // A parameter without a type that `foreach` walks.
         (

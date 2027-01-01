@@ -184,6 +184,7 @@ impl Adder<'_> {
             span: self.place(),
         };
         Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(callee),
             arguments,
             span: self.place(),

@@ -204,6 +204,7 @@ fn with_declarations<'a>(expressions: &[Expr], scope: &'a Scope<'a>) -> Scope<'a
 fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
     let (signature, arguments, defaults, span) = match expr {
         Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,
@@ -248,6 +249,7 @@ fn arrange_call(expr: &mut Expr, scope: &Scope<'_>) -> Result<(), Diagnostic> {
         &sources,
         span.end.saturating_sub(scope.base),
         |position| Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(Expr::Identifier {
                 name: defaults[position - first_default].clone(),
                 span,

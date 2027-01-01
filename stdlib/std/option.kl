@@ -8,7 +8,7 @@ module std.option
 // helper functions and extension methods.
 
 export {
-  def some(value: 'a): Option<'a> = Some(value)
+  def some<A>(value: A): Option<A> = Some(value)
 
   // `none` is a value, not a function: the nullary `None` constructor
   // generalizes to a polymorphic `Option<a>`, so callers write `none`
@@ -17,32 +17,32 @@ export {
   // payload.
   val none: Option<'a> = None
 
-  def isSome(o: Option<'a>): Boolean = o match {
+  def isSome<A>(o: Option<A>): Boolean = o match {
     case Some(v) => true
     case None => false
   }
 
-  def isNone(o: Option<'a>): Boolean = o match {
+  def isNone<A>(o: Option<A>): Boolean = o match {
     case Some(v) => false
     case None => true
   }
 
-  def getOrElse(o: Option<'a>, fallback: 'a): 'a = o match {
+  def getOrElse<A>(o: Option<A>, fallback: A): A = o match {
     case Some(v) => v
     case None => fallback
   }
 
-  def map(o: Option<'a>, f: ('a) => 'b): Option<'b> = o match {
+  def map<A, B>(o: Option<A>, f: (A) => B): Option<B> = o match {
     case Some(v) => Some(f(v))
     case None => None
   }
 
-  def flatMap(o: Option<'a>, f: ('a) => Option<'b>): Option<'b> = o match {
+  def flatMap<A, B>(o: Option<A>, f: (A) => Option<B>): Option<B> = o match {
     case Some(v) => f(v)
     case None => None
   }
 
-  def orElse(o: Option<'a>, alternative: Option<'a>): Option<'a> = o match {
+  def orElse<A>(o: Option<A>, alternative: Option<A>): Option<A> = o match {
     case Some(v) => Some(v)
     case None => alternative
   }
@@ -50,38 +50,38 @@ export {
   // filter(o, p): Some(v) if o is Some(v) and p(v), else None
   // (free name suffixed to avoid colliding with std.list.filter when
   // both are imported and inlined into one native type scope.)
-  def filter(o: Option<'a>, p: ('a) => Boolean): Option<'a> = o match {
+  def filter<A>(o: Option<A>, p: (A) => Boolean): Option<A> = o match {
     case Some(v) => if(p(v)) Some(v) else None
     case None => None
   }
 
   // toList(o): [v] if o is Some(v), [] if None
-  def toList(o: Option<'a>): List<'a> = o match {
+  def toList<A>(o: Option<A>): List<A> = o match {
     case Some(v) => [v]
     case None => []
   }
 
   // fold(o, ifNone, f): ifNone if None, f(v) if Some(v)
   // (suffixed; std.map also has a free `fold`.)
-  def fold(o: Option<'a>, ifNone: 'b, f: ('a) => 'b): 'b = o match {
+  def fold<A, B>(o: Option<A>, ifNone: B, f: (A) => B): B = o match {
     case Some(v) => f(v)
     case None => ifNone
   }
 
   // ifPresent(o, f): runs f(v) if Some(v), unit if None
-  def ifPresent(o: Option<'a>, f: ('a) => Unit): Unit = o match {
+  def ifPresent<A>(o: Option<A>, f: (A) => Unit): Unit = o match {
     case Some(v) => { f(v); () }
     case None => ()
   }
 
   // contains(o, x): Some(v) -> v == x, None -> false.
-  def contains(o: Option<'a>, x: 'a): Boolean = o match {
+  def contains<A>(o: Option<A>, x: A): Boolean = o match {
     case Some(v) => v == x
     case None => false
   }
 
   // exists(o, p): Some(v) -> p(v), None -> false.
-  def exists(o: Option<'a>, p: ('a) => Boolean): Boolean = o match {
+  def exists<A>(o: Option<A>, p: (A) => Boolean): Boolean = o match {
     case Some(v) => p(v)
     case None => false
   }
@@ -90,7 +90,7 @@ export {
 // Method-style access. `opt.isSome()` and friends delegate to the
 // function-style helpers above; users can pick whichever reads
 // better at the call site.
-export extension <a>(this: Option<a>) {
+export extension<A>(this: Option<A>) {
   def isSome() = this match {
     case Some(v) => true
     case None => false

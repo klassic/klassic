@@ -198,14 +198,14 @@ fn tools_look_things_up() {
     );
     has(
         &client.good("docs", "\"topic\":\"std.map\""),
-        "def get(key) // (k) => v?",
+        "def get(key) // (Key) => Value?",
     );
     has(
         &client.good("docs", "\"topic\":\"builtins\""),
         "def println(value: 'a): Unit  // ",
     );
     let found = client.good("docs", "\"search\":\"sort by\"");
-    has(&found, "\"text\":\"std.list: def sortBy(");
+    has(&found, "\"text\":\"std.list: def sortBy<A, Key>(");
     has(
         &client.bad("docs", "\"topic\":\"std.nothing\""),
         "there is no `std.nothing`",

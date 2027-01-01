@@ -1,0 +1,64 @@
+typeclass Convert<A, B> {
+  def convert(x: A): B
+}
+instance Convert<Int, String> {
+  def convert(x: Int): String = "yes"
+}
+instance Convert<Int, Double> {
+  def convert(x: Int): Double = 2.0
+}
+extension<A>(this: List<A>) {
+  def convertAll<B, using Convert<A, B>>(): List<B> = this.map((x) => convert(x))
+}
+val ys: List<String> = [1, 2].convertAll()
+println(ys)
+
+typeclass Show<A> {
+  def show(x: A): String
+}
+instance<A> Show<List<A>> {
+  def show(x: List<A>): String = "any"
+}
+instance Show<List<Byte>> {
+  def show(x: List<Byte>): String = "byte"
+}
+def use<A, using Show<A>>(x: A): String = show(x)
+println(use([100B]))
+
+typeclass Unpack<C> {
+  type Item
+  def unpack(x: C): Item
+}
+instance<A> Unpack<List<A>> {
+  type Item = A
+  def unpack(x: List<A>): A = head(x)
+}
+def first<C, using Unpack<C>>(xs: C): Unpack<C>.Item = unpack(xs)
+println(first([42]))
+
+typeclass Inspect<F> {
+  def describe<T, using Show<T>>(values: F<T>): String
+}
+instance Inspect<List> {
+  def describe<A, using Show<A>>(values: List<A>): String = show(head(values))
+}
+println(describe([[100B]]))
+
+typeclass Mul<Left, Right> {
+  type Output
+  def mul(left: Left, right: Right): Output
+}
+
+instance Mul<Int, Int> {
+  type Output = Int
+  def mul(left: Int, right: Int): Int = left * right
+}
+
+def square<A, using Mul<A, A, Output = A>>(x: A): A = mul(x, x)
+
+typeclass Numeric<A, using Mul<A, A, Output = A>> {}
+instance Numeric<Int> {}
+
+def viaNumeric<A, using Numeric<A>>(x: A): A = mul(x, x)
+println(square(5))
+println(viaNumeric(6))

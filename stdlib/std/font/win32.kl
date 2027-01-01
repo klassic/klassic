@@ -17,7 +17,7 @@ extern "gdi32.dll" def fontEnd(dc: Long): Int = "EndPath"
 extern "gdi32.dll" def fontDraw(dc: Long, x: Int, y: Int, text: Long, count: Int): Int = "TextOutW"
 extern "gdi32.dll" def fontPath(dc: Long, points: Long, tags: Long, count: Int): Int = "GetPath"
 
-def fontWide(text: String, work: (Long, Int) => 'a): 'a = {
+def fontWide<A>(text: String, work: (Long, Int) => A): A = {
   val space = String#byteLength(text) + 1
   fontMemory(long(space) * 2L, (wide) => {
     val count = fontToWide(65001, 8, text, -1, wide, space)

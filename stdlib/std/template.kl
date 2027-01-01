@@ -282,7 +282,7 @@ def templateWrite(t: Template, parts: List<TemplatePart>, stack: List<Json>, blo
 
 export extension (this: Template) {
   // The text with the values of `data` in it.
-  def render(data: 'a): String where JsonForm<'a> = {
+  def render<A, using JsonForm<A>>(data: A): String = {
     val out: Array<String> = Array#empty()
     templateWrite(this, this.parts, [toJson(data)], %[], out)
     join(out.toList(), "")

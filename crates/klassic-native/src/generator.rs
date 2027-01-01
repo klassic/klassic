@@ -146,6 +146,7 @@ impl Default for ErrorSite {
 /// the arguments use, which would then mean something else.
 fn apply_inside(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
     let apply = |f: &Expr| Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(f.clone()),
         arguments: arguments.to_vec(),
         span,
@@ -182,6 +183,7 @@ fn apply_inside(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
             *span,
         )),
         Expr::Call {
+            type_args: _,
             callee,
             arguments: inner,
             span,
@@ -194,6 +196,7 @@ fn apply_inside(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
 fn curried_cons(callee: &Expr, arguments: &[Expr], span: Span) -> Option<Expr> {
     match (callee, arguments) {
         (Expr::Identifier { name, .. }, [head, tail]) if name == "cons" => Some(Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(crate::en_call("cons", vec![head.clone()], span)),
             arguments: vec![tail.clone()],
             span,
@@ -4598,6 +4601,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_inlined(body, *span, None)
             }
             Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,
@@ -4916,6 +4920,7 @@ impl<M: Machine> Emitter<M> {
                         span: *span,
                     };
                     return self.expression(&Expr::Call {
+                        type_args: Default::default(),
                         callee: Box::new(callee),
                         arguments: arguments.clone(),
                         span: *span,
@@ -9738,7 +9743,9 @@ impl<M: Machine> Emitter<M> {
             crate::en_vardecl(&format!("{base}_{suffix}"), value.clone(), span)
         };
         let fold = |list: Expr, init: Expr, acc: &str, elem: &str, body: Expr| Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(Expr::Call {
+                type_args: Default::default(),
                 callee: Box::new(crate::en_call("foldLeft", vec![list], span)),
                 arguments: vec![init],
                 span,
@@ -10480,6 +10487,7 @@ impl<M: Machine> Emitter<M> {
                 };
                 let partial = crate::en_call("map", vec![arguments[0].clone()], span);
                 let texts = Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(partial),
                     arguments: vec![show],
                     span,
@@ -10514,6 +10522,7 @@ impl<M: Machine> Emitter<M> {
                     .is_none_or(|pattern| pattern.is_empty() || pattern == "[0-9]") =>
             {
                 let helper = Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(Expr::Identifier {
                         name: "klassicBuiltinReplaceAll".to_string(),
                         span,
@@ -10966,6 +10975,7 @@ impl<M: Machine> Emitter<M> {
                     span,
                 };
                 let call = |name: &str, args: Vec<Expr>| Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(Expr::Identifier {
                         name: name.to_string(),
                         span,
@@ -11488,6 +11498,7 @@ impl<M: Machine> Emitter<M> {
             // walker keeps the two spellings the same code.
             ("FileOutput#writeLines", 2) => {
                 let joined = Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(Expr::Identifier {
                         name: "join".to_string(),
                         span,
@@ -11525,6 +11536,7 @@ impl<M: Machine> Emitter<M> {
                     span,
                 };
                 let call = |name: &str, args: Vec<Expr>| Expr::Call {
+                    type_args: Default::default(),
                     callee: Box::new(Expr::Identifier {
                         name: name.to_string(),
                         span,
@@ -12820,6 +12832,7 @@ impl<M: Machine> Emitter<M> {
                         let mut fold = crate::en_ident(field, *access);
                         for argument in [target.as_ref(), initial, folder] {
                             fold = Expr::Call {
+                                type_args: Default::default(),
                                 callee: Box::new(fold),
                                 arguments: vec![argument.clone()],
                                 span: *access,
@@ -12828,6 +12841,7 @@ impl<M: Machine> Emitter<M> {
                         return self.static_type_under(&fold, locals, depth + 1);
                     }
                     let dispatched = Expr::Call {
+                        type_args: Default::default(),
                         callee: Box::new(Expr::Identifier {
                             name: method.unwrap_or_else(|| field.clone()),
                             span: *access,
@@ -14045,6 +14059,7 @@ impl<M: Machine> Emitter<M> {
         let mut groups = Vec::new();
         let mut head = call;
         while let Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,
@@ -14078,6 +14093,7 @@ impl<M: Machine> Emitter<M> {
         Some(groups.iter().rev().fold(
             crate::en_ident(target, *span),
             |callee, (arguments, span)| Expr::Call {
+                type_args: Default::default(),
                 callee: Box::new(callee),
                 arguments: (*arguments).clone(),
                 span: *span,
@@ -14696,6 +14712,7 @@ impl<M: Machine> Emitter<M> {
                 Some((
                     params,
                     Expr::Call {
+                        type_args: Default::default(),
                         callee: Box::new(Expr::Identifier {
                             name: name.clone(),
                             span: *span,
@@ -14781,6 +14798,7 @@ impl<M: Machine> Emitter<M> {
             .map(|param| crate::en_ident(param, expr.span()))
             .collect();
         let applied = Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(expr.clone()),
             arguments,
             span: expr.span(),
@@ -14846,6 +14864,7 @@ impl<M: Machine> Emitter<M> {
             _ => callee.clone(),
         };
         let named = Expr::Call {
+            type_args: Default::default(),
             callee,
             arguments: named
                 .into_iter()

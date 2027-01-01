@@ -271,6 +271,7 @@ pub(super) fn replace(expr: &mut Expr, found: &HashMap<usize, &'static str>) {
 
 fn method_call(receiver: Box<Expr>, method: &str, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::FieldAccess {
             target: receiver,
             field: method.to_string(),

@@ -1561,7 +1561,7 @@ which tells where the mistake is, and to `readJson` for the parts:
 import std.json
 
 record Color { red: Int; green: Int; blue: Int }
-instance JsonForm<Color> where {
+instance JsonForm<Color> {
   def toJson(value: Color): Json = toJson([value.red, value.green, value.blue])
   def readJson(json: Json, place: List<String>): Color = {
     val parts: List<Int> = readJson(json, place)

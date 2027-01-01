@@ -41,7 +41,7 @@ def fontAddress(key: String): Long = fontCheck(fontSymbol(-2L, key))
 def fontKey(key: String): Long = fontCheck(__peekWord(fontAddress(key)))
 def fontDictionary(): Long = fontMap(0L, 0L, fontAddress("kCFTypeDictionaryKeyCallBacks"), fontAddress("kCFTypeDictionaryValueCallBacks"))
 
-def fontWith(created: Long, work: (Long) => 'a): 'a = {
+def fontWith<A>(created: Long, work: (Long) => A): A = {
   val object = fontCheck(created)
   work(object) finally {
     fontRelease(object)

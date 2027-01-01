@@ -10,10 +10,10 @@ import std.sorting.{sortArray, sortArrayBy}
 // the others cons onto the front and turn the list around at the end.
 
 // Reverse a list. (`reverse` is a string builtin as well.)
-export def reverse(xs: List<'a>): List<'a> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
+export def reverse<A>(xs: List<A>): List<A> = foldLeft(xs)([])((acc, x) => cons(x)(acc))
 
 // `xs` turned around, in front of `ys`.
-def reverseOnto(xs: List<'a>, ys: List<'a>): List<'a> = foldLeft(xs)(ys)((acc, x) => cons(x)(acc))
+def reverseOnto<A>(xs: List<A>, ys: List<A>): List<A> = foldLeft(xs)(ys)((acc, x) => cons(x)(acc))
 
 def rangeOnto(start: Int, end: Int, acc: List<Int>): List<Int> =
   if(start >= end) acc else rangeOnto(start, end - 1, cons(end - 1)(acc))
@@ -25,94 +25,94 @@ export {
   def rangeInclusive(start: Int, end: Int): List<Int> = if(start > end) [] else rangeOnto(start, end, [end])
 }
 
-def takeOnto(xs: List<'a>, n: Int, acc: List<'a>): List<'a> =
+def takeOnto<A>(xs: List<A>, n: Int, acc: List<A>): List<A> =
   if(n <= 0) acc else if(isEmpty(xs)) acc else takeOnto(tail(xs), n - 1, cons(head(xs))(acc))
 
 export {
   // The first `n` elements, or all when there are fewer.
-  def take(xs: List<'a>, n: Int): List<'a> = reverse(takeOnto(xs, n, []))
+  def take<A>(xs: List<A>, n: Int): List<A> = reverse(takeOnto(xs, n, []))
 
-  def drop(xs: List<'a>, n: Int): List<'a> = if((n <= 0)) xs else if(isEmpty(xs)) xs else drop(tail(xs), n - 1)
+  def drop<A>(xs: List<A>, n: Int): List<A> = if((n <= 0)) xs else if(isEmpty(xs)) xs else drop(tail(xs), n - 1)
 
-  def filter(xs: List<'a>, p: ('a) => Boolean): List<'a> =
+  def filter<A>(xs: List<A>, p: (A) => Boolean): List<A> =
     __filtered(xs)((x) => p(x))
 
-  def find(xs: List<'a>, p: ('a) => Boolean): 'a? = if(isEmpty(xs)) null else if(p(head(xs))) head(xs) else find(tail(xs), p)
+  def find<A>(xs: List<A>, p: (A) => Boolean): A? = if(isEmpty(xs)) null else if(p(head(xs))) head(xs) else find(tail(xs), p)
 
-  def any(xs: List<'a>, p: ('a) => Boolean): Boolean = if(isEmpty(xs)) false else if(p(head(xs))) true else any(tail(xs), p)
+  def any<A>(xs: List<A>, p: (A) => Boolean): Boolean = if(isEmpty(xs)) false else if(p(head(xs))) true else any(tail(xs), p)
 
-  def all(xs: List<'a>, p: ('a) => Boolean): Boolean = if(isEmpty(xs)) true else if(p(head(xs))) all(tail(xs), p) else false
+  def all<A>(xs: List<A>, p: (A) => Boolean): Boolean = if(isEmpty(xs)) true else if(p(head(xs))) all(tail(xs), p) else false
 
-  def count(xs: List<'a>, p: ('a) => Boolean): Int = foldLeft(xs)(0)((acc, x) => if(p(x)) acc + 1 else acc)
+  def count<A>(xs: List<A>, p: (A) => Boolean): Int = foldLeft(xs)(0)((acc, x) => if(p(x)) acc + 1 else acc)
 }
 
-def replicateOnto(n: Int, x: 'a, acc: List<'a>): List<'a> =
+def replicateOnto<A>(n: Int, x: A, acc: List<A>): List<A> =
   if(n <= 0) acc else replicateOnto(n - 1, x, cons(x)(acc))
 
 export {
-  def replicate(n: Int, x: 'a): List<'a> = replicateOnto(n, x, [])
+  def replicate<A>(n: Int, x: A): List<A> = replicateOnto(n, x, [])
 
-  def append(xs: List<'a>, x: 'a): List<'a> = reverseOnto(reverse(xs), [x])
+  def append<A>(xs: List<A>, x: A): List<A> = reverseOnto(reverse(xs), [x])
 
-  def concat(xs: List<'a>, ys: List<'a>): List<'a> = reverseOnto(reverse(xs), ys)
+  def concat<A>(xs: List<A>, ys: List<A>): List<A> = reverseOnto(reverse(xs), ys)
 
-  def last(xs: List<'a>): 'a = if(isEmpty(tail(xs))) head(xs) else last(tail(xs))
+  def last<A>(xs: List<A>): A = if(isEmpty(tail(xs))) head(xs) else last(tail(xs))
 
   def sum(xs: List<Int>): Int = foldLeft(xs)(0)((acc, x) => acc + x)
 
   // Sum f(x) over every element. sumBy([1,2,3], (x) => x*x) = 14.
-  def sumBy(xs: List<'a>, f: ('a) => Int): Int = foldLeft(xs)(0)((acc, x) => acc + f(x))
+  def sumBy<A>(xs: List<A>, f: (A) => Int): Int = foldLeft(xs)(0)((acc, x) => acc + f(x))
 
   def product(xs: List<Int>): Int = foldLeft(xs)(1)((acc, x) => acc * x)
 
   // Transform every element. (`map` exists as a value-method builtin;
   // this is the free-function form.)
-  def map(xs: List<'a>, f: ('a) => 'b): List<'b> = __mapped(xs)((x) => f(x))
+  def map<A, B>(xs: List<A>, f: (A) => B): List<B> = __mapped(xs)((x) => f(x))
 
   // Map each element to a list and flatten the results.
-  def flatMap(xs: List<'a>, f: ('a) => List<'b>): List<'b> =
+  def flatMap<A, B>(xs: List<A>, f: (A) => List<B>): List<B> =
     reverse(foldLeft(xs)([])((acc, x) => reverseOnto(f(x), acc)))
 
   // Whether the list contains a value, by `==`. (`contains` is a string
   // builtin; this is the list form.)
-  def contains(xs: List<'a>, x: 'a): Boolean = if(isEmpty(xs)) false else if(head(xs) == x) true else contains(tail(xs), x)
+  def contains<A>(xs: List<A>, x: A): Boolean = if(isEmpty(xs)) false else if(head(xs) == x) true else contains(tail(xs), x)
 }
 
-def indexOfFrom(xs: List<'a>, x: 'a, i: Int): Int = if(isEmpty(xs)) (0 - 1) else if(head(xs) == x) i else indexOfFrom(tail(xs), x, i + 1)
+def indexOfFrom<A>(xs: List<A>, x: A, i: Int): Int = if(isEmpty(xs)) (0 - 1) else if(head(xs) == x) i else indexOfFrom(tail(xs), x, i + 1)
 
 export {
   // The index of the first element equal to `x`, or -1 if absent.
-  def indexOf(xs: List<'a>, x: 'a): Int = indexOfFrom(xs, x, 0)
+  def indexOf<A>(xs: List<A>, x: A): Int = indexOfFrom(xs, x, 0)
 
   // Drop later duplicates, keeping each element's first occurrence.
-  def distinct(xs: List<'a>): List<'a> = Set#toList(Set#fromList(xs))
+  def distinct<A>(xs: List<A>): List<A> = Set#toList(Set#fromList(xs))
 }
 
 // ---------- flatten ---------------------------------------------------------
 
 // Flatten a list of lists into a single list.
-export def flatten(xss: List<List<'a>>): List<'a> = reverse(foldLeft(xss)([])((acc, xs) => reverseOnto(xs, acc)))
+export def flatten<A>(xss: List<List<A>>): List<A> = reverse(foldLeft(xss)([])((acc, xs) => reverseOnto(xs, acc)))
 
 // ---------- takeWhile / dropWhile -------------------------------------------
 
-def takeWhileOnto(xs: List<'a>, p: ('a) => Boolean, acc: List<'a>): List<'a> =
+def takeWhileOnto<A>(xs: List<A>, p: (A) => Boolean, acc: List<A>): List<A> =
   if(isEmpty(xs)) acc
   else if(p(head(xs))) takeWhileOnto(tail(xs), p, cons(head(xs))(acc))
   else acc
 
 export {
   // Take elements from the front while predicate `p` holds.
-  def takeWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> = reverse(takeWhileOnto(xs, p, []))
+  def takeWhile<A>(xs: List<A>, p: (A) => Boolean): List<A> = reverse(takeWhileOnto(xs, p, []))
 
   // Drop elements from the front while predicate `p` holds.
-  def dropWhile(xs: List<'a>, p: ('a) => Boolean): List<'a> =
+  def dropWhile<A>(xs: List<A>, p: (A) => Boolean): List<A> =
     if(isEmpty(xs)) []
     else if(p(head(xs))) dropWhile(tail(xs), p)
     else xs
 }
 
 // The index of the first element for which `p` holds, or -1 if there is none.
-export def findIndex(xs: List<'a>, p: ('a) => Boolean): Int = {
+export def findIndex<A>(xs: List<A>, p: (A) => Boolean): Int = {
   mutable i = 0
   foreach(x in xs) {
     if(p(x)) return i
@@ -124,42 +124,42 @@ export def findIndex(xs: List<'a>, p: ('a) => Boolean): Int = {
 // ---------- zipWithIndex ----------------------------------------------------
 
 // The pairs of `xs`, numbered from `i`, last one first, in front of `acc`.
-def zipWithIndexOnto(xs: List<'a>, i: Int, acc: List<('a, Int)>): List<('a, Int)> =
+def zipWithIndexOnto<A>(xs: List<A>, i: Int, acc: List<(A, Int)>): List<(A, Int)> =
   if(isEmpty(xs)) acc
   else zipWithIndexOnto(tail(xs), i + 1, cons((head(xs), i))(acc))
 
 // Enumerate: pair each element with its zero-based index.
-export def zipWithIndex(xs: List<'a>): List<('a, Int)> = reverse(zipWithIndexOnto(xs, 0, []))
+export def zipWithIndex<A>(xs: List<A>): List<(A, Int)> = reverse(zipWithIndexOnto(xs, 0, []))
 
 // ---------- maxBy / minBy ---------------------------------------------------
 
 export {
   // Return the element for which `key(x)` is greatest (non-empty list).
-  def maxBy(xs: List<'a>, key: ('a) => 'k): 'a =
+  def maxBy<A, Key>(xs: List<A>, key: (A) => Key): A =
     foldLeft(tail(xs))(head(xs))((acc, x) => if(key(x) > key(acc)) x else acc)
 
   // Return the element for which `key(x)` is smallest (non-empty list).
-  def minBy(xs: List<'a>, key: ('a) => 'k): 'a =
+  def minBy<A, Key>(xs: List<A>, key: (A) => Key): A =
     foldLeft(tail(xs))(head(xs))((acc, x) => if(key(x) < key(acc)) x else acc)
 
-  def smallest(xs: List<'a>): 'a = foldLeft(tail(xs))(head(xs))((a, b) => if(a <= b) a else b)
+  def smallest<A>(xs: List<A>): A = foldLeft(tail(xs))(head(xs))((a, b) => if(a <= b) a else b)
 
-  def largest(xs: List<'a>): 'a = foldLeft(tail(xs))(head(xs))((a, b) => if(a >= b) a else b)
+  def largest<A>(xs: List<A>): A = foldLeft(tail(xs))(head(xs))((a, b) => if(a >= b) a else b)
 }
 
 // ---------- chunk -----------------------------------------------------------
 
-def chunkOnto(xs: List<'a>, n: Int, acc: List<List<'a>>): List<List<'a>> =
+def chunkOnto<A>(xs: List<A>, n: Int, acc: List<List<A>>): List<List<A>> =
   if(isEmpty(xs)) acc
   else chunkOnto(drop(xs, n), n, cons(take(xs, n))(acc))
 
 // Split `xs` into non-overlapping sublists of at most `n` elements.
-export def chunk(xs: List<'a>, n: Int): List<List<'a>> = if(n <= 0) [] else reverse(chunkOnto(xs, n, []))
+export def chunk<A>(xs: List<A>, n: Int): List<List<A>> = if(n <= 0) [] else reverse(chunkOnto(xs, n, []))
 
 // Every `n` neighbours: `sliding([1, 2, 3], 2)` is `[[1, 2], [2, 3]]`. A list
 // shorter than `n` has none.
-export def sliding(xs: List<'a>, n: Int): List<List<'a>> = {
-  val made: Array<List<'a>> = Array#empty()
+export def sliding<A>(xs: List<A>, n: Int): List<List<A>> = {
+  val made: Array<List<A>> = Array#empty()
   if(n > 0) {
     mutable left = size(xs) - n
     mutable rest = xs
@@ -176,7 +176,7 @@ export def sliding(xs: List<'a>, n: Int): List<List<'a>> = {
 
 // Return elements at indices [from, to) — drop `from`, then take `to - from`.
 // Negative bounds clamp to 0 so the half-open range never over-returns.
-export def slice(xs: List<'a>, from: Int, to: Int): List<'a> = {
+export def slice<A>(xs: List<A>, from: Int, to: Int): List<A> = {
   val f = if(from < 0) 0 else from
   val t = if(to < 0) 0 else to
   take(drop(xs, f), t - f)
@@ -185,13 +185,13 @@ export def slice(xs: List<'a>, from: Int, to: Int): List<'a> = {
 // ---------- at --------------------------------------------------------------
 
 // The element at index `i`, counted from 0: `xs[i]` as a function.
-export def at(xs: List<'a>, i: Int): 'a = xs[i]
+export def at<A>(xs: List<A>, i: Int): A = xs[i]
 
 // ---------- scanLeft --------------------------------------------------------
 
 // Like foldLeft but collect every intermediate accumulator value.
 // scanLeft([1,2,3], 0, f) = [0, f(0,1), f(f(0,1),2), f(f(f(0,1),2),3)]
-export def scanLeft(xs: List<'a>, init: 'b, f: ('b, 'a) => 'b): List<'b> =
+export def scanLeft<A, B>(xs: List<A>, init: B, f: (B, A) => B): List<B> =
   reverse(foldLeft(xs)([init])((acc, x) => cons(f(head(acc), x))(acc)))
 
 // ---------- foldRight -------------------------------------------------------
@@ -199,7 +199,7 @@ export def scanLeft(xs: List<'a>, init: 'b, f: ('b, 'a) => 'b): List<'b> =
 // Right fold: f is applied as f(x, acc) from the right.
 // foldRight([1,2,3], 0, (x, acc) => x + acc) = 6. Implemented by
 // reversing then folding left, so it stays tail-recursive.
-export def foldRight(xs: List<'a>, init: 'b, f: ('a, 'b) => 'b): 'b = foldLeft(reverse(xs))(init)((acc, x) => f(x, acc))
+export def foldRight<A, B>(xs: List<A>, init: B, f: (A, B) => B): B = foldLeft(reverse(xs))(init)((acc, x) => f(x, acc))
 
 // ---------- sort / sortBy ---------------------------------------------------
 
@@ -210,7 +210,7 @@ export {
   // Sort `xs` so that `x` goes in front of `y` where `before(x, y)`:
   // `sortWith(xs, (x, y) => x > y)` is descending. Elements neither of which
   // goes first keep their order.
-  def sortWith(xs: List<'a>, before: ('a, 'a) => Boolean): List<'a> = {
+  def sortWith<A>(xs: List<A>, before: (A, A) => Boolean): List<A> = {
     val sorted = Array#fromList(xs)
     sortArray(sorted, before)
     Array#toList(sorted)
@@ -218,11 +218,11 @@ export {
 
   // Sort in ascending order: numbers, strings, whatever `<` compares. Equal
   // elements keep their order.
-  def sort(xs: List<'a>): List<'a> = sortWith(xs, (x, y) => x < y)
+  def sort<A>(xs: List<A>): List<A> = sortWith(xs, (x, y) => x < y)
 
   // Sort `xs` by the value `key(x)`, ascending. Elements with equal keys keep
   // their order.
-  def sortBy(xs: List<'a>, key: ('a) => 'k): List<'a> = {
+  def sortBy<A, Key>(xs: List<A>, key: (A) => Key): List<A> = {
     val sorted = Array#fromList(xs)
     sortArrayBy(sorted, Array#fromList(map(xs, key)), (x, y) => x < y)
     Array#toList(sorted)
@@ -231,17 +231,17 @@ export {
 
 // ---------- zip -------------------------------------------------------------
 
-def zipOnto(xs: List<'a>, ys: List<'b>, acc: List<('a, 'b)>): List<('a, 'b)> =
+def zipOnto<A, B>(xs: List<A>, ys: List<B>, acc: List<(A, B)>): List<(A, B)> =
   if(isEmpty(xs)) acc
   else if(isEmpty(ys)) acc
   else zipOnto(tail(xs), tail(ys), cons((head(xs), head(ys)))(acc))
 
 // Pair the elements of two lists, stopping at the shorter one.
-export def zip(xs: List<'a>, ys: List<'b>): List<('a, 'b)> = reverse(zipOnto(xs, ys, []))
+export def zip<A, B>(xs: List<A>, ys: List<B>): List<(A, B)> = reverse(zipOnto(xs, ys, []))
 
 // The rows of a table as its columns, which are as long as the shortest row.
-export def transpose(rows: List<List<'a>>): List<List<'a>> = {
-  val columns: Array<List<'a>> = Array#empty()
+export def transpose<A>(rows: List<List<A>>): List<List<A>> = {
+  val columns: Array<List<A>> = Array#empty()
   mutable rest = rows
   while(!isEmpty(rest) && !any(rest, (row) => isEmpty(row))) {
     columns.push(rest.map((row) => head(row)))
@@ -251,20 +251,20 @@ export def transpose(rows: List<List<'a>>): List<List<'a>> = {
 }
 
 // The reverse of `zip`: a list of pairs as a pair of lists.
-export def unzip(pairs: List<('a, 'b)>): (List<'a>, List<'b>) =
+export def unzip<A, B>(pairs: List<(A, B)>): (List<A>, List<B>) =
   (map(pairs, ((x, _)) => x), map(pairs, ((_, y)) => y))
 
 // ---------- partition -------------------------------------------------------
 
 // The elements of `xs` that satisfy `p`, and the others.
-export def partition(xs: List<'a>, p: ('a) => Boolean): (List<'a>, List<'a>) =
+export def partition<A>(xs: List<A>, p: (A) => Boolean): (List<A>, List<A>) =
   (filter(xs, p), filter(xs, (x) => if(p(x)) false else true))
 
 // ---------- groupBy ---------------------------------------------------------
 
 // The elements of `xs` for each value of `key(x)`, in their order.
-export def groupBy(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
-  mutable groups: Map<'k, Array<'a>> = Map#empty()
+export def groupBy<A, Key>(xs: List<A>, key: (A) => Key): Map<Key, List<A>> = {
+  mutable groups: Map<Key, Array<A>> = Map#empty()
   foreach(x in xs) {
     val k = key(x)
     val group = Map#get(groups, k)
@@ -276,14 +276,14 @@ export def groupBy(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = {
 
 export {
   @deprecated("use groupBy(xs, key)")
-  def groupToMap(xs: List<'a>, key: ('a) => 'k): Map<'k, List<'a>> = groupBy(xs, key)
+  def groupToMap<A, Key>(xs: List<A>, key: (A) => Key): Map<Key, List<A>> = groupBy(xs, key)
 }
 
 // ---------- mkString --------------------------------------------------------
 
 // Render each element with `toString` and join with `sep`.  Returns "" for
 // an empty list.
-export def mkString(xs: List<'a>, sep: String): String = join(map(xs, (x) => toString(x)), sep)
+export def mkString<A>(xs: List<A>, sep: String): String = join(map(xs, (x) => toString(x)), sep)
 
 // ---------- method-style helpers (generic) ----------------------------------
 
@@ -316,7 +316,7 @@ export {
     def totalDouble() = this.sum()
   }
 
-  extension <a>(this: List<List<a>>) {
+  extension<A>(this: List<List<A>>) {
     // The elements of all the lists in one.
     def flatten() = flatten(this)
     // The columns of a table whose rows these are.
@@ -324,7 +324,7 @@ export {
   }
 }
 
-export extension <a>(this: List<a>) {
+export extension<A>(this: List<A>) {
   // Methods are named after the free functions they call: `xs.take(2)` is
   // `take(xs, 2)`. `.map`, `.contains`, `.join`, `.size`, `.isEmpty` are
   // builtin value methods already, and `.foldLeft(init, f)` takes both
@@ -390,7 +390,7 @@ export extension <a>(this: List<a>) {
   // `foldRight`, since the same-named extension method would shadow it.
   def foldRight(init) = (f) => foldLeft(reverse(this))(init)((acc, x) => f(x, acc))
 
-  def toSet(): Set<a> = Set#fromList(this)
+  def toSet(): Set<A> = Set#fromList(this)
 
   // Older names, kept so existing programs still build.
   @deprecated("use .groupBy(key)")

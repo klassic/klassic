@@ -38,7 +38,7 @@ export record ZonedDate {
 // A rule of POSIX, such as `EST5EDT,M3.2.0,M11.1.0`, being read.
 export record ZoneReader { text: String; at: Array<Int> }
 
-def zoneFail(r: ZoneReader): 'a = __fail("`#{r.text}` is not a rule for a time zone")
+def zoneFail<A>(r: ZoneReader): A = __fail("`#{r.text}` is not a rule for a time zone")
 
 def zonePeek(r: ZoneReader): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1
 
@@ -389,7 +389,7 @@ def zoneFormat(zone: Zone, millis: Long, pattern: String): String = {
 // The text being read, and at `at[0]` how far.
 export record ZoneText { text: String; pattern: String; at: Array<Int> }
 
-def zoneTextFail(r: ZoneText, what: String): 'a =
+def zoneTextFail<A>(r: ZoneText, what: String): A =
   __fail("`#{r.text}` does not fit `#{r.pattern}`: #{what} is missing at byte #{r.at[0]}")
 
 def zoneByte(r: ZoneText): Int = if(r.at[0] < String#byteLength(r.text)) String#byteAt(r.text, r.at[0]) else -1

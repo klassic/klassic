@@ -190,7 +190,7 @@ def protoDigit(c: Int): Int =
 
 def protoPeek(w: ProtoWords): ProtoToken = w.tokens[w.at[0]]
 
-def protoFail(w: ProtoWords, needs: String): 'a = {
+def protoFail<A>(w: ProtoWords, needs: String): A = {
   val token = protoPeek(w)
   val found = if(token.kind == 4) "the end" else if(token.kind == 2) "a text" else "`#{token.text}`"
   __fail("#{w.file}, line #{token.line}: expected #{needs}, found #{found}")
@@ -909,7 +909,7 @@ def protoHasMember(members: Map<String, Json>, field: ProtoField): Boolean = Map
 
 export record ProtoBytes { bytes: Array<Byte>; at: Array<Int>; end: Int }
 
-def protoCut(): 'a = __fail("the message ends early")
+def protoCut<A>(): A = __fail("the message ends early")
 
 def protoTakeVarint(r: ProtoBytes): Long = {
   mutable value = 0L
@@ -1259,8 +1259,8 @@ export {
     protoTakeMessage(schema, ProtoBytes { bytes; at = Array#new(1, 0); end = bytes.size() }, protoFind(schema, name), 0)
 
   // The bytes of a message `name` for a value, whose type is a record with the fields of the message.
-  def encodeProto(schema: ProtoSchema, name: String, value: 'a): Array<Byte> where JsonForm<'a> = jsonToProto(schema, name, toJson(value))
+  def encodeProto<A, using JsonForm<A>>(schema: ProtoSchema, name: String, value: A): Array<Byte> = jsonToProto(schema, name, toJson(value))
 
   // The value of a message, of the type that the place of the call asks for.
-  def decodeProto(schema: ProtoSchema, name: String, bytes: Array<Byte>): 'a where JsonForm<'a> = fromJson(protoToJson(schema, name, bytes))
+  def decodeProto<A, using JsonForm<A>>(schema: ProtoSchema, name: String, bytes: Array<Byte>): A = fromJson(protoToJson(schema, name, bytes))
 }

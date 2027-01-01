@@ -26,4 +26,4 @@ export {
   record ServicePlace { host: String; port: Int; priority: Int; weight: Int }
 }
 
-def dnsFail(what: String): 'a = __fail("DNS: " + what)
+def dnsFail<A>(what: String): A = __fail("DNS: " + what)

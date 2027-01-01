@@ -1146,6 +1146,7 @@ impl<M: Machine> Emitter<M> {
     /// when they are computed: `xs.map(if (up) inc else dec)`.
     pub(super) fn bind_function_arguments(&mut self, call: &Expr) -> Option<Expr> {
         let Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,
@@ -1177,6 +1178,7 @@ impl<M: Machine> Emitter<M> {
         let mut arguments = arguments.clone();
         let function = std::mem::replace(&mut arguments[at], crate::en_ident(&name, *span));
         let applied = Expr::Call {
+            type_args: Default::default(),
             callee: callee.clone(),
             arguments,
             span: *span,

@@ -374,6 +374,7 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,

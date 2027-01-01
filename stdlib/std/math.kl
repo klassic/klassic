@@ -7,11 +7,11 @@ export {
   def mod(n: Int, m: Int): Int = if((m == -1)) 0 else n - (n / m) * m
 
   // These take any type of number, the same for every argument.
-  def min<a>(x: a, y: a): a where Num<a> = if(x <= y) x else y
+  def min<A, using Num<A>>(x: A, y: A): A = if(x <= y) x else y
 
-  def max<a>(x: a, y: a): a where Num<a> = if(x >= y) x else y
+  def max<A, using Num<A>>(x: A, y: A): A = if(x >= y) x else y
 
-  def clamp<a>(n: a, lo: a, hi: a): a where Num<a> = if(n < lo) lo else if(n > hi) hi else n
+  def clamp<A, using Num<A>>(n: A, lo: A, hi: A): A = if(n < lo) lo else if(n > hi) hi else n
 
   def isEven(n: Int): Boolean = mod(n, 2) == 0
 

@@ -311,6 +311,7 @@ impl<M: Machine> Emitter<M> {
 
     fn inline_call(&mut self, call: &Expr, inliner: &mut Inliner) -> Option<Expr> {
         let Expr::Call {
+            type_args: _,
             callee,
             arguments,
             span,

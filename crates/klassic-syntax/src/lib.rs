@@ -136,7 +136,64 @@ pub struct RecordField {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GenericParams(Box<GenericHeader>);
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GenericHeader {
+    pub names: Vec<String>,
+    pub constraints: Vec<TypeClassConstraint>,
+    pub associated_types: Vec<String>,
+}
+
+impl GenericParams {
+    pub fn new(
+        names: Vec<String>,
+        constraints: Vec<TypeClassConstraint>,
+        associated_types: Vec<String>,
+    ) -> Self {
+        Self(Box::new(GenericHeader {
+            names,
+            constraints,
+            associated_types,
+        }))
+    }
+
+    pub fn constraints(&self) -> &[TypeClassConstraint] {
+        &self.0.constraints
+    }
+    pub fn constraints_mut(&mut self) -> &mut [TypeClassConstraint] {
+        &mut self.0.constraints
+    }
+    pub fn associated_types(&self) -> &[String] {
+        &self.0.associated_types
+    }
+}
+
+impl std::ops::Deref for GenericParams {
+    type Target = Vec<String>;
+    fn deref(&self) -> &Self::Target {
+        &self.0.names
+    }
+}
+
+impl From<GenericParams> for Vec<String> {
+    fn from(params: GenericParams) -> Self {
+        params.0.names
+    }
+}
+
+impl<'a> IntoIterator for &'a GenericParams {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TypeClassMethod {
+    pub type_params: Vec<String>,
+    pub constraints: Vec<TypeClassConstraint>,
     pub name: String,
     pub annotation: TypeAnnotation,
 }
@@ -144,6 +201,8 @@ pub struct TypeClassMethod {
 /// The type an instance is for, including the name used for dispatch.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct InstanceTarget {
+    pub type_params: Vec<String>,
+    pub associated_types: Vec<(String, TypeAnnotation)>,
     /// Lexical scope of a derived instance, whose generated code has
     /// separate source locations.
     pub derived_at: Option<Span>,
@@ -247,6 +306,7 @@ pub struct MatchArm {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TypeClassConstraint {
+    pub equalities: Vec<(String, TypeAnnotation)>,
     pub class_name: String,
     pub arguments: Vec<TypeAnnotation>,
     pub span: Span,
@@ -490,7 +550,7 @@ pub enum Expr {
     },
     RecordDeclaration {
         name: String,
-        type_params: Few<String>,
+        type_params: GenericParams,
         fields: Few<RecordField>,
         span: Span,
     },
@@ -500,7 +560,7 @@ pub enum Expr {
     },
     TypeClassDeclaration {
         name: String,
-        type_params: Few<String>,
+        type_params: GenericParams,
         methods: Few<TypeClassMethod>,
         span: Span,
     },
@@ -561,7 +621,7 @@ pub enum Expr {
     },
     EnumDeclaration {
         name: String,
-        type_params: Few<String>,
+        type_params: GenericParams,
         variants: Few<EnumVariant>,
         span: Span,
     },
@@ -613,6 +673,7 @@ pub enum Expr {
         span: Span,
     },
     Call {
+        type_args: Few<TypeAnnotation>,
         callee: Box<Expr>,
         arguments: Vec<Expr>,
         span: Span,
@@ -815,13 +876,16 @@ macro_rules! each_child {
 macro_rules! each_annotation {
     ($expr:expr, $f:ident, $iter:ident $(, $mutable:tt)?) => {
         match $expr {
-            Expr::RecordDeclaration { fields, .. } => {
+            Expr::RecordDeclaration { type_params, fields, .. } => {
+                for c in type_params.0.constraints.$iter() { c.arguments.$iter().for_each(&mut *$f); for (_,ty) in c.equalities.$iter() { $f(ty); } }
                 for field in fields {
                     field.annotation.$iter().for_each(&mut *$f);
                 }
             }
-            Expr::TypeClassDeclaration { methods, .. } => {
+            Expr::TypeClassDeclaration { methods, type_params, .. } => {
+                for c in type_params.0.constraints.$iter() { c.arguments.$iter().for_each(&mut *$f); for (_,ty) in c.equalities.$iter() { $f(ty); } }
                 for method in methods {
+                    for c in &$($mutable)? method.constraints { c.arguments.$iter().for_each(&mut *$f); for (_,ty) in c.equalities.$iter() { $f(ty); } }
                     $f(&$($mutable)? method.annotation);
                 }
             }
@@ -831,18 +895,25 @@ macro_rules! each_annotation {
                 ..
             } => {
                 $f(for_type_annotation);
+                for (_, ty) in &$($mutable)? for_type_annotation.associated_types { $f(ty); }
                 for constraint in required {
-                    constraint.arguments.$iter().for_each(&mut *$f);
+                    constraint.arguments.$iter().for_each(&mut *$f); for (_,ty) in constraint.equalities.$iter() { $f(ty); }
                 }
             }
             Expr::ExtensionDeclaration { receiver_type, .. } => $f(receiver_type),
             Expr::TypeAlias { target, .. } => $f(target),
-            Expr::EnumDeclaration { variants, .. } => {
+            Expr::EnumDeclaration { variants, type_params, .. } => {
+                for c in type_params.0.constraints.$iter() { c.arguments.$iter().for_each(&mut *$f); for (_,ty) in c.equalities.$iter() { $f(ty); } }
                 for variant in variants {
                     for (_, annotation) in &$($mutable)? variant.params {
                         $f(annotation);
                     }
                 }
+            }
+            // Iterating by reference keeps an absent list absent. DerefMut
+            // would allocate an empty vector and change the serialized cache key.
+            Expr::Call { type_args, .. } => {
+                for argument in type_args { $f(argument); }
             }
             Expr::VarDecl { annotation, .. } => annotation.$iter().for_each(|annotation| $f(annotation)),
             Expr::DefDecl { details, .. } => {
@@ -855,7 +926,7 @@ macro_rules! each_annotation {
                 param_annotations.$iter().flatten().for_each(&mut *$f);
                 return_annotation.$iter().for_each(&mut *$f);
                 for constraint in required {
-                    constraint.arguments.$iter().for_each(&mut *$f);
+                    constraint.arguments.$iter().for_each(&mut *$f); for (_,ty) in constraint.equalities.$iter() { $f(ty); }
                 }
             }
             Expr::TheoremDeclaration {
@@ -887,11 +958,15 @@ impl Expr {
 
     pub fn type_params(&self) -> &[String] {
         match self {
+            Self::InstanceDeclaration {
+                for_type_annotation,
+                ..
+            } => &for_type_annotation.type_params,
             Self::DefDecl { details, .. } => &details.type_params,
             Self::RecordDeclaration { type_params, .. }
             | Self::EnumDeclaration { type_params, .. }
-            | Self::TypeAlias { type_params, .. }
-            | Self::TypeClassDeclaration { type_params, .. }
+            | Self::TypeClassDeclaration { type_params, .. } => type_params,
+            Self::TypeAlias { type_params, .. }
             | Self::ExtensionDeclaration { type_params, .. } => type_params,
             _ => &[],
         }
@@ -939,7 +1014,9 @@ pub fn map_annotation_names(text: &str, mut renamed: impl FnMut(&str) -> Option<
         let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
         let (word, after) = from.split_at(end);
         result.push_str(before);
-        let is_type = !before.ends_with('\'') && !after.trim_start().starts_with(':');
+        let is_type = !before.ends_with('.')
+            && !before.ends_with('\'')
+            && !after.trim_start().starts_with(':');
         match is_type.then(|| renamed(word)).flatten() {
             Some(renamed) => result.push_str(&renamed),
             None => result.push_str(word),
@@ -2090,6 +2167,7 @@ fn tuple_name(parts: usize, span: Span) -> Result<String, Diagnostic> {
 
 fn array_call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::Identifier {
             name: name.to_string(),
             span,
@@ -2102,6 +2180,7 @@ fn array_call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
 /// The array, the index and the place of `array[index]`.
 fn indexed_element(expr: &Expr) -> Option<(Expr, Expr, Span)> {
     let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,
@@ -2830,12 +2909,7 @@ impl Parser {
         let (name, name_span) = self.expect_identifier()?;
         self.record_names.insert(name.clone());
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
-        if let Some(c) = inline_constraints.first() {
-            return Err(Diagnostic::parse(
-                c.span,
-                "record declarations do not accept inline type-class constraints",
-            ));
-        }
+
         match self.peek().kind {
             TokenKind::LBrace => {
                 self.bump();
@@ -2912,7 +2986,7 @@ impl Parser {
         self.default_values = defaults;
         Ok(Expr::RecordDeclaration {
             name,
-            type_params: type_params.into(),
+            type_params: GenericParams::new(type_params, inline_constraints, vec![]),
             fields: fields.into(),
             span: start.merge(name_span).merge(end),
         })
@@ -2984,12 +3058,7 @@ impl Parser {
         let start = self.bump().span;
         let (name, name_span) = self.expect_identifier()?;
         let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
-        if let Some(c) = inline_constraints.first() {
-            return Err(Diagnostic::parse(
-                c.span,
-                "typeclass declarations do not accept inline type-class constraints",
-            ));
-        }
+
         // `where` may be left out, as in an `extension`.
         if matches!(self.peek().kind, TokenKind::Where) {
             self.bump();
@@ -3005,9 +3074,20 @@ impl Parser {
             }
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `{`")),
         }
+        let mut associated_types = Vec::new();
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(&self.peek().kind, TokenKind::Identifier(word) if word == "type") {
+                self.bump();
+                let (name, span) = self.expect_identifier()?;
+                if associated_types.contains(&name) {
+                    return Err(Diagnostic::parse(span, "duplicate associated type"));
+                }
+                associated_types.push(name);
+                self.consume_separators();
+                continue;
+            }
             if matches!(self.peek().kind, TokenKind::Def) {
                 methods.push(self.parse_typeclass_method()?);
                 self.consume_separators();
@@ -3024,6 +3104,8 @@ impl Parser {
                     Diagnostic::parse(self.peek().span, "expected `:` in typeclass declaration")
                 })?;
             methods.push(TypeClassMethod {
+                type_params: vec![],
+                constraints: vec![],
                 name: method,
                 annotation,
             });
@@ -3040,7 +3122,7 @@ impl Parser {
         };
         Ok(Expr::TypeClassDeclaration {
             name,
-            type_params: type_params.into(),
+            type_params: GenericParams::new(type_params, inline_constraints, associated_types),
             methods: methods.into(),
             span: start.merge(name_span).merge(end),
         })
@@ -3051,6 +3133,7 @@ impl Parser {
     fn parse_typeclass_method(&mut self) -> Result<TypeClassMethod, Diagnostic> {
         self.bump();
         let (name, name_span) = self.expect_identifier()?;
+        let (type_params, constraints) = self.parse_optional_generic_param_names()?;
         self.expect_lparen()?;
         let parameters = self.parse_parameters()?;
         if let Some((_, value)) = parameters.defaults.first() {
@@ -3092,6 +3175,8 @@ impl Parser {
             ));
         }
         Ok(TypeClassMethod {
+            type_params,
+            constraints,
             name,
             annotation: TypeAnnotation {
                 text: format!("({}) => {}", types.join(", "), result.text),
@@ -3102,6 +3187,7 @@ impl Parser {
 
     fn parse_instance_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span;
+        let (type_params, mut inline) = self.parse_optional_generic_param_names()?;
         let (class_name, class_span) = self.expect_identifier()?;
         let (for_type, for_type_annotation) = self.parse_instance_target_type()?;
         let constraints = if matches!(self.peek().kind, TokenKind::Where) {
@@ -3126,9 +3212,30 @@ impl Parser {
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `{`")),
         }
 
+        let mut associated_types = Vec::new();
         let mut methods = Vec::new();
         self.consume_separators();
         while !matches!(self.peek().kind, TokenKind::RBrace) {
+            if matches!(&self.peek().kind, TokenKind::Identifier(word) if word == "type") {
+                let Expr::TypeAlias {
+                    name,
+                    type_params,
+                    target,
+                    span,
+                } = self.parse_type_alias()?
+                else {
+                    unreachable!()
+                };
+                if !type_params.is_empty() || associated_types.iter().any(|(n, _)| n == &name) {
+                    return Err(Diagnostic::parse(
+                        span,
+                        "duplicate or parameterized associated type",
+                    ));
+                }
+                associated_types.push((name, *target));
+                self.consume_separators();
+                continue;
+            }
             if matches!(self.peek().kind, TokenKind::At) {
                 methods.push(self.parse_attributed_method()?);
                 self.consume_separators();
@@ -3154,15 +3261,18 @@ impl Parser {
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `}`")),
         };
 
+        inline.extend(constraints);
         Ok(Expr::InstanceDeclaration {
             private_to: None,
             class_name: class_name.into(),
             for_type_annotation: Box::new(InstanceTarget {
+                type_params,
+                associated_types,
                 derived_at: None,
                 name: for_type,
                 annotation: for_type_annotation,
             }),
-            constraints: constraints.into(),
+            constraints: inline.into(),
             methods: methods.into(),
             span: start.merge(class_span).merge(end),
         })
@@ -3170,7 +3280,7 @@ impl Parser {
 
     fn parse_extension_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span; // consume `extension`
-        let (type_params, _inline_constraints) = self.parse_optional_generic_param_names()?;
+        let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
 
         match self.peek().kind {
             TokenKind::LParen => {
@@ -3304,6 +3414,11 @@ impl Parser {
             _ => return Err(Diagnostic::parse(self.peek().span, "expected `}`")),
         };
 
+        for method in &mut methods {
+            if let Expr::DefDecl { details, .. } = method {
+                details.constraints.extend_from_slice(&inline_constraints);
+            }
+        }
         Ok(Expr::ExtensionDeclaration {
             private_to: None,
             type_params: type_params.into(),
@@ -3378,7 +3493,7 @@ impl Parser {
     fn parse_enum_declaration(&mut self) -> Result<Expr, Diagnostic> {
         let start = self.bump().span; // consume `enum`
         let (name, name_span) = self.expect_identifier()?;
-        let (type_params, _inline) = self.parse_optional_generic_param_names()?;
+        let (type_params, inline_constraints) = self.parse_optional_generic_param_names()?;
 
         match self.peek().kind {
             TokenKind::LBrace => {
@@ -3479,7 +3594,7 @@ impl Parser {
 
         Ok(Expr::EnumDeclaration {
             name,
-            type_params: type_params.into(),
+            type_params: GenericParams::new(type_params, inline_constraints, vec![]),
             variants: variants.into(),
             span: start.merge(name_span).merge(end),
         })
@@ -4504,6 +4619,7 @@ impl Parser {
             span,
         }));
         let body = Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(Expr::Identifier {
                 name: "__extern".to_string(),
                 span,
@@ -5184,6 +5300,23 @@ impl Parser {
         let mut links = 0;
         loop {
             check_links(&mut links, self.peek().span)?;
+            // Only a contiguous name<...>(...) is a type application.
+            // Speculation leaves comparisons and shift operators intact.
+            let mut type_args = Vec::new();
+            if matches!(expr, Expr::Identifier { .. } | Expr::FieldAccess { .. })
+                && matches!(self.peek().kind, TokenKind::Less)
+                && expr.span().end == self.peek().span.start
+            {
+                let saved = self.index;
+                if let Ok(args) = self.parse_constraint_type_arguments(None)
+                    && !args.is_empty()
+                    && matches!(self.peek().kind, TokenKind::LParen)
+                {
+                    type_args = args;
+                } else {
+                    self.index = saved;
+                }
+            }
             // Nobody calls a tuple: `[(1, 2) (3, 4)]` has two elements.
             if matches!(self.peek().kind, TokenKind::LParen)
                 && !is_tuple_literal(&expr)
@@ -5217,6 +5350,7 @@ impl Parser {
                     _ => return Err(Diagnostic::parse(self.peek().span, "expected `)`")),
                 };
                 expr = Expr::Call {
+                    type_args: type_args.into(),
                     span: expr.span().merge(start).merge(end),
                     callee: Box::new(expr),
                     arguments,
@@ -5246,6 +5380,7 @@ impl Parser {
                 let lambda = self.parse_brace_lambda()?;
                 let span = expr.span().merge(lambda.span());
                 expr = Expr::Call {
+                    type_args: Default::default(),
                     span,
                     callee: Box::new(expr),
                     arguments: vec![lambda],
@@ -5310,11 +5445,13 @@ impl Parser {
                 };
                 if matches!(&callee, Expr::Identifier { name, .. } if name == "cons") {
                     let partial = Expr::Call {
+                        type_args: Default::default(),
                         span: expr.span().merge(callee.span()),
                         callee: Box::new(callee),
                         arguments: vec![expr],
                     };
                     expr = Expr::Call {
+                        type_args: Default::default(),
                         span: partial.span().merge(rhs.span()),
                         callee: Box::new(partial),
                         arguments: vec![rhs],
@@ -5322,6 +5459,7 @@ impl Parser {
                 } else {
                     let span = expr.span().merge(callee.span()).merge(rhs.span());
                     expr = Expr::Call {
+                        type_args: Default::default(),
                         span,
                         callee: Box::new(callee),
                         arguments: vec![expr, rhs],
@@ -5370,6 +5508,7 @@ impl Parser {
                 expr = all_of(expr, tested);
                 let span = expr.span().merge(callee_span).merge(rhs.span());
                 expr = Expr::Call {
+                    type_args: Default::default(),
                     span,
                     callee: Box::new(callee),
                     arguments: vec![expr, rhs],
@@ -5391,11 +5530,13 @@ impl Parser {
             span: map_span,
         };
         let partial = Expr::Call {
+            type_args: Default::default(),
             span: iterable.span().merge(map_span),
             callee: Box::new(callee),
             arguments: vec![iterable],
         };
         Ok(Expr::Call {
+            type_args: Default::default(),
             span: partial.span().merge(lambda.span()),
             callee: Box::new(partial),
             arguments: vec![lambda],
@@ -5417,16 +5558,19 @@ impl Parser {
             span: reduce_span,
         };
         let with_iterable = Expr::Call {
+            type_args: Default::default(),
             span: iterable.span().merge(reduce_span),
             callee: Box::new(callee),
             arguments: vec![iterable],
         };
         let with_initial = Expr::Call {
+            type_args: Default::default(),
             span: with_iterable.span().merge(initial.span()),
             callee: Box::new(with_iterable),
             arguments: vec![initial],
         };
         Ok(Expr::Call {
+            type_args: Default::default(),
             span: with_initial.span().merge(lambda.span()),
             callee: Box::new(with_initial),
             arguments: vec![lambda],
@@ -5680,6 +5824,7 @@ impl Parser {
         };
         let span = start.merge(end);
         Ok(Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(Expr::Identifier {
                 name: tuple_name(parts.len(), span)?,
                 span,
@@ -6295,6 +6440,16 @@ impl Parser {
                     *at += 1;
                     self.skip_types(at, end, depth)?;
                     self.end_of_types(at, end, &TokenKind::Greater, ">")?;
+                    if matches!(self.type_token(at, end), Some(TokenKind::Dot)) {
+                        *at += 1;
+                        if !matches!(self.type_token(at, end), Some(TokenKind::Identifier(_))) {
+                            return Err(Diagnostic::parse(
+                                self.type_span(*at, end),
+                                "expected an associated type",
+                            ));
+                        }
+                        *at += 1;
+                    }
                 }
             }
             _ => {
@@ -6534,6 +6689,26 @@ impl Parser {
         let mut params: Vec<String> = Vec::new();
         let mut constraints: Vec<TypeClassConstraint> = Vec::new();
         loop {
+            self.generic_newlines();
+            if matches!(&self.peek().kind, TokenKind::Identifier(word) if word == "using") {
+                if params.is_empty() {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "expected a type parameter and comma before using",
+                    ));
+                }
+                self.bump();
+                self.generic_newlines();
+                constraints.extend(self.parse_instance_constraints()?);
+                if !matches!(self.peek().kind, TokenKind::Greater) {
+                    return Err(Diagnostic::parse(
+                        self.peek().span,
+                        "expected > after using constraints",
+                    ));
+                }
+                self.bump();
+                return Ok((params, constraints));
+            }
             match self.peek().kind {
                 TokenKind::Identifier(_) => {
                     let (first_name, first_span) = self.expect_identifier()?;
@@ -6561,11 +6736,15 @@ impl Parser {
                             span: var_span,
                         };
                         constraints.push(TypeClassConstraint {
+                            equalities: Vec::new(),
                             class_name: first_name,
                             arguments: vec![argument],
                             span: first_span.merge(var_span),
                         });
                     } else {
+                        if params.contains(&first_name) {
+                            return Err(Diagnostic::parse(first_span, "duplicate type parameter"));
+                        }
                         params.push(first_name);
                     }
                 }
@@ -6588,6 +6767,7 @@ impl Parser {
                 }
             }
 
+            self.generic_newlines();
             match self.peek().kind {
                 TokenKind::Colon => {
                     self.bump();
@@ -6824,12 +7004,14 @@ impl Parser {
                     "expected `<` in typeclass constraint",
                 ));
             }
-            let arguments = self.parse_constraint_type_arguments()?;
+            let mut equalities = Vec::new();
+            let arguments = self.parse_constraint_type_arguments(Some(&mut equalities))?;
             let span = arguments
                 .last()
                 .map(|annotation| class_span.merge(annotation.span))
                 .unwrap_or(class_span);
             constraints.push(TypeClassConstraint {
+                equalities,
                 class_name,
                 arguments,
                 span,
@@ -6860,22 +7042,33 @@ impl Parser {
         Ok(constraints)
     }
 
+    fn generic_newlines(&mut self) {
+        while matches!(self.peek().kind, TokenKind::Newline) {
+            self.bump();
+        }
+    }
+
     fn parse_instance_constraints(&mut self) -> Result<Vec<TypeClassConstraint>, Diagnostic> {
         let mut constraints = Vec::new();
         loop {
             let (class_name, class_span) = self.expect_identifier()?;
             if !matches!(self.peek().kind, TokenKind::Less) {
+                if class_name == "using" {
+                    return Err(Diagnostic::parse(class_span, "using may appear only once"));
+                }
                 return Err(Diagnostic::parse(
                     self.peek().span,
-                    "expected `<` in instance constraint",
+                    "expected a constraint such as Show<A>",
                 ));
             }
-            let arguments = self.parse_constraint_type_arguments()?;
+            let mut equalities = Vec::new();
+            let arguments = self.parse_constraint_type_arguments(Some(&mut equalities))?;
             let span = arguments
                 .last()
                 .map(|annotation| class_span.merge(annotation.span))
                 .unwrap_or(class_span);
             constraints.push(TypeClassConstraint {
+                equalities,
                 class_name,
                 arguments,
                 span,
@@ -6891,7 +7084,10 @@ impl Parser {
         Ok(constraints)
     }
 
-    fn parse_constraint_type_arguments(&mut self) -> Result<Vec<TypeAnnotation>, Diagnostic> {
+    fn parse_constraint_type_arguments(
+        &mut self,
+        mut equalities: Option<&mut Vec<(String, TypeAnnotation)>>,
+    ) -> Result<Vec<TypeAnnotation>, Diagnostic> {
         let less_span = self.bump().span;
         let mut arguments = Vec::new();
         let mut segment_start = self.index;
@@ -6900,6 +7096,54 @@ impl Parser {
         let mut bracket_depth = 0usize;
         let mut brace_depth = 0usize;
 
+        let mut append = |parser: &Self,
+                          start: usize,
+                          end: usize,
+                          args: &mut Vec<TypeAnnotation>|
+         -> Result<(), Diagnostic> {
+            let mut at = start;
+            let first = parser.type_token(&mut at, end);
+            if first.is_none() {
+                return Ok(());
+            }
+            let span = parser.tokens[at].span.merge(parser.tokens[end - 1].span);
+            if let Some(items) = equalities.as_deref_mut() {
+                let mut next = at + 1;
+                if let Some(TokenKind::Identifier(name)) = first
+                    && matches!(parser.type_token(&mut next, end), Some(TokenKind::Assign))
+                {
+                    if items.iter().any(|(n, _)| n == name) {
+                        return Err(Diagnostic::parse(
+                            span,
+                            format!("duplicate associated type equality {name}"),
+                        ));
+                    }
+                    let mut value = next + 1;
+                    if parser.type_token(&mut value, end).is_none() {
+                        return Err(Diagnostic::parse(span, "expected a type after ="));
+                    }
+                    items.push((
+                        name.clone(),
+                        TypeAnnotation {
+                            text: parser.type_text(value, end)?,
+                            span,
+                        },
+                    ));
+                    return Ok(());
+                }
+                if !items.is_empty() {
+                    return Err(Diagnostic::parse(
+                        span,
+                        "type arguments must precede associated type equalities",
+                    ));
+                }
+            }
+            args.push(TypeAnnotation {
+                text: parser.type_text(at, end)?,
+                span,
+            });
+            Ok(())
+        };
         while angle_depth > 0 {
             match self.peek().kind {
                 TokenKind::LParen => {
@@ -6937,15 +7181,7 @@ impl Parser {
                         && brace_depth == 0 =>
                 {
                     let end_index = self.index;
-                    if segment_start < end_index {
-                        let span = self.tokens[segment_start]
-                            .span
-                            .merge(self.tokens[end_index.saturating_sub(1)].span);
-                        arguments.push(TypeAnnotation {
-                            text: self.type_text(segment_start, end_index)?,
-                            span,
-                        });
-                    }
+                    append(self, segment_start, end_index, &mut arguments)?;
                     self.bump();
                     angle_depth -= 1;
                 }
@@ -6960,15 +7196,7 @@ impl Parser {
                         && brace_depth == 0 =>
                 {
                     let end_index = self.index;
-                    if segment_start < end_index {
-                        let span = self.tokens[segment_start]
-                            .span
-                            .merge(self.tokens[end_index.saturating_sub(1)].span);
-                        arguments.push(TypeAnnotation {
-                            text: self.type_text(segment_start, end_index)?,
-                            span,
-                        });
-                    }
+                    append(self, segment_start, end_index, &mut arguments)?;
                     self.bump();
                     segment_start = self.index;
                 }
@@ -7493,8 +7721,12 @@ fn rewrap_span(expr: Expr, span: Span) -> Expr {
         Expr::Unary { op, expr, .. } => Expr::Unary { op, expr, span },
         Expr::Binary { lhs, op, rhs, .. } => Expr::Binary { lhs, op, rhs, span },
         Expr::Call {
-            callee, arguments, ..
+            callee,
+            arguments,
+            type_args,
+            ..
         } => Expr::Call {
+            type_args,
             callee,
             arguments,
             span,

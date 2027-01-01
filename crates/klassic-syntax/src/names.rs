@@ -539,7 +539,20 @@ impl Finder<'_> {
             Expr::TypeClassDeclaration { name, methods, .. } => {
                 self.declare(name, NameKind::TypeClass, span, scope, top_level);
                 for method in methods {
-                    self.declare(&method.name, NameKind::Function, span, scope, top_level);
+                    let mut method_span = span;
+                    if let Some(token) = self.tokens_in(span).iter().rev().find(|token| {
+                        token.span.end <= method.annotation.span.start
+                            && matches!(token.kind, TokenKind::Def)
+                    }) {
+                        method_span = Span::new(token.span.start, method.annotation.span.end);
+                    }
+                    self.declare(
+                        &method.name,
+                        NameKind::Function,
+                        method_span,
+                        scope,
+                        top_level,
+                    );
                 }
             }
             Expr::TheoremDeclaration { name, params, .. }

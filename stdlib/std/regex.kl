@@ -29,7 +29,7 @@ export enum RegexNode {
 // the flags i, s and m as 0 or 1.
 export record RegexReader { pattern: String; state: Array<Int>; names: Array<String> }
 
-def regexFail(r: RegexReader, message: String): 'a =
+def regexFail<A>(r: RegexReader, message: String): A =
   __fail("#{message} at position #{length(String#byteSlice(r.pattern, 0, r.state[0]))} of the pattern")
 
 // The byte at the position, or -1 at the end.

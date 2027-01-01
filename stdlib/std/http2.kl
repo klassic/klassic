@@ -101,7 +101,7 @@ export {
   def hpackTable(): HpackTable = HpackTable { entries = Array#empty(); state = Array#fromList([0, 0, 4096, 4096]) }
 }
 
-def hpackFail(what: String): 'a = __fail("the headers of a message are damaged: " + what)
+def hpackFail<A>(what: String): A = __fail("the headers of a message are damaged: " + what)
 
 def hpackShrink(table: HpackTable, most: Int): Unit = {
   while(table.state[1] > most) {
@@ -1219,7 +1219,7 @@ def http2Adopt(h: Http2Client, flags: Int, body: Array<Byte>, answers: Array<Str
 // By when something has to happen.
 def http2Until(call: Http2Call): Long = if(call.patience == 0) call.until else nowMillis() + long(call.patience)
 
-def http2Late(h: Http2Client, call: Http2Call): 'a = {
+def http2Late<A>(h: Http2Client, call: Http2Call): A = {
   http2Stop(h, call)
   __fail("the answer did not come in time")
 }
@@ -1357,6 +1357,6 @@ export extension (this: Http2Client) {
   }
 }
 
-export instance Disposable<Http2Client> where {
+export instance Disposable<Http2Client> {
   def dispose(value: Http2Client): Unit = value.close()
 }

@@ -115,18 +115,18 @@ export {
   // Values on their way from some threads to others. `items` holds them from
   // index `state[0]` on; `state[1]` is 1 once the channel is closed, `state[2]`
   // how many it takes at once, or 0 for any number.
-  record Channel<'a> { place: Long; items: Array<'a>; state: Array<Int> }
+  record Channel<A> { place: Long; items: Array<A>; state: Array<Int> }
 
   // `capacity` limits how many values wait to be received; the next `send` then
   // waits as well.
-  def channel(capacity: Int = 0): Channel<'a> = {
+  def channel<A>(capacity: Int = 0): Channel<A> = {
     if(capacity < 0) __fail("a channel cannot have the capacity #{capacity}")
     Channel { place = concurrentPlace(); items = Array#empty(); state = Array#fromList([0, 0, capacity]) }
   }
 }
 
 // The next value, or `None` at the time `end`, unless that is negative.
-def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
+def concurrentReceive<A>(c: Channel<A>, end: Long): Option<A> = {
   concurrentEnter(c.place)
   mutable left = if(end < 0L) -1L else end - Time#nowMillis()
   while(c.items.size() == c.state[0] && c.state[1] == 0 && (end < 0L || left > 0L)) {
@@ -146,7 +146,7 @@ def concurrentReceive(c: Channel<'a>, end: Long): Option<'a> = {
 }
 
 // Move what is left to the front once that is no more than what is gone.
-def concurrentTidy(c: Channel<'a>): Unit = {
+def concurrentTidy<A>(c: Channel<A>): Unit = {
   val gone = c.state[0]
   val left = c.items.size() - gone
   if(gone >= left) {
@@ -160,14 +160,14 @@ def concurrentTidy(c: Channel<'a>): Unit = {
   }
 }
 
-export extension <a>(this: Channel<a>) {
+export extension<A>(this: Channel<A>) {
   // How many values wait to be received.
   def size(): Int = this.items.size() - this.state[0]
 
   def isClosed(): Boolean = this.state[1] == 1
 
   // Hand over `value`. Fails if the channel is closed.
-  def send(value: a): Unit = {
+  def send(value: A): Unit = {
     concurrentEnter(this.place)
     while(this.state[1] == 0 && this.state[2] > 0 && this.items.size() - this.state[0] >= this.state[2]) {
       concurrentWait(this.place, -1L)
@@ -183,10 +183,10 @@ export extension <a>(this: Channel<a>) {
 
   // The next value, for which this waits, or `None` when the channel is closed
   // and nothing is left.
-  def receive(): Option<a> = concurrentReceive(this, -1L)
+  def receive(): Option<A> = concurrentReceive(this, -1L)
 
   // Call `f` with each value until the channel is closed and nothing is left.
-  def foreach(f: (a) => Unit): Unit = {
+  def foreach(f: (A) => Unit): Unit = {
     mutable more = true
     while(more) {
       this.receive() match {
@@ -197,7 +197,7 @@ export extension <a>(this: Channel<a>) {
   }
 
   // The same as `receive`, but also `None` if nothing comes within `millis`.
-  def receiveWithin(millis: Int): Option<a> = concurrentReceive(this, Time#nowMillis() + long(if(millis < 0) 0 else millis))
+  def receiveWithin(millis: Int): Option<A> = concurrentReceive(this, Time#nowMillis() + long(if(millis < 0) 0 else millis))
 
   // No more values follow. What was sent can still be received.
   def close(): Unit = {
@@ -211,12 +211,12 @@ export extension <a>(this: Channel<a>) {
 // ---------- tasks ---------------------------------------------------------------------
 
 // A computation on another thread. `outcome` holds its result once it is done.
-export record Task<'a> { place: Long; outcome: Array<Result<'a, String>> }
+export record Task<A> { place: Long; outcome: Array<Result<A, String>> }
 
 // Start computing `f()` on a thread of its own.
-export def task(f: () => 'a): Task<'a> = {
+export def task<A>(f: () => A): Task<A> = {
   val place = concurrentPlace()
-  val outcome: Array<Result<'a, String>> = Array#empty()
+  val outcome: Array<Result<A, String>> = Array#empty()
   thread(() => {
     val result = attempt(f)
     concurrentEnter(place)
@@ -227,11 +227,11 @@ export def task(f: () => 'a): Task<'a> = {
   Task { place; outcome }
 }
 
-export extension <a>(this: Task<a>) {
+export extension<A>(this: Task<A>) {
   def isDone(): Boolean = this.outcome.size() > 0
 
   // Wait for the value. If the computation failed, this fails in the same way.
-  def await(): a = {
+  def await(): A = {
     concurrentEnter(this.place)
     while(this.outcome.size() == 0) { concurrentWait(this.place, -1L) }
     concurrentLeave(this.place)

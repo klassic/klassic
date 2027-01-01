@@ -1,119 +1,43 @@
-# Type Class Dictionary Passing Implementation
+# How a generic call selects an instance
 
-This document explains how type classes are implemented in Klassic using dictionary passing.
+A dictionary is a useful way to think about the methods that a constraint
+makes available. Klassic resolves the implementation statically.
 
-## Type Class Declaration
-
-```klassic
-typeclass Show<'a> where {
-  show: ('a) => String;
+~~~klassic
+typeclass Show<A> {
+  def show(x: A): String
 }
-```
-
-This declares a type class `Show` with a single method `show`.
-
-## Instance Declaration
-
-```klassic
-instance Show<Int> where {
-  def show(x: Int): String = "Int(" + x + ")"
+instance Show<Int> {
+  def show(x: Int): String = "Int(#{x})"
+}
+instance Show<String> {
+  def show(x: String): String = x
 }
 
-instance Show<String> where {
-  def show(x: String): String = "\"" + x + "\""
-}
-```
+def display<A, using Show<A>>(x: A): String = show(x)
 
-## Dictionary Transformation
+println(display(42))
+println(display("hello"))
+~~~
 
-The compiler transforms these declarations into:
+The body of `display` can call `show` because the declaration requires
+`Show<A>`. At the first call the compiler selects `Show<Int>`. At the
+second it selects `Show<String>`. A generic wrapper can pass that
+requirement along, even when it comes from another module.
 
-```klassic
-// Generated dictionary for Show<Int>
-val Show_Int_dict = {
-  show: (x: Int) => "Int(" + x + ")"
-}
+## When the input alone is insufficient
 
-// Generated dictionary for Show<String>
-val Show_String_dict = {
-  show: (x: String) => "\"" + x + "\""
-}
-```
+In [generic-using.kl](generic-using.kl), both conversions accept an
+`Int`. The expected result in `val text: String = change(42)` selects
+`Convert<Int, String>`. The call `convert<Int, Double>(42)` explicitly
+selects the other implementation. Without either hint, `convert(42)`
+is ambiguous.
 
-## Function with Type Class Constraint
+## Across module boundaries
 
-```klassic
-def display<'a>(x: 'a): String where Show<'a> = {
-  show(x)
-}
-```
-
-This is transformed to:
-
-```klassic
-def display<'a>(Show_dict: { show: ('a) => String }, x: 'a): String = {
-  Show_dict.show(x)
-}
-```
-
-## Method Call Resolution
-
-When you call:
-
-```klassic
-display(42)
-display("Hello")
-```
-
-The compiler transforms these to:
-
-```klassic
-display(Show_Int_dict, 42)
-display(Show_String_dict, "Hello")
-```
-
-## Multiple Constraints
-
-```klassic
-def showAndCompare<'a>(x: 'a, y: 'a): String where (Show<'a>, Eq<'a>) = {
-  if (equals(x, y)) {
-    show(x) + " equals " + show(y)
-  } else {
-    show(x) + " not equals " + show(y)
-  }
-}
-```
-
-Transforms to:
-
-```klassic
-def showAndCompare<'a>(
-  Show_dict: { show: ('a) => String },
-  Eq_dict: { equals: ('a, 'a) => Boolean },
-  x: 'a, 
-  y: 'a
-): String = {
-  if (Eq_dict.equals(x, y)) {
-    Show_dict.show(x) + " equals " + Show_dict.show(y)
-  } else {
-    Show_dict.show(x) + " not equals " + Show_dict.show(y)
-  }
-}
-```
-
-## Implementation Details
-
-1. **Type Class Methods**: When a type class method like `show` is called, the compiler looks up which type class it belongs to.
-
-2. **Instance Resolution**: Based on the type of the first argument, the compiler finds the matching instance.
-
-3. **Dictionary Access**: The method call is transformed to access the method from the appropriate dictionary.
-
-4. **Compile-Time Resolution**: All instance resolution happens at compile time, so there's no runtime overhead for looking up instances.
-
-## Benefits
-
-- **Type Safety**: The compiler ensures that instances exist for all used type classes
-- **Modularity**: New instances can be added without modifying existing code
-- **Performance**: Dictionary passing has minimal runtime overhead
-- **Clarity**: The transformation is straightforward and predictable
+A compiled generic definition carries its requirements in the module
+interface. At a concrete use the compiler checks the full argument list
+against the visible instances and their requirements. A unique most
+specific match determines the methods and associated types. If a new
+specialization changes a choice already compiled into a module, rebuild
+the module that made the choice. See [compiled modules](../docs/compiler/compiled-modules.md).

@@ -40,7 +40,7 @@ export record TlsAnswer {
 // A message being read: the position.
 export record TlsReader { bytes: Array<Byte>; state: Array<Int> }
 
-def tlsFail(message: String): 'a = __fail("TLS: #{message}")
+def tlsFail<A>(message: String): A = __fail("TLS: #{message}")
 
 // ---------- messages -----------------------------------------------------------------
 

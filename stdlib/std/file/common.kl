@@ -31,7 +31,7 @@ export {
 val fileBufferBytes: Int = 65536
 val fileMemoryBytes: Int = 65600
 
-def fileFail(what: String, answer: Long): 'a = {
+def fileFail<A>(what: String, answer: Long): A = {
   val error = int(0L - answer)
   val reason = fileSystemReason(error)
   __fail(what + ": " + (if(reason == "") "error #{error}" else reason))
@@ -384,7 +384,7 @@ export extension (this: File) {
   def close(): Unit = dispose(this)
 }
 
-export instance Disposable<File> where {
+export instance Disposable<File> {
   // Write what is left and give the file back. Nothing happens the second time.
   def dispose(file: File): Unit =
     if(file.state[2] == 0L) {
@@ -400,14 +400,14 @@ export instance Disposable<File> where {
 
 // Call `use` with the open file and close it afterwards, also when that fails:
 // `withFile(createFile("a.txt"), (f) => f.writeLine("one"))`.
-export def withFile(file: File, use: (File) => 'a): 'a = {
+export def withFile<A>(file: File, use: (File) => A): A = {
   use(file)
 } cleanup {
   dispose(file)
 }
 
 // Call `f` with each line of a file, however large it is.
-export def eachLine(path: String, f: (String) => 'a): Unit = withFile(openFile(path), (file) => {
+export def eachLine<A>(path: String, f: (String) => A): Unit = withFile(openFile(path), (file) => {
   mutable line = file.readLine()
   while(line != null) {
     f(line)

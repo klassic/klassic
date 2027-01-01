@@ -131,7 +131,7 @@ def jwtFits(key: TokenKey, text: String, signature: Array<Byte>): Boolean = {
 
 // A token with `claims`, a record or a map, without those that are null. With `seconds` it says when it was made
 // (`iat`) and ends (`exp`) so many seconds later.
-export def signToken(claims: 'a, key: TokenKey, seconds: Long = 0L): String where JsonForm<'a> = toJson(claims) match {
+export def signToken<A, using JsonForm<A>>(claims: A, key: TokenKey, seconds: Long = 0L): String = toJson(claims) match {
   case JObj(members) => {
     val now = Time#nowMillis() / 1000L
     mutable all: Map<String, Json> = %[]
@@ -148,7 +148,7 @@ export def signToken(claims: 'a, key: TokenKey, seconds: Long = 0L): String wher
 // run-time error, which `attempt` receives, if the token was not signed with `key`,
 // if it has ended or not begun by more than a minute, or if it is not from `issuer`
 // or not for `audience`, where these are given.
-export def readToken(token: String, key: TokenKey, issuer: String = "", audience: String = ""): 'a where JsonForm<'a> =
+export def readToken<A, using JsonForm<A>>(token: String, key: TokenKey, issuer: String = "", audience: String = ""): A =
   fromJson(jwtClaims(token, key, issuer, audience))
 
 def jwtPart(text: String): Json = attempt(() => textOf(fromBase64(text))) match {

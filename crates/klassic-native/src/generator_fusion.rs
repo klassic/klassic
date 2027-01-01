@@ -64,6 +64,7 @@ pub(super) fn applied(
 ) -> Option<Expr> {
     let Expr::Lambda { params, body, .. } = function else {
         return Some(Expr::Call {
+            type_args: Default::default(),
             callee: Box::new(function.clone()),
             arguments,
             span,
@@ -130,6 +131,7 @@ pub(super) fn apply_lambdas(expr: &mut Expr, taken: &mut HashSet<String>) -> Opt
     });
     fine?;
     if let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,
@@ -224,6 +226,7 @@ impl<M: Machine> Emitter<M> {
         let mut expr = call.clone();
         for _ in 0..DEEPEST {
             let Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,
@@ -480,6 +483,7 @@ impl<M: Machine> Emitter<M> {
         let mut expr = expr.clone();
         for _ in 0..DEEPEST {
             let Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,

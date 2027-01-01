@@ -1,172 +1,171 @@
 # Type Classes
 
-Klassic supports type classes with method dispatch resolved by the
-type checker. Higher-kinded examples work too.
-
-## Defining a class
+A type class names an operation and tells the compiler which types determine
+its implementation. Read the parameters of `display` from left to right.
+`A` is a type chosen by the caller. `using Show<A>` says that the caller
+must supply a type for which the compiler can select a `Show` instance.
 
 ```klassic
-typeclass Show<'a> where {
-  show: ('a) => String
+typeclass Show<A> {
+  def show(value: A): String
 }
+
+instance Show<Int> {
+  def show(value: Int): String = "item #{value}"
+}
+
+def display<A, using Show<A>>(value: A): String = show(value)
+println(display(42))
 ```
 
-`'a` is a type variable. The class declares one method, `show`, of
-the given signature. It can also be written like a function without a body, and
-`where` may be left out, here and in instances:
+The declaration binds the type parameter. Capitalization is a convention.
+Use short names such as `A` and `B` for interchangeable types, and names
+such as `Key` and `Value` when the two roles differ. Write the parameters
+first, then a comma and one `using` followed by all the constraints. Their
+order is immaterial. Resource management still uses `using (...) { ... }`.
 
-```klassic
-typeclass Show<'a> {
-  def show(x: 'a): String
-}
-```
+## Generic instances and extensions
 
-## Implementing instances
-
-```klassic
-typeclass Show<'a> where {
-  show: ('a) => String
-}
-
-instance Show<Int> where {
-  def show(x: Int): String = "Int: " + x
-}
-
-instance Show<Boolean> where {
-  def show(b: Boolean): String = if(b) "yes" else "no"
-}
-```
-
-An instance has every method of its class, and a type has at most one
-instance of a class. Classes and instances can be used before the place where
-they are written.
-
-## Methods chosen by their result
-
-A method need not take a value of the class's type. What the program does with
-the result then says which instance is meant:
-
-```klassic
-typeclass Monoid<'a> where {
-  zero: () => 'a
-  plus: ('a, 'a) => 'a
-}
-
-instance Monoid<Int> where {
-  def zero(): Int = 0
-  def plus(x: Int, y: Int): Int = x + y
-}
-
-instance Monoid<String> where {
-  def zero(): String = ""
-  def plus(x: String, y: String): String = x + y
-}
-
-def sum(xs: List<'a>): 'a where Monoid<'a> =
-  xs.foldLeft(zero(), (a, b) => plus(a, b))
-
-println(sum([1, 2, 3]))    // 6
-println(sum(["a", "b"]))   // ab
-
-val nothing: String = zero()
-```
-
-Where nothing says it, as in `println(zero())`, the compiler asks for a type.
-
-An instance can be for a generic type, and there can be another for a special
-case of it. The more specific one is meant wherever both fit:
-
-```klassic
-typeclass Show<'a> where {
-  show: ('a) => String
-}
-
-instance Show<Int> where {
-  def show(x: Int): String = "Int: " + x
-}
-
-instance Show<Option<'a>> where Show<'a> {
-  def show(x: Option<'a>): String = x match {
-    case Some(v) => "some " + show(v)
-    case None => "nothing"
+```klassic,norun
+instance<A, using Show<A>> Show<Option<A>> {
+  def show(value: Option<A>): String = value match {
+    case Some(x) => show(x)
+    case None => "none"
   }
 }
 
-instance Show<Option<Boolean>> where {
-  def show(x: Option<Boolean>): String = "a flag, perhaps"
+extension<A, using Show<A>>(this: List<A>) {
+  def showFirst(): String = show(head(this))
+  def convertAll<B, using Convert<A, B>>(): List<B> =
+    this.map((x) => convert(x))
 }
-
-println(show(Some(Some(1))))   // some some Int: 1
-println(show(Some(true)))      // a flag, perhaps
 ```
 
-## Constrained polymorphism
+The extension binds `A`. Only `convertAll` needs `B` and the conversion.
+Similarly, put a constraint on a record or enum only when every use of
+that type needs it. Both constructing a `Box<Int>` and naming it in a
+signature require `Show<Int>` for `record Box<A, using Show<A>> { value: A }`.
 
-Functions can require a class constraint two ways. Both compile to
-the same thing.
-
-### Inline shorthand (preferred when single-class)
-
-```klassic,norun
-def display<Show 'a>(x: 'a): String = show(x)
-```
-
-`<Show 'a>` declares the type variable `'a` and adds a `Show<'a>`
-constraint in one go. Multiple constraints stack naturally:
-
-```klassic,norun
-typeclass Eq<'a> where {
-  equals: ('a, 'a) => Boolean
-}
-
-instance Eq<Int> where {
-  def equals(x: Int, y: Int): Boolean = x == y
-}
-
-def show_equal<Show 'a, Eq 'a>(x: 'a, y: 'a): String =
-  if(equals(x, y)) show(x) + " equals " + show(y)
-  else show(x) + " not equals " + show(y)
-```
-
-Different type variables can carry their own constraints:
-
-```klassic,norun
-def pair<Show 'a, Show 'b>(x: 'a, y: 'b): String =
-  show(x) + " / " + show(y)
-```
-
-### Explicit `where` clause
-
-The longer form is still accepted (and required for multi-argument
-class constraints):
-
-```klassic,norun
-def display<'a>(x: 'a): String where Show<'a> = show(x)
-```
-
-Both forms compose — you can mix inline shorthand with extra `where`
-constraints if that reads better:
-
-```klassic,norun
-def both<Show 'a>(x: 'a, y: 'a): String where Eq<'a> =
-  if(equals(x, y)) show(x) else show(y)
-```
-
-When the type checker sees `display(42)`, it picks `Show<Int>` from
-the available instances and inlines the right `show` implementation.
-
-## Higher-kinded constraints
-
-Type variables of kind `* -> *` work too:
+## Choosing an implementation
 
 ```klassic
-typeclass Functor<'f> where {
-  fmap: ('a) => ('b) => ('f<'a>) => 'f<'b>
+typeclass Convert<From, To> {
+  def convert(value: From): To
 }
+
+instance Convert<Int, String> {
+  def convert(value: Int): String = "item #{value}"
+}
+instance Convert<Int, Double> {
+  def convert(value: Int): Double = 2.5
+}
+
+def change<A, B, using Convert<A, B>>(value: A): B = convert(value)
+val text: String = change(42)
+println(text)
+println(convert<Int, Double>(42))
 ```
 
-You can use `instance Functor<List>` to declare how `fmap` lifts a
-function over a list.
+The result annotation selects the string conversion. The second call
+supplies both types explicitly. A bare `convert(42)` leaves two choices.
+The compiler reports the candidates and asks for a type.
+
+The most specific applicable instance wins. A `Show<List<Byte>>` takes
+precedence over a generic `Show<List<A>>`. Neither `Foo<A, Int>` nor
+`Foo<String, B>` is more specific at `Foo<String, Int>`. That use is
+ambiguous regardless of import or declaration order.
+
+## Associated types
+
+Use an associated type when choosing the argument types determines a
+single result. Each instance defines every associated type once.
+
+```klassic
+typeclass Add<Left, Right> {
+  type Output
+  def add(x: Left, y: Right): Output
+}
+instance Add<Int, Double> {
+  type Output = Double
+  def add(x: Int, y: Double): Double = double(x) + y
+}
+
+def plus<A, B, using Add<A, B>>(x: A, y: B): Add<A, B>.Output = add(x, y)
+println(plus(2, 0.5))
+```
+
+## Requiring a particular associated type
+
+To return a square with the same type as its input, require the result of
+multiplication to be that type. A prerequisite can carry the same guarantee.
+
+```klassic
+typeclass Mul<Left, Right> {
+  type Output
+  def mul(left: Left, right: Right): Output
+}
+
+instance Mul<Int, Int> {
+  type Output = Int
+  def mul(left: Int, right: Int): Int = left * right
+}
+
+def square<A, using Mul<A, A, Output = A>>(x: A): A = mul(x, x)
+
+typeclass Numeric<A, using Mul<A, A, Output = A>> {}
+instance Numeric<Int> {}
+
+def viaNumeric<A, using Numeric<A>>(x: A): A = mul(x, x)
+println(square(5))
+println(viaNumeric(6))
+```
+
+The compiler selects the instance for the two operands, then checks
+`Output = A`. An instance whose output differs cannot be used for this
+call. The equality never adds a third operand or selects an alternative
+instance. Put named equalities after the positional types. For a class
+with two associated types, a constraint such as
+`Transform<A, Output = A, Items = List<A>>` checks both.
+
+## Prerequisites and type constructors
+
+A class can require another class. Every `Ord<A>` instance needs
+`Eq<A>`, so a function constrained by `Ord<A>` can call `equal` as well.
+
+```klassic
+typeclass Eq<A> { def equal(left: A, right: A): Boolean }
+typeclass Ord<A, using Eq<A>> { def before(left: A, right: A): Boolean }
+def same<A, using Ord<A>>(x: A, y: A): Boolean = equal(x, y)
+```
+
+A parameter used as `F<A>` stands for a type constructor taking one
+argument. The method declares its own element types.
+
+```klassic
+typeclass Functor<F> {
+  def fmap<A, B>(values: F<A>, f: (A) => B): F<B>
+}
+instance Functor<List> {
+  def fmap<A, B>(values: List<A>, f: (A) => B): List<B> = values.map(f)
+}
+println(fmap([1, 2], (x) => x + 1))
+```
+
+## Migration
+
+| Earlier spelling | Recommended spelling |
+| --- | --- |
+| `def id<'a>(x: 'a): 'a` | `def id<A>(x: A): A` |
+| `def f<Show 'a>(x: 'a): String` | `def f<A, using Show<A>>(x: A): String` |
+| `def f<a>(x: a): String where Show<a>` | `def f<A, using Show<A>>(x: A): String` |
+| `show: ('a) => String` | `def show(value: A): String` |
+| `instance Show<List<'a>> where Show<'a>` | `instance<A, using Show<A>> Show<List<A>>` |
+
+Earlier source spellings remain accepted. Rebuild existing module objects
+with the new compiler. Version 7 stores method parameters, constructor
+arities, constraints, instance heads and associated types. Rebuild a
+dependent module when a changed instance selection makes its compiled
+assumptions invalid.
 
 ## Built-in operator classes
 
@@ -174,12 +173,12 @@ The arithmetic operators are themselves type-class-constrained, so you
 get the same overloading for free — no `instance` declarations needed.
 `+` requires `Plus` (the numeric types and `String`), while `-`, `*`,
 `/`, and unary minus require `Num` (numbers only); you can write them too:
-`def larger<a>(x: a, y: a): a where Num<a> = if(x > y) x else y`. An unannotated helper
+`def larger<A, using Num<A>>(x: A, y: A): A = if(x > y) x else y`. An unannotated helper
 therefore infers a *polymorphic* signature instead of being pinned to
 `Int`:
 
 ```klassic
-def add(x, y) = x + y     // (a, a) -> a  where Plus<a>
+def add(x, y) = x + y     // <A, using Plus<A>>(A, A) => A
 println(add(1, 2))        // 3
 println(add(1.0, 2.0))    // 3.0
 println(add("a", "b"))    // ab

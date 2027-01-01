@@ -26,6 +26,7 @@ macro_rules! numeric_type {
     };
 }
 
+mod generics;
 mod similar;
 
 pub mod numeric;
@@ -229,6 +230,7 @@ fn open_vars(ty: &Type, constraints: &[Constraint], generalized: &[GenericVar]) 
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct RecordSchema {
+    constraints: Vec<Constraint>,
     type_params: Vec<String>,
     fields: Vec<(String, Type)>,
 }
@@ -237,6 +239,7 @@ impl RecordSchema {
     /// The record as the only variant of an enum, as its patterns see it.
     fn as_variant(&self, name: &str) -> EnumSchema {
         EnumSchema {
+            constraints: self.constraints.clone(),
             type_params: self.type_params.clone(),
             variants: vec![(
                 format!("{RECORD_PATTERN}{name}"),
@@ -251,6 +254,7 @@ impl RecordSchema {
 /// variant's field types, expressed over `Type::Generic` parameters.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct EnumSchema {
+    constraints: Vec<Constraint>,
     type_params: Vec<String>,
     variants: Vec<(String, Vec<Type>)>,
     /// Process-wide monotonic registration order (see
@@ -270,18 +274,25 @@ struct EnumSchema {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct TypeClassMethodInfo {
+    type_params: Vec<String>,
+    constraints: Vec<Constraint>,
     name: String,
     ty: Type,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct TypeClassInfo {
+    /// Constructor arity, or None when no method uses this parameter.
+    kinds: Vec<Option<usize>>,
+    prerequisites: Vec<Constraint>,
+    associated_types: Vec<String>,
     type_params: Vec<String>,
     methods: Vec<TypeClassMethodInfo>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Constraint {
+    equalities: Vec<(String, Type)>,
     class_name: String,
     arguments: Vec<Type>,
     /// Where a method is called that the receiver's type has to have
@@ -298,10 +309,28 @@ struct Origin {
 }
 
 impl Constraint {
+    fn map_types(&self, mut f: impl FnMut(&Type) -> Type) -> Self {
+        Self {
+            class_name: self.class_name.clone(),
+            arguments: self.arguments.iter().map(&mut f).collect(),
+            equalities: self
+                .equalities
+                .iter()
+                .map(|(n, t)| (n.clone(), f(t)))
+                .collect(),
+            origin: self.origin.clone(),
+        }
+    }
+    fn types(&self) -> impl Iterator<Item = &Type> {
+        self.arguments
+            .iter()
+            .chain(self.equalities.iter().map(|(_, t)| t))
+    }
     fn of_class(class_name: &str, arguments: Vec<Type>) -> Self {
         Self {
             class_name: class_name.to_string(),
             arguments,
+            equalities: Vec::new(),
             origin: None,
         }
     }
@@ -314,6 +343,8 @@ impl Constraint {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 struct InstanceInfo {
+    parameters: Vec<String>,
+    associated_types: Vec<(String, Type)>,
     provided: Constraint,
     requirements: Vec<Constraint>,
     private_to: Option<(String, Span)>,
@@ -365,6 +396,9 @@ struct TypeChecker {
     /// `def f(x: 'a)`. An annotation in the body means the same ones.
     signature_variables: HashMap<String, Type>,
     /// The numbers of the bindings that are methods of type classes.
+    projection_site: Option<Span>,
+    projections: RefCell<Vec<(String, Vec<Type>)>>,
+    projection_cycle: Cell<bool>,
     class_methods: HashSet<u32>,
     instances: Vec<InstanceInfo>,
     current_module: Option<String>,
@@ -958,7 +992,12 @@ where
     checker.typeclasses.extend(resolve_user_typeclass_infos());
     checker.instances.extend(resolve_user_instance_types());
     let declared = checker.record_schemas.keys();
-    numeric::reject_unknown_types(expr, declared.chain(checker.enum_schemas.keys()))?;
+    numeric::reject_unknown_types(
+        expr,
+        declared
+            .chain(checker.enum_schemas.keys())
+            .chain(checker.typeclasses.keys()),
+    )?;
     for (name, stored) in resolve_user_binding_types() {
         let adopted = checker.adopt_stored_type(&stored);
         checker.declare(
@@ -1166,7 +1205,7 @@ impl TypeChecker {
             }
         }
         for c in &stored.constraints {
-            for arg in &c.arguments {
+            for arg in c.types() {
                 collect_var_ids(arg, &mut type_map, &mut row_map);
             }
         }
@@ -1191,15 +1230,7 @@ impl TypeChecker {
             constraints: stored
                 .constraints
                 .iter()
-                .map(|c| Constraint {
-                    class_name: c.class_name.clone(),
-                    arguments: c
-                        .arguments
-                        .iter()
-                        .map(|t| rewrite_var_ids(t, &type_map, &row_map))
-                        .collect(),
-                    origin: c.origin.clone(),
-                })
+                .map(|c| c.map_types(|t| rewrite_var_ids(t, &type_map, &row_map)))
                 .collect(),
         }
     }
@@ -1482,6 +1513,48 @@ impl TypeChecker {
             Type::Applied(head, args) => {
                 let head = self.resolve(head);
                 let args: Vec<Type> = args.iter().map(|arg| self.resolve(arg)).collect();
+                if let Type::Named(name) = &head
+                    && let Some((class, member)) = name.split_once('.')
+                    && let Some(value) = self.promised_projection(class, &args, member)
+                {
+                    let key = (name.clone(), args.clone());
+                    if self.projections.borrow().contains(&key)
+                        || self.projections.borrow().len() >= 64
+                    {
+                        self.projection_cycle.set(true);
+                        return Type::Dynamic;
+                    }
+                    self.projections.borrow_mut().push(key);
+                    let result = self.resolve(value);
+                    self.projections.borrow_mut().pop();
+                    return result;
+                }
+                if let Type::Named(name) = &head
+                    && let Some((class, member)) = name.split_once('.')
+                    && args.iter().all(|arg| free_vars(arg).is_empty())
+                {
+                    let bound = Constraint::of_class(class, args.clone());
+                    if let Some((head, instance)) = self
+                        .selected_instance(&bound, self.projection_site.unwrap_or(Span::new(0, 0)))
+                        && let Some((_, ty)) = instance
+                            .associated_types
+                            .iter()
+                            .find(|(key, _)| key == member)
+                        && let Some(mapping) = match_types(&head, &args)
+                    {
+                        let key = (name.clone(), args.clone());
+                        if self.projections.borrow().len() >= 64
+                            || self.projections.borrow().contains(&key)
+                        {
+                            self.projection_cycle.set(true);
+                            return Type::Dynamic;
+                        }
+                        self.projections.borrow_mut().push(key);
+                        let result = self.resolve(&replace_generic_vars(ty, &mapping));
+                        self.projections.borrow_mut().pop();
+                        return result;
+                    }
+                }
                 // Annotations parse enum names as `Named` / applied
                 // `Named`; normalize to the nominal enum type here so
                 // every consumer sees one representation. The head may
@@ -1686,15 +1759,7 @@ impl TypeChecker {
     }
 
     fn resolve_constraint(&self, constraint: &Constraint) -> Constraint {
-        Constraint {
-            class_name: constraint.class_name.clone(),
-            arguments: constraint
-                .arguments
-                .iter()
-                .map(|argument| self.resolve(argument))
-                .collect(),
-            origin: constraint.origin.clone(),
-        }
+        constraint.map_types(|arg| self.resolve(arg))
     }
 
     fn unify(&mut self, lhs: Type, rhs: Type, span: Span) -> Result<Type, Diagnostic> {
@@ -2264,6 +2329,10 @@ impl TypeChecker {
                 signatures::explain_counts(expr, &mut error);
                 error
             })?;
+        if self.projection_cycle.get() {
+            return Err(type_error(expr.span(), "cyclic associated type definition"));
+        }
+        self.check_type_uses(expr)?;
         self.reject_growing_types(expr)?;
         if let Some(store) = store {
             for (name, kind, key, bytes) in saved {
@@ -2354,6 +2423,7 @@ impl TypeChecker {
                     }
                     let candidate = candidate.filter(|_| !hit);
                     self.restored_methods = hit;
+                    self.projection_site = Some(expression.span());
                     self.current_top_level_def = match expression {
                         Expr::DefDecl { name, .. } => Some(name.clone()),
                         _ => None,
@@ -2513,10 +2583,8 @@ impl TypeChecker {
             .collect();
         for constraint in self.inferred_constraints.split_off(since) {
             let resolved = self.resolve_constraint(&constraint);
-            let promised = given.iter().any(|given| {
-                given.class_name == resolved.class_name && given.arguments == resolved.arguments
-            });
-            if promised {
+            let promised = resolved.implied_by(&given);
+            if promised || self.follows_from(&resolved, &given, &mut vec![]) {
                 continue;
             }
             let variable = match resolved.arguments.as_slice() {
@@ -2535,7 +2603,7 @@ impl TypeChecker {
                 return Err(type_error(
                     origin.span,
                     format!(
-                        "this needs a `{class}<{name}>`; add it to the `where` of the instance"
+                        "this needs a `{class}<{name}>`; add `using {class}<{name}>` after the type parameters of the instance"
                     ),
                 ));
             }
@@ -2551,13 +2619,26 @@ impl TypeChecker {
             .origin
             .as_ref()
             .map_or(span, |origin| origin.span);
-        let provided: Vec<Constraint> = self
-            .instances
-            .iter()
-            .filter(|instance| instance.visible_at(self.lexical_site(span)))
-            .map(|instance| instance.provided.clone())
-            .filter(|provided| provided.class_name == constraint.class_name)
-            .collect();
+        let provided: Vec<Constraint> =
+            self.instances
+                .iter()
+                .filter(|instance| instance.visible_at(self.lexical_site(span)))
+                .map(|instance| instance.provided.clone())
+                .filter(|provided| provided.class_name == constraint.class_name)
+                .filter(|provided| {
+                    let mut vars = HashMap::default();
+                    provided.arguments.iter().zip(&constraint.arguments).all(
+                        |(candidate, required)| {
+                            !free_vars(required).is_empty()
+                                || match_type_pattern(
+                                    &self.normalize_constraint_type(candidate.clone()),
+                                    required,
+                                    &mut vars,
+                                )
+                        },
+                    )
+                })
+                .collect();
         let class = &constraint.class_name;
         match provided.as_slice() {
             // A result-only call such as zero() must not fall through to
@@ -2575,6 +2656,22 @@ impl TypeChecker {
                     ),
                 ))
             }
+            [] if constraint
+                .arguments
+                .iter()
+                .any(|arg| free_vars(arg).is_empty()) =>
+            {
+                let args = constraint
+                    .arguments
+                    .iter()
+                    .map(display_type)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(type_error(
+                    span,
+                    format!("missing instance for {class}<{args}>"),
+                ))
+            }
             // A class without instances belongs to code that never runs.
             [] => Ok(()),
             [only] => {
@@ -2585,20 +2682,19 @@ impl TypeChecker {
                 }
                 Ok(())
             }
-            _ if constraint
+            _ if !constraint
                 .arguments
                 .iter()
-                .all(|argument| matches!(argument, Type::Var(_))) =>
+                .any(|arg| matches!(arg, Type::Var(_))) =>
             {
-                Err(type_error(
-                    span,
-                    format!(
-                        "nothing here says which instance of `{class}` is meant; give the \
-                         value a type, as in `val x: T = ...`"
-                    ),
-                ))
+                Ok(())
             }
-            _ => Ok(()),
+            _ => Err(generics::ambiguity(
+                class,
+                provided.iter().map(|c| c.arguments.as_slice()),
+                span,
+                true,
+            )),
         }
     }
 
@@ -2891,7 +2987,7 @@ impl TypeChecker {
                 .and_then(|argument| variables.iter().find(|(_, ty)| ty == argument))
                 .map_or("_", |(variable, _)| variable.as_str());
             let needs = format!("`{}<{variable}>`", found.class_name);
-            return error(needs, "`where` clause");
+            return error(needs, "`using` clause");
         }
         Ok(())
     }
@@ -3102,7 +3198,7 @@ impl TypeChecker {
                 ..
             } => {
                 if self.scopes.len() > self.top_level_scopes {
-                    self.declare_class(name, type_params, methods);
+                    self.declare_class(name, type_params, methods, expr.span())?;
                 }
                 Ok(Type::Unit)
             }
@@ -3156,8 +3252,13 @@ impl TypeChecker {
                         ..
                     } = &**details;
                     self.push_scope();
+                    let outer = self.promised.len();
                     let result = (|| {
                         let mut named = HashMap::default();
+                        let head = self.instance_arguments(for_type_annotation, &mut named);
+                        for parameter in &details.type_params {
+                            named.insert(parameter.clone(), self.fresh_var());
+                        }
                         let mut param_types = Vec::with_capacity(params.len());
                         for (index, param) in params.iter().enumerate() {
                             let ty = param_annotations
@@ -3177,22 +3278,52 @@ impl TypeChecker {
                             })
                             .unwrap_or_else(|| self.fresh_var());
 
-                        // (2) signature vs class method instantiated at the
-                        // instance type. Single-parameter classes only; the
-                        // shared `named` map keeps a generic instance's type
-                        // variable (`Show<List<'a>>`) consistent between the
-                        // instance type and the method signature.
+                        // Substitute the complete instance head in one environment.
                         if let Some(info) = &class_info
-                            && info.type_params.len() == 1
                             && let Some(class_method) =
                                 info.methods.iter().find(|m| &m.name == method_name)
                         {
-                            let instance_type = self
-                                .parse_annotation_with_named_vars(for_type_annotation, &mut named);
-                            let instance_type = self.normalize_constraint_type(instance_type);
-                            let substitutions: HashMap<String, Type> =
-                                std::iter::once((info.type_params[0].clone(), instance_type))
-                                    .collect();
+                            let mut substitutions: HashMap<String, Type> = info
+                                .type_params
+                                .iter()
+                                .cloned()
+                                .zip(
+                                    head.into_iter()
+                                        .map(|ty| self.normalize_constraint_type(ty)),
+                                )
+                                .collect();
+                            if class_method.type_params.len() != details.type_params.len() {
+                                return Err(type_error(
+                                    *method_span,
+                                    "wrong number of method type parameters",
+                                ));
+                            }
+                            for (parameter, actual) in
+                                class_method.type_params.iter().zip(&details.type_params)
+                            {
+                                substitutions.insert(parameter.clone(), named[actual].clone());
+                            }
+                            for (name, ty) in &for_type_annotation.associated_types {
+                                substitutions.insert(
+                                    name.clone(),
+                                    self.parse_annotation_with_named_vars(ty, &mut named),
+                                );
+                            }
+                            let actual_bounds = self.build_constraints(
+                                &details.constraints,
+                                &mut named,
+                                *method_span,
+                            )?;
+                            let mut declared_bounds =
+                                generics::instantiate(&class_method.constraints, &substitutions);
+                            self.expand_bounds(&mut declared_bounds);
+                            self.promised.extend(declared_bounds.iter().cloned());
+                            if actual_bounds.iter().any(|c| !declared_bounds.contains(c)) {
+                                return Err(type_error(
+                                    *method_span,
+                                    "instance method requires an extra constraint",
+                                ));
+                            }
                             let expected = substitute_generics(&class_method.ty, &substitutions);
                             // Only compare when the class declares the member
                             // as a function; a non-function member type is a
@@ -3202,10 +3333,34 @@ impl TypeChecker {
                                     param_types.clone(),
                                     Box::new(return_type.clone()),
                                 );
-                                self.unify(expected, actual, *method_span)?;
+                                self.unify(expected.clone(), actual.clone(), *method_span)?;
+                                // Numeric widening is allowed at a call, but an instance
+                                // must implement exactly the declared representation.
+                                let (expected, actual) =
+                                    (self.resolve(&expected), self.resolve(&actual));
+                                if expected != actual
+                                    && !self.mentions(&expected, |ty| matches!(ty, Type::Dynamic))
+                                    && !self.mentions(&actual, |ty| matches!(ty, Type::Dynamic))
+                                {
+                                    return Err(type_error(
+                                        *method_span,
+                                        format!(
+                                            "type mismatch: expected {}, found {}",
+                                            display_type(&expected),
+                                            display_type(&actual)
+                                        ),
+                                    ));
+                                }
                             }
                         }
 
+                        let mut given = self.build_constraints(constraints, &mut named, *span)?;
+                        given.extend(self.build_constraints(
+                            &details.constraints,
+                            &mut named,
+                            *method_span,
+                        )?);
+                        self.promised.extend(given.iter().cloned());
                         // (1) body vs declared return type.
                         let body_type = if self.restored_methods {
                             return_type.clone()
@@ -3224,12 +3379,11 @@ impl TypeChecker {
                                 constraints: vec![],
                             },
                         );
-                        self.parse_annotation_with_named_vars(for_type_annotation, &mut named);
-                        let given = self.build_constraints(constraints, &mut named, *span)?;
                         self.discharge_constraints(since, &given, &named)?;
                         // It is called for every type the instance is for.
                         self.require_written_signature(method_name, &named, &[], &[], *method_span)
                     })();
+                    self.promised.truncate(outer);
                     self.pop_scope();
                     result?;
                 }
@@ -3940,6 +4094,7 @@ impl TypeChecker {
                 }
             }
             Expr::Call {
+                type_args,
                 callee,
                 arguments,
                 span,
@@ -3951,6 +4106,23 @@ impl TypeChecker {
                 {
                     self.note_trust(&binding);
                     let (callee_type, constraints) = self.instantiate_binding_signature(&binding);
+                    if !type_args.is_empty() {
+                        let Some(head) = constraints.first().filter(|_| self.is_class_method(name))
+                        else {
+                            return Err(type_error(*span, "expected a typeclass method"));
+                        };
+                        if type_args.len() != head.arguments.len() {
+                            return Err(type_error(
+                                *span,
+                                "incorrect number of explicit type arguments",
+                            ));
+                        }
+                        let mut named = HashMap::default();
+                        for (arg, expected) in type_args.iter().zip(&head.arguments) {
+                            let actual = self.parse_annotation_with_named_vars(arg, &mut named);
+                            self.unify(expected.clone(), actual, arg.span)?;
+                        }
+                    }
                     self.numeric.record(callee, &callee_type);
                     if self.is_class_method(name) {
                         self.numeric.mark_class_method(callee);
@@ -3973,7 +4145,11 @@ impl TypeChecker {
                         });
                     }
                     self.answer_as_wanted(expr, &callee_type, *span)?;
-                    let result = self.infer_call(callee_type, arguments, *span, &noun)?;
+                    let result = self
+                        .infer_call(callee_type, arguments, *span, &noun)
+                        .map_err(|error| {
+                            self.name_with_by(error, callee, arguments.len(), *span)
+                        })?;
                     self.require_methods(&constraints, *span);
                     self.solve_open_methods()?;
                     // The mistake is in this call, not where the function
@@ -3987,7 +4163,7 @@ impl TypeChecker {
                     let open = constraints
                         .iter()
                         .map(|constraint| self.resolve_constraint(constraint))
-                        .filter(|open| open.arguments.iter().any(|ty| matches!(ty, Type::Var(_))))
+                        .filter(|open| open.arguments.iter().any(|ty| !free_vars(ty).is_empty()))
                         .collect();
                     self.require_instances(open, *span);
                     return Ok(self.resolve(&result));
@@ -5623,36 +5799,6 @@ impl TypeChecker {
         Ok(())
     }
 
-    fn build_typeclass_info(
-        &self,
-        type_params: &[String],
-        methods: &[TypeClassMethod],
-    ) -> TypeClassInfo {
-        TypeClassInfo {
-            type_params: type_params.to_vec(),
-            methods: methods
-                .iter()
-                .map(|method| {
-                    // Mirror the enum/record path: a bare class type
-                    // parameter (`typeclass Show<a> where { show: (a) => ... }`)
-                    // parses to `Named("a")`, so generify it to a type
-                    // variable like the `'a` form already is. So is any other
-                    // bare name, as in the signature of a function.
-                    let text = &method.annotation.text;
-                    let mut variables = type_params.to_vec();
-                    variables.extend(numeric::bare_variables(text).map(str::to_string));
-                    TypeClassMethodInfo {
-                        name: method.name.clone(),
-                        ty: generify_named_params(
-                            parse_schema_type_annotation(text, &variables),
-                            &variables,
-                        ),
-                    }
-                })
-                .collect(),
-        }
-    }
-
     /// Declare the type classes of a program and their instances, which can be
     /// used before the place where they are written.
     fn predeclare_classes(&mut self, expressions: &[Expr]) -> Result<(), Diagnostic> {
@@ -5663,6 +5809,7 @@ impl TypeChecker {
                 type_params,
                 methods,
                 span,
+                ..
             } = expression
             {
                 for method in methods {
@@ -5676,9 +5823,11 @@ impl TypeChecker {
                         ));
                     }
                 }
-                self.declare_class(name, type_params, methods);
+                self.declare_class(name, type_params, methods, *span)?;
             }
         }
+        self.check_class_graph(expressions)?;
+        let first = self.instances.len();
         for expression in expressions {
             if let Expr::InstanceDeclaration {
                 class_name,
@@ -5703,7 +5852,7 @@ impl TypeChecker {
                 )?;
             }
         }
-        Ok(())
+        self.verify_instances(expressions, first)
     }
 
     /// An instance has the methods of its class, each once, and no others.
@@ -5755,12 +5904,19 @@ impl TypeChecker {
         Ok(())
     }
 
-    fn declare_class(&mut self, name: &str, type_params: &[String], methods: &[TypeClassMethod]) {
-        let info = self.build_typeclass_info(type_params, methods);
+    fn declare_class(
+        &mut self,
+        name: &str,
+        type_params: &klassic_syntax::GenericParams,
+        methods: &[TypeClassMethod],
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let info = generics::class_info(type_params, methods, span)?;
         for method in &info.methods {
-            self.declare_class_method(name, &info.type_params, method);
+            self.declare_class_method(name, &info, method);
         }
         self.typeclasses.insert(name.to_string(), info);
+        Ok(())
     }
 
     /// Declare a method of a type class: for every type that has an instance,
@@ -5768,9 +5924,10 @@ impl TypeChecker {
     fn declare_class_method(
         &mut self,
         class_name: &str,
-        type_params: &[String],
+        class: &TypeClassInfo,
         method: &TypeClassMethodInfo,
     ) {
+        let type_params = &class.type_params;
         // A builtin such as `map` stays callable beside a method of that name.
         let overloaded = self
             .lookup(&method.name)
@@ -5781,16 +5938,26 @@ impl TypeChecker {
         }
         let mut generics = type_params.to_vec();
         collect_generics(&method.ty, &mut generics);
-        let variables: HashMap<String, Type> = generics
+        let mut variables: HashMap<String, Type> = generics
             .into_iter()
             .map(|generic| (generic, self.fresh_var()))
             .collect();
-        let ty = substitute_generics(&method.ty, &variables);
         let class_arguments: Vec<Type> = type_params
             .iter()
             .map(|param| variables[param].clone())
             .collect();
-        let constraints = vec![Constraint::of_class(class_name, class_arguments)];
+        for member in &class.associated_types {
+            variables.insert(
+                member.clone(),
+                Type::Applied(
+                    Box::new(Type::Named(format!("{class_name}.{member}"))),
+                    class_arguments.clone(),
+                ),
+            );
+        }
+        let ty = substitute_generics(&method.ty, &variables);
+        let mut constraints = vec![Constraint::of_class(class_name, class_arguments)];
+        constraints.extend(generics::instantiate(&method.constraints, &variables));
         let generalized = self.generalize_signature(&ty, &constraints);
         if overloaded {
             self.push_scope();
@@ -5812,7 +5979,7 @@ impl TypeChecker {
     fn adopt_class_methods(&mut self) {
         for (name, class) in self.typeclasses.clone() {
             for method in &class.methods {
-                self.declare_class_method(&name, &class.type_params, method);
+                self.declare_class_method(&name, &class, method);
             }
         }
     }
@@ -5950,6 +6117,9 @@ impl TypeChecker {
     fn constraint_class(&self, name: &str) -> Option<TypeClassInfo> {
         self.typeclasses.get(name).cloned().or_else(|| {
             matches!(name, "Num" | "Plus").then(|| TypeClassInfo {
+                kinds: vec![Some(0)],
+                prerequisites: vec![],
+                associated_types: vec![],
                 type_params: vec!["a".to_string()],
                 methods: Vec::new(),
             })
@@ -5996,35 +6166,72 @@ impl TypeChecker {
                     let parsed = self.parse_annotation_with_named_vars(argument, named);
                     self.normalize_constraint_type(parsed)
                 })
-                .collect();
-            resolved.push(Constraint::of_class(&constraint.class_name, arguments));
+                .collect::<Vec<_>>();
+            self.check_class_arguments(&info, &constraint.class_name, &arguments, constraint.span)?;
+            let mut bound = Constraint::of_class(&constraint.class_name, arguments);
+            for (name, ty) in &constraint.equalities {
+                let result = self.parse_annotation_with_named_vars(ty, named);
+                bound
+                    .equalities
+                    .push((name.clone(), self.normalize_constraint_type(result)));
+            }
+            self.validate_equalities(std::slice::from_ref(&bound), constraint.span)?;
+            resolved.push(bound);
         }
-        let _ = span;
+        self.expand_bounds(&mut resolved);
+        self.validate_equalities(&resolved, span)?;
         Ok(resolved)
     }
 
     fn register_instance(
         &mut self,
         class_name: &str,
-        for_type_annotation: &TypeAnnotation,
+        for_type_annotation: &klassic_syntax::InstanceTarget,
         constraints: &[TypeClassConstraint],
         span: Span,
         private_to: Option<&(String, Span)>,
     ) -> Result<(), Diagnostic> {
         let mut named = HashMap::default();
-        // `Convert<Int, String>` is an instance of a class about two types.
-        let provided = split_top_level(&for_type_annotation.text, ',')
-            .into_iter()
-            .map(|text| {
-                let annotation = TypeAnnotation {
-                    text,
-                    span: for_type_annotation.span,
-                };
-                self.parse_annotation_with_named_vars(&annotation, &mut named)
-            })
-            .collect();
+        let provided = self.instance_arguments(for_type_annotation, &mut named);
+        let class = self
+            .constraint_class(class_name)
+            .ok_or_else(|| type_error(span, format!("unknown typeclass `{class_name}`")))?;
+        self.check_class_arguments(&class, class_name, &provided, span)?;
+        let mut associated_types = vec![];
+        for (name, definition) in &for_type_annotation.associated_types {
+            if !class.associated_types.contains(name) {
+                return Err(type_error(
+                    definition.span,
+                    format!("unknown associated type {name}"),
+                ));
+            }
+            associated_types.push((
+                name.clone(),
+                self.parse_annotation_with_named_vars(definition, &mut named),
+            ));
+        }
+        for name in &class.associated_types {
+            if !associated_types.iter().any(|(key, _)| key == name) {
+                return Err(type_error(span, format!("missing associated type {name}")));
+            }
+        }
         let provided = Constraint::of_class(class_name, provided);
         let requirements = self.build_constraints(constraints, &mut named, span)?;
+        if requirements.contains(&provided) {
+            return Err(type_error(
+                span,
+                format!("cyclic instance requirement for {class_name}"),
+            ));
+        }
+        let bound_vars = free_vars_in_constraints(std::slice::from_ref(&provided));
+        for (name, ty) in &named {
+            if free_vars(ty).iter().any(|var| !bound_vars.contains(var)) {
+                return Err(type_error(
+                    span,
+                    format!("instance parameter {name} is not determined by the instance head"),
+                ));
+            }
+        }
         let covers = |general: &Constraint, special: &Constraint| {
             match_constraint_pattern(general, special).is_some()
         };
@@ -6041,6 +6248,8 @@ impl TypeChecker {
             ));
         }
         self.instances.push(InstanceInfo {
+            parameters: for_type_annotation.type_params.clone(),
+            associated_types,
             provided,
             requirements,
             private_to: private_to.cloned(),
@@ -6118,6 +6327,18 @@ impl TypeChecker {
                 .as_ref()
                 .map_or(span, |origin| origin.span);
             if !self.constraint_is_satisfied(&resolved, &mut Vec::new(), site) {
+                if let Some(message) = self.equality_mismatch(&resolved, site) {
+                    return Err(type_error(site, message));
+                }
+                let candidates = self.viable_instances(&resolved, site, &[]);
+                if candidates.len() > 1 {
+                    return Err(generics::ambiguity(
+                        &resolved.class_name,
+                        candidates.iter().map(|(head, _)| head.as_slice()),
+                        site,
+                        false,
+                    ));
+                }
                 let args = resolved
                     .arguments
                     .iter()
@@ -6167,7 +6388,7 @@ impl TypeChecker {
         if required
             .arguments
             .iter()
-            .any(|argument| matches!(argument, Type::Dynamic | Type::Var(_) | Type::RowVar(_)))
+            .any(|arg| matches!(arg, Type::Dynamic) || !free_vars(arg).is_empty())
         {
             return true;
         }
@@ -6185,17 +6406,15 @@ impl TypeChecker {
                 _ => {}
             }
         }
-        if stack.contains(required) {
-            return true;
-        }
-        let Some(requirements) = self.instance_requirements(required, site) else {
+        if stack.len() >= 64
+            || stack.iter().any(|other| {
+                other.class_name == required.class_name && other.arguments == required.arguments
+            })
+        {
             return false;
-        };
-        let mut next_stack = stack.to_owned();
-        next_stack.push(required.clone());
-        requirements
-            .iter()
-            .all(|constraint| self.constraint_is_satisfied(constraint, &mut next_stack, site))
+        }
+        most_specific(&self.viable_instances(required, site, stack))
+            .is_some_and(|(head, instance)| self.mismatch_at(required, head, instance).is_none())
     }
 
     /// What the instance that `required` means asks for in turn: `Show<'a>` for
@@ -6226,8 +6445,18 @@ impl TypeChecker {
         required: &Constraint,
         site: Span,
     ) -> Option<(Vec<Type>, &InstanceInfo)> {
-        let matching: Vec<(Vec<Type>, &InstanceInfo)> = self
-            .instances
+        most_specific(&self.viable_instances(required, site, &[])).cloned()
+    }
+
+    fn viable_instances(
+        &self,
+        required: &Constraint,
+        site: Span,
+        stack: &[Constraint],
+    ) -> Vec<(Vec<Type>, &InstanceInfo)> {
+        let mut next = stack.to_vec();
+        next.push(required.clone());
+        self.instances
             .iter()
             .filter(|instance| {
                 let forwarded = self
@@ -6247,9 +6476,16 @@ impl TypeChecker {
                 let provided = provided.map(|ty| self.normalize_constraint_type(ty.clone()));
                 (provided.collect::<Vec<Type>>(), instance)
             })
-            .filter(|(provided, _)| match_types(provided, &required.arguments).is_some())
-            .collect();
-        most_specific(&matching).cloned()
+            .filter(|(provided, instance)| {
+                let Some(vars) = match_types(provided, &required.arguments) else {
+                    return false;
+                };
+                instance.requirements.iter().all(|rule| {
+                    let rule = replace_constraint_generics(rule, &vars);
+                    self.constraint_is_satisfied(&rule, &mut next, site)
+                })
+            })
+            .collect()
     }
 
     /// Whether `required` holds wherever all of `written` do.
@@ -6262,8 +6498,11 @@ impl TypeChecker {
         let same = |known: &Constraint| {
             known.class_name == required.class_name && known.arguments == required.arguments
         };
-        if written.iter().any(same) || stack.iter().any(same) {
+        if required.implied_by(written) {
             return true;
+        }
+        if stack.len() >= 64 || stack.iter().any(same) {
+            return false;
         }
         if required.is_method()
             || required
@@ -6277,13 +6516,18 @@ impl TypeChecker {
             .origin
             .as_ref()
             .map_or(Span::new(0, 0), |origin| origin.span);
+        if self.equality_mismatch(required, site).is_some() {
+            return false;
+        }
         let Some(requirements) = self.instance_requirements(required, site) else {
             return false;
         };
         stack.push(required.clone());
-        requirements
+        let follows = requirements
             .iter()
-            .all(|constraint| self.follows_from(constraint, written, stack))
+            .all(|constraint| self.follows_from(constraint, written, stack));
+        stack.pop();
+        follows
     }
 
     fn parse_annotation_with_named_vars(
@@ -6291,6 +6535,17 @@ impl TypeChecker {
         annotation: &TypeAnnotation,
         named: &mut HashMap<String, Type>,
     ) -> Type {
+        // A nested declaration can mention an outer binder. Explicit
+        // parameters in the inner signature have already shadowed it.
+        if !self.signature_variables.is_empty() {
+            for word in numeric::type_words(&annotation.text) {
+                if let Some(outer) = self.signature_variables.get(word) {
+                    named
+                        .entry(word.to_owned())
+                        .or_insert_with(|| outer.clone());
+                }
+            }
+        }
         parse_type_annotation_with_named_vars(&annotation.text, named, &mut self.next_var)
     }
 
@@ -6315,6 +6570,10 @@ impl TypeChecker {
                 .iter()
                 .map(|param| substitutions.get(param).cloned().unwrap_or(Type::Dynamic))
                 .collect();
+            self.require_instances(
+                generics::instantiate(&schema.constraints, &substitutions),
+                span,
+            );
             let made = Type::Record(name.to_string(), type_args);
             self.make_as_wanted(&made, wanted);
             for (argument, (_, expected)) in arguments.iter().zip(schema.fields.iter()) {
@@ -6356,10 +6615,11 @@ impl TypeChecker {
 
     fn record_schema_from_fields(
         &mut self,
-        type_params: &[String],
+        type_params: &klassic_syntax::GenericParams,
         fields: &[RecordField],
     ) -> RecordSchema {
         RecordSchema {
+            constraints: generics::bounds(type_params.constraints(), type_params),
             type_params: type_params.to_vec(),
             fields: fields
                 .iter()
@@ -6472,6 +6732,7 @@ impl TypeChecker {
         self.enum_schemas.insert(
             enum_name.clone(),
             EnumSchema {
+                constraints: generics::bounds(type_params.constraints(), type_params),
                 type_params: type_params.clone().into(),
                 variants: schema_variants.clone(),
                 declared_at: next_enum_declaration_order(),
@@ -6506,7 +6767,10 @@ impl TypeChecker {
                     Box::new(enum_type),
                 )
             };
-            self.declare_poly(variant_name, false, ty);
+            let rules = generics::bounds(type_params.constraints(), type_params);
+            let constraints = generics::instantiate(&rules, &substitutions);
+            let vars = free_vars(&ty);
+            self.declare(variant_name, false, ty, vars, constraints);
         }
     }
 
@@ -7062,7 +7326,7 @@ impl TypeChecker {
                 || receiver_type.text.contains('\'')
                 || param_annotations.iter().any(is_open);
             let mut named = HashMap::default();
-            for type_param in type_params {
+            for type_param in type_params.iter().chain(&details.type_params) {
                 named
                     .entry(type_param.clone())
                     .or_insert_with(|| self.fresh_var());
@@ -7112,6 +7376,8 @@ impl TypeChecker {
                 self.declare(param.clone(), false, ty.clone(), Vec::new(), Vec::new());
             }
             let constraints_before = self.inferred_constraints.len();
+            let outer = self.promised.len();
+            self.promised.extend(resolved_constraints.iter().cloned());
             let body_type = if self.skims(method, &param_types, &return_type) {
                 return_type.clone()
             } else {
@@ -7121,6 +7387,7 @@ impl TypeChecker {
 
             let body_type = self.fit(body, body_type, &return_type)?;
             let resolved_return = self.enforce_assignable(return_type, body_type, body.span())?;
+            self.promised.truncate(outer);
             let resolved_params = param_types
                 .into_iter()
                 .map(|param| self.resolve(&param))
@@ -7487,6 +7754,7 @@ impl TypeChecker {
                 // A method of `List<Int>` is none of `List<Double>`.
                 self.require_same_numbers(&this_param, &resolved, span)
                     .ok()?;
+                self.require_instances(constraints, span);
                 Some(Type::Function(params, ret))
             }
             other => Some(other),
@@ -8577,6 +8845,16 @@ fn parse_named_schema_args(text: &str, type_params: &[String]) -> Option<(String
 
 fn parse_type_application(text: &str) -> Option<(String, Vec<String>)> {
     let text = text.trim();
+    if let Some((application, member)) = text.rsplit_once('.')
+        && application.trim_end().ends_with('>')
+        && member
+            .trim()
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_')
+        && let Some((class, args)) = parse_type_application(application)
+    {
+        return Some((format!("{class}.{}", member.trim()), args));
+    }
     let name_end = text.find('<')?;
     if !text.ends_with('>') {
         return None;
@@ -8788,15 +9066,7 @@ fn replace_constraint_generics(
     constraint: &Constraint,
     replacements: &HashMap<GenericVar, Type>,
 ) -> Constraint {
-    Constraint {
-        class_name: constraint.class_name.clone(),
-        arguments: constraint
-            .arguments
-            .iter()
-            .map(|argument| replace_generic_vars(argument, replacements))
-            .collect(),
-        origin: constraint.origin.clone(),
-    }
+    constraint.map_types(|arg| replace_generic_vars(arg, replacements))
 }
 
 fn collect_var_ids(ty: &Type, type_map: &mut HashMap<u32, u32>, row_map: &mut HashMap<u32, u32>) {
@@ -9067,7 +9337,7 @@ fn differ_in_numbers(left: &Type, right: &Type) -> bool {
 fn free_vars_in_constraints(constraints: &[Constraint]) -> Vec<GenericVar> {
     let mut vars = Vec::new();
     for constraint in constraints {
-        for argument in &constraint.arguments {
+        for argument in constraint.types() {
             collect_free_vars(argument, &mut vars);
         }
     }
@@ -9137,6 +9407,7 @@ fn list_schema() -> EnumSchema {
     let element = Type::Generic("a".to_string());
     let list = Type::List(Box::new(element.clone()));
     EnumSchema {
+        constraints: vec![],
         type_params: vec!["a".to_string()],
         variants: vec![
             (EMPTY_LIST_PATTERN.to_string(), Vec::new()),
@@ -9430,11 +9701,8 @@ fn stdlib_module_with_type(name: &str) -> Option<&'static str> {
         .map(|module| module.path)
 }
 
-/// Which module of the standard library has the method `name` for the type
-/// written as `receiver`.
-/// Whether the written type `receiver` is one that the extension header `ty`
-/// stands for. A lowercase name in `ty` (`a` in `List<List<a>>`) is any type.
-fn type_matches(ty: &str, receiver: &str) -> bool {
+/// Match import hints against the binders of the actual extension.
+fn type_matches(ty: &str, receiver: &str, params: &[String]) -> bool {
     fn tokens(text: &str) -> Vec<&str> {
         let mut tokens = Vec::new();
         let mut start = None;
@@ -9475,18 +9743,24 @@ fn type_matches(ty: &str, receiver: &str) -> bool {
         }
         tokens.len()
     }
-    fn go(pattern: &[&str], actual: &[&str]) -> bool {
+    fn go(pattern: &[&str], actual: &[&str], params: &[String]) -> bool {
         match (pattern.first(), actual.first()) {
             (None, None) => true,
-            (Some(first), Some(_)) if first.starts_with(char::is_lowercase) => {
+            (Some(first), Some(_))
+                if params.iter().any(|p| p == first)
+                    || first.starts_with('\'')
+                    || first.starts_with(char::is_lowercase) =>
+            {
                 let taken = type_len(actual);
-                taken > 0 && go(&pattern[1..], &actual[taken..])
+                taken > 0 && go(&pattern[1..], &actual[taken..], params)
             }
-            (Some(first), Some(second)) if first == second => go(&pattern[1..], &actual[1..]),
+            (Some(first), Some(second)) if first == second => {
+                go(&pattern[1..], &actual[1..], params)
+            }
             _ => false,
         }
     }
-    go(&tokens(ty), &tokens(receiver))
+    go(&tokens(ty), &tokens(receiver), params)
 }
 
 fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
@@ -9499,7 +9773,7 @@ fn stdlib_module_extending(receiver: &str, name: &str) -> Option<&'static str> {
             let receivers = stdlib_exports::of(module).methods.get(name)?;
             receivers
                 .iter()
-                .any(|ty| type_matches(ty, receiver))
+                .any(|(ty, params)| type_matches(ty, receiver, params))
                 .then_some(module.path)
         })
 }
@@ -9554,6 +9828,16 @@ fn display_type_named(ty: &Type, namer: &mut TypeVarNamer) -> String {
                 .join(", "),
             display_type_named(result, namer)
         ),
+        Type::Applied(head, args) if matches!(head.as_ref(),Type::Named(n) if n.contains('.')) => {
+            let head = display_type_named(head, namer);
+            let (class, member) = head.split_once('.').unwrap();
+            let types = args
+                .iter()
+                .map(|arg| display_type_named(arg, namer))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{class}<{types}>.{member}")
+        }
         Type::Applied(head, args) => format!(
             "{}<{}>",
             display_type_named(head, namer),
@@ -9805,10 +10089,12 @@ fn substitute_expr_identifiers(expr: &Expr, substitutions: &HashMap<String, Expr
             span: *span,
         },
         Expr::Call {
+            type_args,
             callee,
             arguments,
             span,
         } => Expr::Call {
+            type_args: type_args.clone(),
             callee: Box::new(substitute_expr_identifiers(callee, substitutions)),
             arguments: arguments
                 .iter()
@@ -10700,6 +10986,7 @@ mod tests {
         checker.enum_schemas.insert(
             "Option".to_string(),
             EnumSchema {
+                constraints: vec![],
                 type_params: vec!["a".to_string()],
                 variants: option_variants.clone(),
                 declared_at: next_enum_declaration_order(),
@@ -10711,6 +10998,7 @@ mod tests {
         checker.enum_schemas.insert(
             "Opt".to_string(),
             EnumSchema {
+                constraints: vec![],
                 type_params: vec!["a".to_string()],
                 variants: option_variants,
                 declared_at: next_enum_declaration_order(),
@@ -10739,6 +11027,7 @@ mod tests {
         checker.enum_schemas.insert(
             "Opt".to_string(),
             EnumSchema {
+                constraints: vec![],
                 type_params: vec!["a".to_string()],
                 variants: opt_variants.clone(),
                 declared_at: opt_order,
@@ -10747,6 +11036,7 @@ mod tests {
         checker.enum_schemas.insert(
             "Option".to_string(),
             EnumSchema {
+                constraints: vec![],
                 type_params: vec!["a".to_string()],
                 variants: opt_variants,
                 declared_at: option_order,

@@ -69,7 +69,7 @@ export {
 
 val sqliteZero: String = rawText(Array#fromList([0B]))
 
-def sqliteFail(what: String): 'a = __fail("SQLite: " + what)
+def sqliteFail<A>(what: String): A = __fail("SQLite: " + what)
 
 def sqliteHandle(db: SqliteDatabase): Long = {
   if(db.handle[0] == 0L) sqliteFail("the database is closed")
@@ -77,7 +77,7 @@ def sqliteHandle(db: SqliteDatabase): Long = {
 }
 
 // Fail with what SQLite says about the last call.
-def sqliteProblem(db: SqliteDatabase): 'a = {
+def sqliteProblem<A>(db: SqliteDatabase): A = {
   db.code[0] = sqliteCode(db.handle[0])
   sqliteFail(sqliteMessage(db.handle[0]))
 }
@@ -204,7 +204,7 @@ def sqliteRun(db: SqliteDatabase, sql: String, values: List<SqliteValue>, f: (Sq
 
 def sqliteDo(db: SqliteDatabase, sql: String): Unit = sqliteRun(db, sql, [], (row) => ())
 
-def sqliteTransaction(db: SqliteDatabase, f: () => 'a): 'a = {
+def sqliteTransaction<A>(db: SqliteDatabase, f: () => A): A = {
   if(sqliteAutocommit(sqliteHandle(db)) == 0) sqliteFail("a transaction is open already")
   // To write only later on could fail, because somebody else has written.
   sqliteDo(db, if(db.readOnly) "begin" else "begin immediate")
@@ -338,7 +338,7 @@ def sqliteIsNull(value: SqliteValue): Boolean =
     case _ => false
   }
 
-def sqliteWrong(name: String, value: SqliteValue, wanted: String): 'a = {
+def sqliteWrong<A>(name: String, value: SqliteValue, wanted: String): A = {
   val found = value match {
     case SqlNull => "null"
     case SqlInt(_) => "an integer"
@@ -398,10 +398,10 @@ def sqliteCell(value: SqliteValue): Json = value match {
 // The records that the rows stand for, of the type that the place of the call asks
 // for: `val users: List<User> = decodeRows(db.query("select * from users"))`. The
 // column `first_name` fills `first_name` or `firstName`.
-export def decodeRows(rows: List<SqliteRow>): List<'a> where JsonForm<'a> =
+export def decodeRows<A, using JsonForm<A>>(rows: List<SqliteRow>): List<A> =
   if(isEmpty(rows)) []
   else fromRows(head(rows).names.toList(), map(rows)((row) => map(row.values.toList())((value) => sqliteCell(value))), false)
 
-export instance Disposable<SqliteDatabase> where {
+export instance Disposable<SqliteDatabase> {
   def dispose(value: SqliteDatabase): Unit = value.close()
 }

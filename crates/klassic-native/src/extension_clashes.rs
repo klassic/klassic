@@ -15,6 +15,7 @@ struct Method<'a> {
     receiver: String,
     /// The receiver as written, without spaces.
     whole: String,
+    general: bool,
     name: &'a str,
     parameters: usize,
     span: Span,
@@ -59,8 +60,7 @@ pub(crate) fn reject_clashes(expr: &Expr, view: &UserSourceView) -> Result<(), D
             other.name == method.name
                 && other.receiver == method.receiver
                 && (other.whole == method.whole
-                    || file(other.span) != file(method.span)
-                        && (is_general(&other.whole) || is_general(&method.whole)))
+                    || file(other.span) != file(method.span) && (other.general || method.general))
         });
         if let Some(same) = same {
             let place = match file(same.span) {
@@ -90,13 +90,13 @@ pub(crate) fn reject_clashes(expr: &Expr, view: &UserSourceView) -> Result<(), D
 }
 
 /// Whether a receiver stands for a type with any arguments, like `List<a>`.
-fn is_general(receiver: &str) -> bool {
+fn is_general(receiver: &str, params: &[String]) -> bool {
     match receiver.split_once('<') {
         None => true,
-        Some((_, arguments)) => arguments
-            .trim_end_matches('>')
-            .split(',')
-            .all(|argument| argument.starts_with(|c: char| c == '\'' || c.is_ascii_lowercase())),
+        Some((_, arguments)) => arguments.trim_end_matches('>').split(',').all(|argument| {
+            params.iter().any(|p| p == argument)
+                || argument.starts_with(|c: char| c == '\'' || c.is_ascii_lowercase())
+        }),
     }
 }
 
@@ -104,6 +104,7 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
     match expr {
         Expr::ExtensionDeclaration {
             receiver_type,
+            type_params,
             methods: declared,
             ..
         } => {
@@ -116,6 +117,7 @@ fn collect<'a>(expr: &'a Expr, methods: &mut Vec<Method<'a>>) {
                     methods.push(Method {
                         receiver: receiver_type_name(receiver_type),
                         whole: whole.clone(),
+                        general: is_general(&whole, type_params),
                         name,
                         parameters: params.len(),
                         span: method.span(),

@@ -213,7 +213,7 @@ export {
   // that the place of the call asks for: `val people: List<Person> = decodeCsv(text)`.
   // A column that the type does not have is passed over. An empty field is null for a
   // `T?`. What does not fit is a run-time error, `row 3: age needs a whole number`.
-  def decodeCsv(text: String): List<'a> where JsonForm<'a> = {
+  def decodeCsv<A, using JsonForm<A>>(text: String): List<A> = {
     // Excel puts this mark in front of UTF-8.
     val rows = csvRecords(if(startsWith(text, "\u{feff}")) substring(text, 1, length(text)) else text, true)
     if(isEmpty(rows)) []
@@ -242,7 +242,7 @@ def csvRow(names: List<String>, members: Map<String, Json>, row: Int): List<Stri
 }
 
 // The first value sets the column names and their order for the whole file.
-export def encodeCsv(values: List<'a>): String where JsonForm<'a> = {
+export def encodeCsv<A, using JsonForm<A>>(values: List<A>): String = {
   val rows: Array<List<String>> = Array#empty()
   foreach(value in values) toJson(value) match {
     case JObj(members) => {

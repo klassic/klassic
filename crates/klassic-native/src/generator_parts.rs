@@ -773,10 +773,12 @@ impl<M: Machine> Splitter<'_, M> {
                 Emitter::<M>::inlined_body(number, body, *span)
             }
             Expr::Call {
+                type_args: _,
                 callee,
                 arguments,
                 span,
             } => Expr::Call {
+                type_args: Default::default(),
                 callee: callee.clone(),
                 arguments: arguments
                     .iter()

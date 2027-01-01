@@ -31,7 +31,7 @@ val deflateOrder: Array<Int> = Array#fromList([16 17 18 0 8 7 9 6 10 5 11 4 12 3
 // how many those are.
 export record BitReader { bytes: Array<Byte>; state: Array<Int> }
 
-def inflateFail(what: String): 'a = __fail("the compressed data is damaged: #{what}")
+def inflateFail<A>(what: String): A = __fail("the compressed data is damaged: #{what}")
 
 // Have `count` bits, at most 16, if there are that many.
 def bitsFill(r: BitReader, count: Int): Unit =

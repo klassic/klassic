@@ -12,7 +12,7 @@ module std.benchmark
 // the slowest.
 export record Timing { name: String; middle: Double; least: Double; most: Double; calls: Long }
 
-def benchmarkRun(f: () => 'a, calls: Long): Long = {
+def benchmarkRun<A>(f: () => A, calls: Long): Long = {
   val start = Time#nanos()
   mutable i = 0L
   while(i < calls) {
@@ -24,7 +24,7 @@ def benchmarkRun(f: () => 'a, calls: Long): Long = {
 
 // Measure without writing anything. Each of the `samples` takes about `millis`
 // milliseconds.
-export def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 100): Timing = {
+export def measure<A>(name: String, f: () => A, samples: Int = 11, millis: Int = 100): Timing = {
   if(samples < 1 || millis < 1) __fail("a benchmark needs at least one sample of a millisecond")
   // Find out how many calls take that long. This also warms the caches of the processor.
   val goal = long(millis) * 1000000L
@@ -54,7 +54,7 @@ export def measure(name: String, f: () => 'a, samples: Int = 11, millis: Int = 1
   Timing { name; middle = times[samples / 2]; least = times[0]; most = times[samples - 1]; calls = calls * long(samples) }
 }
 
-export def benchmark(name: String, f: () => 'a): Timing = {
+export def benchmark<A>(name: String, f: () => A): Timing = {
   val timing = measure(name, f)
   println(timing.line())
   timing

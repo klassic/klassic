@@ -58,26 +58,26 @@ def parallelRun(parts: Int, threads: Int, work: (Int) => Unit): Unit = {
 def parallelThreads(threads: Int): Int =
   if(threads < 0) __fail("there cannot be #{threads} threads") else if(threads == 0) processors() else threads
 
-export extension <a>(this: List<a>) {
+export extension<A>(this: List<A>) {
   // The value of `f` for each element, computed on all processors, or on `threads` threads.
-  def parallelMap(f: (a) => 'b, threads: Int = 0): List<'b> = {
+  def parallelMap<B>(f: (A) => B, threads: Int = 0): List<B> = {
     val items = Array#fromList(this)
     val count = items.size()
     val team = parallelThreads(threads)
     // Several parts for each thread, since some take longer than others.
     val parts = if(count < team * 8) count else team * 8
-    val results: Array<List<'b>> = Array#new(parts, [])
+    val results: Array<List<B>> = Array#new(parts, [])
     parallelRun(parts, team, (part) => {
       val from = int(long(count) * long(part) / long(parts))
       mutable at = int(long(count) * long(part + 1) / long(parts)) - 1
-      mutable some: List<'b> = []
+      mutable some: List<B> = []
       while(at >= from) {
         some = cons(f(items[at]))(some)
         at -= 1
       }
       results[part] = some
     })
-    mutable all: List<'b> = []
+    mutable all: List<B> = []
     mutable part = parts - 1
     while(part >= 0) {
       all = results[part] + all
@@ -87,16 +87,16 @@ export extension <a>(this: List<a>) {
   }
 
   // Call `f` for each element.
-  def parallelForeach(f: (a) => Unit, threads: Int = 0): Unit = {
+  def parallelForeach(f: (A) => Unit, threads: Int = 0): Unit = {
     this.parallelMap(f, threads)
     ()
   }
 
   // The elements for which `f` holds, in their order.
-  def parallelFilter(f: (a) => Boolean, threads: Int = 0): List<a> = {
+  def parallelFilter(f: (A) => Boolean, threads: Int = 0): List<A> = {
     val items = Array#fromList(this)
     val kept = Array#fromList(this.parallelMap(f, threads))
-    mutable all: List<a> = []
+    mutable all: List<A> = []
     mutable at = items.size() - 1
     while(at >= 0) {
       if(kept[at]) all = cons(items[at])(all)

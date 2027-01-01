@@ -36,6 +36,7 @@ pub(crate) fn directory_of(program: &str) -> PathBuf {
 /// `directory`, that of the source.
 pub(crate) fn embed_files(expr: &mut Expr, directory: &Path) -> Result<(), Diagnostic> {
     if let Expr::Call {
+        type_args: _,
         callee,
         arguments,
         span,
@@ -94,6 +95,7 @@ fn needs_literal(span: Span, name: &str) -> Diagnostic {
 
 fn text_of(file: &Found, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::Identifier {
             name: EMBEDDED.to_owned(),
             span,

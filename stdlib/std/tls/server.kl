@@ -107,7 +107,7 @@ def tlsShareFor(offer: TlsOffer, group: Int): Array<Byte> = {
 }
 
 // Tell the client why it gets no connection.
-def tlsRefuse(t: TlsState, code: Int, message: String): 'a = {
+def tlsRefuse<A>(t: TlsState, code: Int, message: String): A = {
   t.inner.writeBytes(tlsRecord(21, Array#fromList([2B, uint8(code)])))
   tlsFail(message)
 }

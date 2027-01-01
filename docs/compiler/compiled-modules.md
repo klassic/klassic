@@ -48,12 +48,24 @@ fingerprint covers the compiler crates, locked dependencies, runtime,
 bundled library and driver. Rebuild libraries when upgrading. A
 checksum detects accidental damage. It does not authenticate code.
 
-The version 5 file starts with a length-delimited metadata section and
+The version 7 file starts with a length-delimited metadata section and
 its own checksum. ModuleMetadata::read in the Rust library consumes this
 prefix alone and leaves the reader at the implementation. Its interface
 is available without decoding a tree or reading machine code. A second
 checksum covers the entire file, so a prefix alone cannot be linked.
-Rebuild older .klo files from source.
+Rebuild older .klo files from source. Version 5 lacks the complete generic
+declarations. Version 6 lacked associated type equalities. The version 3
+interface records each class's ordered binders,
+constructor arities, prerequisites, associated types and generic methods.
+Each instance includes the whole head, its requirements and associated
+definitions in one variable namespace. Associated type equalities travel
+with the requirements. Their right sides use the same variable numbers
+as the arguments and result. Generic relays retain the class contracts
+used to prove equalities, even when the concrete instance is still open. The checker repeats concrete lookups
+in the current visible candidates before accepting a compiled dependency.
+Adding a specialization can change a choice even if the former instance
+is still present. Rebuild the affected relay in that case. A change to an
+unrelated class does not change that lookup.
 
 The public prefix now includes the type checker's resolved schemes,
 schemas, class evidence, extension signatures and resource contracts.

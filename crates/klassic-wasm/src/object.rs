@@ -172,10 +172,14 @@ impl<'a> Linker<'a> {
                     globals: self.globals.clone(),
                     ..Default::default()
                 };
-                chunk
-                    .iter()
-                    .map(|n| local.compile_object(n, store, explain))
-                    .collect::<Vec<_>>()
+                // Planning messages must follow the same order as the
+                // objects, even when a later chunk finishes first.
+                klassic_syntax::build_log::capture(|| {
+                    chunk
+                        .iter()
+                        .map(|n| local.compile_object(n, store, explain))
+                        .collect::<Vec<_>>()
+                })
             };
             let mut chunks = names.chunks(names.len().div_ceil(width));
             let first = chunks.next().unwrap();
@@ -187,14 +191,20 @@ impl<'a> Linker<'a> {
                     (chunk, worker)
                 })
                 .collect();
-            let mut results = run(first);
+            let publish = |(objects, trace): (_, String)| {
+                for line in trace.lines() {
+                    klassic_syntax::build_log!("{line}");
+                }
+                objects
+            };
+            let mut results = publish(run(first));
             for (chunk, worker) in workers {
-                results.extend(match worker {
+                results.extend(publish(match worker {
                     Ok(handle) => handle
                         .join()
                         .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
                     Err(_) => run(chunk),
-                });
+                }));
             }
             results
         })

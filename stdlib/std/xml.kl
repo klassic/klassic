@@ -101,7 +101,7 @@ export {
   record XmlOpen { name: String; attributes: Map<String, String>; children: Array<XmlNode>; texts: Array<String> }
 }
 
-def xmlFail(input: XmlInput, message: String): 'a = {
+def xmlFail<A>(input: XmlInput, message: String): A = {
   val before = String#byteSlice(input.text, 0, input.place[0])
   val line = String#byteLastIndexOf(before, "\n") + 1
   val column = length(String#byteSlice(before, line, String#byteLength(before))) + 1

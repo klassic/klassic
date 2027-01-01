@@ -26,7 +26,7 @@ export enum RedisValue {
 // it is closed for good, and 1 while `subscribe` has it.
 export record Redis { host: String; port: Int; user: String; password: String; database: String; encrypted: Boolean; roots: String; timeout: Int; net: Array<Connection>; state: Array<Int>; lock: Lock }
 
-def redisFail(what: String): 'a = __fail("Redis: " + what)
+def redisFail<A>(what: String): A = __fail("Redis: " + what)
 
 // ---------- the protocol -----------------------------------------------------------
 
@@ -389,6 +389,6 @@ export extension (this: Redis) {
   })
 }
 
-export instance Disposable<Redis> where {
+export instance Disposable<Redis> {
   def dispose(value: Redis): Unit = value.close()
 }

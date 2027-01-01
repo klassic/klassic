@@ -7,7 +7,7 @@ extern "ole32.dll" def taskFree(address: Long): Unit = "CoTaskMemFree"
 extern "shell32.dll" def folderPath(id: Long, flags: Int, token: Long, result: Long): Int = "SHGetKnownFolderPath"
 extern "kernel32.dll" def diskSpace(directory: Long, available: Long, total: Long, free: Long): Int = "GetDiskFreeSpaceExW"
 
-def withMemory(size: Long, work: (Long) => 'a): 'a = {
+def withMemory<A>(size: Long, work: (Long) => A): A = {
   val memory = __net("allocate", size)
   if(memory <= 0L) __fail("cannot allocate memory for a Windows call")
   work(memory) finally {
@@ -16,7 +16,7 @@ def withMemory(size: Long, work: (Long) => 'a): 'a = {
   }
 }
 
-def withWide(text: String, work: (Long) => 'a): 'a = {
+def withWide<A>(text: String, work: (Long) => A): A = {
   if(contains(text, __stringOfBytes(0L, 1))) __fail("a Windows path cannot contain a zero byte")
   val n = String#byteLength(text)
   withMemory(long(n) + 1L, (source) => {
@@ -103,7 +103,7 @@ def dropObject(object: Long): Unit = {
 
 // The COM apartment belongs to this thread. Balance both S_OK and S_FALSE.
 // RPC_E_CHANGED_MODE means the caller already owns a different apartment.
-def withLink(work: (Long, Long) => 'a): 'a = {
+def withLink<A>(work: (Long, Long) => A): A = {
   val status = initCom(0L, 2)
   if(status != -2147417850) checked("CoInitializeEx", status)
   withMemory(40L, (memory) => {

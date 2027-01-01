@@ -449,6 +449,7 @@ impl Context<'_> {
 
 fn call(name: &str, arguments: Vec<Expr>, span: Span) -> Expr {
     Expr::Call {
+        type_args: Default::default(),
         callee: Box::new(Expr::Identifier {
             name: name.to_string(),
             span,
@@ -475,6 +476,7 @@ fn math_call(helper: &str, arguments: Vec<Expr>, span: Span) -> Expr {
 fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
     match expr {
         Expr::Call {
+            type_args,
             callee,
             arguments,
             span,
@@ -500,6 +502,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
                         return call(helper, arguments, span);
                     }
                     Expr::Call {
+                        type_args,
                         callee: Box::new(Expr::FieldAccess {
                             target: Box::new(target),
                             field,
@@ -518,6 +521,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
                         helper => {
                             let name = helper.map_or(name.clone(), str::to_string);
                             Expr::Call {
+                                type_args,
                                 callee: Box::new(Expr::Identifier { name, span: at }),
                                 arguments,
                                 span,
@@ -526,6 +530,7 @@ fn rewrite(expr: Expr, cx: &mut Context<'_>) -> Expr {
                     }
                 }
                 other => Expr::Call {
+                    type_args,
                     callee: Box::new(rewrite(other, cx)),
                     arguments,
                     span,
