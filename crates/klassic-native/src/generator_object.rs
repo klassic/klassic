@@ -146,13 +146,19 @@ enum CaptureType {
 }
 
 impl CaptureType {
-    fn capture(ty: ValueType, layouts: &[ValueType], ids: &[u32]) -> Option<Self> {
-        if let Some(t) = PortableType::local(ty, layouts) {
+    fn capture(
+        ty: ValueType,
+        tables: &super::TypeTables,
+        layouts: &[ValueType],
+        ids: &[u32],
+    ) -> Option<Self> {
+        if let Some(t) = PortableType::local(ty, tables, layouts) {
             return Some(Self::Imported(t));
         }
         let ValueType::Closure(members) = ty else {
             return None;
         };
+        let members = tables.members(members);
         if members.is_empty() {
             return None;
         }
@@ -162,20 +168,20 @@ impl CaptureType {
             .collect::<Option<_>>()?;
         Some(Self::Local(positions))
     }
-    fn valid(&self, layouts: &[ValueType], ordinal: usize) -> bool {
+    fn valid(&self, tables: &super::TypeTables, layouts: &[ValueType], ordinal: usize) -> bool {
         match self {
-            Self::Imported(ty) => ty.valid(layouts),
+            Self::Imported(ty) => ty.valid(tables, layouts),
             Self::Local(positions) => {
                 !positions.is_empty() && positions.iter().all(|&i| i < ordinal)
             }
         }
     }
-    fn resolve(&self, layouts: &[ValueType], ids: &[u32]) -> ValueType {
+    fn resolve(&self, tables: &super::TypeTables, layouts: &[ValueType], ids: &[u32]) -> ValueType {
         match self {
-            Self::Imported(ty) => ty.value(layouts),
-            Self::Local(positions) => ValueType::Closure(super::generator_closures::closure_set(
-                positions.iter().map(|&i| ids[i]).collect(),
-            )),
+            Self::Imported(ty) => ty.value(tables, layouts),
+            Self::Local(positions) => {
+                ValueType::Closure(tables.closure_set(positions.iter().map(|&i| ids[i]).collect()))
+            }
         }
     }
 }
@@ -1134,7 +1140,7 @@ impl<M: Machine> Emitter<M> {
         if graph
             .types
             .iter()
-            .any(|t| matches!(t, ValueType::Closure(set) if self.dispatcher_layout(set).is_none()))
+            .any(|t| matches!(t, ValueType::Closure(set) if self.dispatcher_layout(*set).is_none()))
         {
             return None;
         }
@@ -1148,7 +1154,7 @@ impl<M: Machine> Emitter<M> {
         extra: &mut Vec<LocalLayout>,
         active: &mut Vec<ValueType>,
     ) -> Option<PortableType> {
-        if let Some(t) = PortableType::local(ty, types) {
+        if let Some(t) = PortableType::local(ty, &self.types, types) {
             return Some(t);
         }
         if active.contains(&ty) {
@@ -1164,7 +1170,20 @@ impl<M: Machine> Emitter<M> {
                     .collect::<Option<_>>()?;
                 LocalLayout::Dispatcher(params, self.local_layout(ret, types, extra, active)?)
             }
-            ValueType::Closure([id]) => {
+            ValueType::Closure(set) if self.types.members(set).len() > 1 => {
+                let alternatives = self
+                    .types
+                    .members(set)
+                    .iter()
+                    .map(|id| {
+                        let member = ValueType::Closure(self.types.closure_set(vec![*id]));
+                        self.local_layout(member, types, extra, active)
+                    })
+                    .collect::<Option<_>>()?;
+                LocalLayout::Alternatives(alternatives)
+            }
+            ValueType::Closure(_) => {
+                let id = &self.types.single(ty)?;
                 if let Some(position) = self
                     .object_closures
                     .iter()
@@ -1181,16 +1200,6 @@ impl<M: Machine> Emitter<M> {
                         postcard::to_allocvec(&graph.graphs).ok()?,
                     )
                 }
-            }
-            ValueType::Closure(set) if set.len() > 1 => {
-                let alternatives = set
-                    .iter()
-                    .map(|id| {
-                        let member = ValueType::Closure(std::slice::from_ref(id));
-                        self.local_layout(member, types, extra, active)
-                    })
-                    .collect::<Option<_>>()?;
-                LocalLayout::Alternatives(alternatives)
             }
             ValueType::Enum(i) => {
                 let (decl, variants) = &self.enum_shapes[i as usize];
@@ -1244,9 +1253,9 @@ impl<M: Machine> Emitter<M> {
                 }
             }
             ValueType::Map(k, v) => {
-                let key = super::elem_value_type(k);
-                let value = super::elem_value_type(v);
-                if super::list_elem_of(key)? != k || super::list_elem_of(value)? != v {
+                let key = self.types.elem_value_type(k);
+                let value = self.types.elem_value_type(v);
+                if self.types.list_elem_of(key)? != k || self.types.list_elem_of(value)? != v {
                     return None;
                 }
                 LocalLayout::Map(
@@ -1255,21 +1264,21 @@ impl<M: Machine> Emitter<M> {
                 )
             }
             ValueType::Set(e) => {
-                let element = super::elem_value_type(e);
-                if super::list_elem_of(element)? != e {
+                let element = self.types.elem_value_type(e);
+                if self.types.list_elem_of(element)? != e {
                     return None;
                 }
                 LocalLayout::Set(self.local_layout(element, types, extra, active)?)
             }
             ValueType::Nullable(e) | ValueType::List(e) => {
-                let element = super::elem_value_type(e);
+                let element = self.types.elem_value_type(e);
                 let reference = self.local_layout(element, types, extra, active)?;
                 if !types.contains(&element) {
                     types.push(element);
                     extra.push(LocalLayout::Element(reference));
                 }
                 active.pop();
-                return PortableType::local(ty, types);
+                return PortableType::local(ty, &self.types, types);
             }
             _ => return None,
         };
@@ -1290,11 +1299,16 @@ impl<M: Machine> Emitter<M> {
         for layout in extra {
             let ty = match layout {
                 LocalLayout::Dispatcher(params, ret) => {
-                    if !ret.valid(types) || !params.iter().all(|t| t.valid(types)) {
+                    if !ret.valid(&self.types, types)
+                        || !params.iter().all(|t| t.valid(&self.types, types))
+                    {
                         return None;
                     }
-                    let params = params.iter().map(|ty| ty.value(types)).collect::<Vec<_>>();
-                    let result = ret.value(types);
+                    let params = params
+                        .iter()
+                        .map(|ty| ty.value(&self.types, types))
+                        .collect::<Vec<_>>();
+                    let result = ret.value(&self.types, types);
                     if let Some(ty) = self.existing_dispatcher(&params, result) {
                         ty
                     } else {
@@ -1303,16 +1317,12 @@ impl<M: Machine> Emitter<M> {
                         // every requirement has been checked.
                         let index = self.open_functions.len() + dispatchers.len();
                         dispatchers.push((params, result));
-                        ValueType::Closure(super::generator_closures::closure_set(vec![
-                            u32::MAX - index as u32,
-                        ]))
+                        ValueType::Closure(self.types.closure_set(vec![u32::MAX - index as u32]))
                     }
                 }
                 LocalLayout::ExistingCallback(span, stamp) => {
                     self.closures.places(span).find_map(|i| {
-                        let ty = ValueType::Closure(super::generator_closures::closure_set(vec![
-                            i as u32,
-                        ]));
+                        let ty = ValueType::Closure(self.types.closure_set(vec![i as u32]));
                         let mut graph = Layouts::default();
                         self.object_abi(ty, &mut graph)?;
                         (postcard::to_allocvec(&graph.graphs).ok()? == *stamp).then_some(ty)
@@ -1321,10 +1331,10 @@ impl<M: Machine> Emitter<M> {
                 LocalLayout::Alternatives(members) => {
                     let mut ids = Vec::with_capacity(members.len());
                     for member in members {
-                        if !member.valid(types) {
+                        if !member.valid(&self.types, types) {
                             return None;
                         }
-                        let ValueType::Closure([id]) = member.value(types) else {
+                        let Some(id) = &self.types.single(member.value(&self.types, types)) else {
                             return None;
                         };
                         ids.push(*id);
@@ -1334,35 +1344,35 @@ impl<M: Machine> Emitter<M> {
                     if ids.len() < 2 || ids.windows(2).any(|w| w[0] >= w[1]) {
                         return None;
                     }
-                    ValueType::Closure(super::generator_closures::closure_set(ids))
+                    ValueType::Closure(self.types.closure_set(ids))
                 }
                 LocalLayout::Callback(position) => {
                     if *position >= fresh {
                         return None;
                     }
                     let index = u32::try_from(self.closures.len().checked_add(*position)?).ok()?;
-                    ValueType::Closure(super::generator_closures::closure_set(vec![index]))
+                    ValueType::Closure(self.types.closure_set(vec![index]))
                 }
                 LocalLayout::Map(k, v) => {
-                    if !k.valid(types) || !v.valid(types) {
+                    if !k.valid(&self.types, types) || !v.valid(&self.types, types) {
                         return None;
                     }
                     ValueType::Map(
-                        super::list_elem_of(k.value(types))?,
-                        super::list_elem_of(v.value(types))?,
+                        self.types.list_elem_of(k.value(&self.types, types))?,
+                        self.types.list_elem_of(v.value(&self.types, types))?,
                     )
                 }
                 LocalLayout::Set(e) => {
-                    if !e.valid(types) {
+                    if !e.valid(&self.types, types) {
                         return None;
                     }
-                    ValueType::Set(super::list_elem_of(e.value(types))?)
+                    ValueType::Set(self.types.list_elem_of(e.value(&self.types, types))?)
                 }
                 LocalLayout::Element(element) => {
-                    if !element.valid(types) {
+                    if !element.valid(&self.types, types) {
                         return None;
                     }
-                    element.value(types)
+                    element.value(&self.types, types)
                 }
                 LocalLayout::Enum(name, stamp, variants) => {
                     let decl = self.generic_enums.places(name.as_str()).next_back()?;
@@ -1375,10 +1385,12 @@ impl<M: Machine> Emitter<M> {
                         .iter()
                         .zip(&self.generic_enums[decl].1)
                         .map(|(args, (_, arity))| {
-                            if args.len() != *arity || !args.iter().all(|t| t.valid(types)) {
+                            if args.len() != *arity
+                                || !args.iter().all(|t| t.valid(&self.types, types))
+                            {
                                 return None;
                             }
-                            Some(args.iter().map(|t| t.value(types)).collect())
+                            Some(args.iter().map(|t| t.value(&self.types, types)).collect())
                         })
                         .collect::<Option<_>>()?;
                     ValueType::Enum(self.intern_shape(decl, payload))
@@ -1386,7 +1398,10 @@ impl<M: Machine> Emitter<M> {
                 LocalLayout::Structural(fields) => {
                     let fields = fields
                         .iter()
-                        .map(|(name, ty)| ty.valid(types).then(|| (name.clone(), ty.value(types))))
+                        .map(|(name, ty)| {
+                            ty.valid(&self.types, types)
+                                .then(|| (name.clone(), ty.value(&self.types, types)))
+                        })
                         .collect::<Option<_>>()?;
                     ValueType::Record(self.intern_structural_record(fields))
                 }
@@ -1394,7 +1409,7 @@ impl<M: Machine> Emitter<M> {
                     let schema = self.generic_records.with(name.as_str()).next()?;
                     if postcard::to_allocvec(&(&schema.params, &schema.fields)).ok()? != *stamp
                         || schema.fields.len() != fields.len()
-                        || !fields.iter().all(|ty| ty.valid(types))
+                        || !fields.iter().all(|ty| ty.valid(&self.types, types))
                     {
                         return None;
                     }
@@ -1402,7 +1417,7 @@ impl<M: Machine> Emitter<M> {
                         .fields
                         .iter()
                         .zip(fields)
-                        .map(|((name, _), ty)| (name.clone(), ty.value(types)))
+                        .map(|((name, _), ty)| (name.clone(), ty.value(&self.types, types)))
                         .collect();
                     self.intern_record_instance(name, fields)
                 }
@@ -1438,19 +1453,24 @@ impl<M: Machine> Emitter<M> {
                     if let Some((params, result, _)) = self.dispatcher_layout(set) {
                         let arguments = params.iter().copied().map(&mut link).collect();
                         Shape::Dispatcher(arguments, link(result))
-                    } else if set.len() > 1 {
+                    } else if self.types.members(set).len() > 1 {
                         // Each branch is callable on its own. Give it a slot
                         // in the ABI graph so a template import can name the
                         // corresponding member without an absolute ID.
                         Shape::Alternatives(
-                            set.iter()
-                                .map(|id| link(ValueType::Closure(std::slice::from_ref(id))))
+                            self.types
+                                .members(set)
+                                .iter()
+                                .map(|id| {
+                                    link(ValueType::Closure(self.types.closure_set(vec![*id])))
+                                })
                                 .collect(),
                         )
                     } else {
                         // A singleton is called directly. Its link-local ID
                         // can move when other callbacks are discovered first.
-                        let [id] = set else { return None };
+                        let members = self.types.members(set);
+                        let [id] = members.as_ref() else { return None };
                         if *id as usize >= self.closures.len() {
                             return None;
                         }
@@ -1486,13 +1506,13 @@ impl<M: Machine> Emitter<M> {
                         .collect();
                     Shape::Enum(&self.generic_enums[*decl], cases)
                 }
-                ValueType::List(e) => Shape::List(link(super::elem_value_type(e))),
-                ValueType::Set(e) => Shape::Set(link(super::elem_value_type(e))),
+                ValueType::List(e) => Shape::List(link(self.types.elem_value_type(e))),
+                ValueType::Set(e) => Shape::Set(link(self.types.elem_value_type(e))),
                 ValueType::Map(k, v) => Shape::Map(
-                    link(super::elem_value_type(k)),
-                    link(super::elem_value_type(v)),
+                    link(self.types.elem_value_type(k)),
+                    link(self.types.elem_value_type(v)),
                 ),
-                ValueType::Nullable(e) => Shape::Nullable(link(super::elem_value_type(e))),
+                ValueType::Nullable(e) => Shape::Nullable(link(self.types.elem_value_type(e))),
                 _ => Shape::Simple(PortableType::of(ty)?),
             };
             shapes.push(shape);
@@ -1567,7 +1587,7 @@ impl<M: Machine> Emitter<M> {
         let mut prior = Vec::new();
         for (ordinal, closure) in object.closures.iter().enumerate() {
             if !closure.captures.iter().all(|(field, ty, boxed)| {
-                ty.valid(layouts, ordinal) && *boxed == self.is_shared_capture(field)
+                ty.valid(&self.types, layouts, ordinal) && *boxed == self.is_shared_capture(field)
             }) {
                 return false;
             }
@@ -1580,7 +1600,7 @@ impl<M: Machine> Emitter<M> {
                 let captures = closure
                     .captures
                     .iter()
-                    .map(|(n, ty, _)| (n.clone(), ty.resolve(layouts, &prior)))
+                    .map(|(n, ty, _)| (n.clone(), ty.resolve(&self.types, layouts, &prior)))
                     .collect::<Vec<_>>();
                 let Some(id) = self.closures.places(&closure.body.span()).find(|&i| {
                     let known = &self.closures[i];
@@ -1624,7 +1644,7 @@ impl<M: Machine> Emitter<M> {
                     Some(LocalLayout::Dispatcher(..))
                 )
             } else {
-                matches!(layouts.get(slot),Some(ValueType::Closure(set)) if self.dispatcher_layout(set).is_some())
+                matches!(layouts.get(slot),Some(ValueType::Closure(set)) if self.dispatcher_layout(*set).is_some())
             }
         };
         let parents = self.supplied_graph(caller);
@@ -1635,7 +1655,7 @@ impl<M: Machine> Emitter<M> {
                 .all(|(_, fields)| fields.iter().all(|(_, id)| *id < count))
                 && node.edges.iter().all(|(_, i)| *i < count)
                 && node.values.iter().all(|(_, slot, ty)| {
-                    (!node.local_frame || *slot <= object.frame) && ty.valid(layouts)
+                    (!node.local_frame || *slot <= object.frame) && ty.valid(&self.types, layouts)
                 })
         }) {
             return false;
@@ -1644,7 +1664,7 @@ impl<M: Machine> Emitter<M> {
         object.templates.iter_mut().all(|request| match request {
             Request::Generic(t) => {
                 if let Some(slot) = t.direct {
-                    let Some(ValueType::Closure([id])) = layouts.get(slot) else {
+                    let Some(id) = &layouts.get(slot).and_then(|&ty| self.types.single(ty)) else {
                         return false;
                     };
                     let target = super::generator_closures::closure_name(*id);
@@ -1664,7 +1684,7 @@ impl<M: Machine> Emitter<M> {
                     }
                     t.name = target;
                 }
-                t.result.valid(layouts)
+                t.result.valid(&self.types, layouts)
                     && t.extra_globals.iter().all(|&i| i < visible.len())
                     && t.dictionaries
                         .iter()
@@ -1672,8 +1692,8 @@ impl<M: Machine> Emitter<M> {
                     && t.lambdas.iter().all(|(_, i)| *i < count)
                     && t.captures
                         .iter()
-                        .all(|(i, _, ty, _)| *i < count && ty.valid(layouts))
-                    && t.arguments.iter().all(|a| a.valid(layouts))
+                        .all(|(i, _, ty, _)| *i < count && ty.valid(&self.types, layouts))
+                    && t.arguments.iter().all(|a| a.valid(&self.types, layouts))
                     && (named.contains(&t.name)
                         || observed.templates.contains_key(&t.name)
                         || self.list_helper(&t.name)
@@ -1697,7 +1717,7 @@ impl<M: Machine> Emitter<M> {
                     && prior.get(*closure).is_none_or(|id| {
                         !self.foreign.functions.iter().any(|f| {
                             !f.lasting
-                                && f.set == [*id]
+                                && self.types.members(f.set).as_ref() == [*id]
                                 && f.parameters == *parameters
                                 && f.result == *result
                         })
@@ -1864,7 +1884,11 @@ impl<M: Machine> Emitter<M> {
         let member = super::generator_closures::member_target(&self.functions[caller].0).as_deref()
             == Some(base);
         let direct = if !member {
-            layouts.iter().position(|ty| matches!(ty, ValueType::Closure([id]) if super::generator_closures::closure_name(*id) == base))
+            layouts.iter().position(|ty| {
+                self.types
+                    .single(*ty)
+                    .is_some_and(|id| super::generator_closures::closure_name(id) == base)
+            })
         } else {
             None
         };
@@ -1913,7 +1937,7 @@ impl<M: Machine> Emitter<M> {
                 Some((
                     slot(id)?,
                     h.name.clone(),
-                    PortableType::local(h.ty, layouts)?,
+                    PortableType::local(h.ty, &self.types, layouts)?,
                     h.boxed,
                 ))
             })
@@ -1948,7 +1972,7 @@ impl<M: Machine> Emitter<M> {
                 if element == ValueType::Never {
                     Some(ValueType::EmptyList)
                 } else {
-                    super::list_elem_of(element).map(ValueType::List)
+                    self.types.list_elem_of(element).map(ValueType::List)
                 }
             })
             // Compiler-owned helpers have a fixed body. The concrete
@@ -1969,7 +1993,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 if let Expr::Identifier { name, .. } = body
                     && name.starts_with("__mod_")
-                    && matches!(info.ret, ValueType::Closure([_]))
+                    && self.types.single(info.ret).is_some()
                     && self.functions.places(name).count() == 1
                 {
                     return Some(info.ret);
@@ -2055,10 +2079,10 @@ impl<M: Machine> Emitter<M> {
             runtime,
             recursive_text: (base == "$text").then(|| function.body.span()),
             inferred,
-            result: PortableType::local(info.ret, layouts)?,
+            result: PortableType::local(info.ret, &self.types, layouts)?,
             arguments: types
                 .into_iter()
-                .map(|ty| PortableType::local(ty, layouts))
+                .map(|ty| PortableType::local(ty, &self.types, layouts))
                 .collect::<Option<_>>()?,
         })
     }
@@ -2083,7 +2107,7 @@ impl<M: Machine> Emitter<M> {
         let args: Vec<_> = request
             .arguments
             .into_iter()
-            .map(|ty| ty.value(layouts))
+            .map(|ty| ty.value(&self.types, layouts))
             .collect();
         let dict_params = relocate_dicts(&request.dictionaries, |id| supplied.get(id).copied())
             .expect("validated callback graph");
@@ -2101,7 +2125,7 @@ impl<M: Machine> Emitter<M> {
                     supplied[pos],
                     super::Hidden {
                         name,
-                        ty: ty.value(layouts),
+                        ty: ty.value(&self.types, layouts),
                         boxed,
                     },
                 )
@@ -2135,7 +2159,7 @@ impl<M: Machine> Emitter<M> {
                 dict_params,
                 capture_params,
                 global_params: None,
-                ret: request.result.value(layouts),
+                ret: request.result.value(&self.types, layouts),
                 body: function.body.clone(),
             },
         ));
@@ -2509,7 +2533,7 @@ impl<M: Machine> Emitter<M> {
         // The adapter may discard a non-Unit return. Include the
         // implementation determining the specialized callee's result.
         if let Some(id) = super::generator_closures::member_id(name) {
-            let ty = ValueType::Closure(super::generator_closures::closure_set(vec![id]));
+            let ty = ValueType::Closure(self.types.closure_set(vec![id]));
             let Some(abi) = self.object_abi(ty, &mut layouts) else {
                 return self.emit_unstored(index, body, session, "member layout");
             };
@@ -2570,7 +2594,7 @@ impl<M: Machine> Emitter<M> {
                         let ValueType::Record(i) = ty else { continue };
                         let record = &self.records[i as usize];
                         found |= record.fields.iter().any(|(field, ty)| {
-                            field == callee && matches!(ty, ValueType::Closure(set) if self.dispatcher_layout(set).is_some())
+                            field == callee && matches!(ty, ValueType::Closure(set) if self.dispatcher_layout(*set).is_some())
                         });
                     }
                     return found;
@@ -3217,19 +3241,22 @@ impl<M: Machine> Emitter<M> {
                     .inspect(|_| reason = "callback or specialization requirement changed")
                     .is_some()
                 }
-                && object.expression_type.valid(&layouts)
-                && object.debug.valid_layouts(&layouts)
+                && object.expression_type.valid(&self.types, &layouts)
+                && object.debug.valid_layouts(&self.types, &layouts)
                 && self.imports_valid(&mut object, index, &layouts, &named, &observed, &visible)
                 && object.threads.iter().all(|t| {
                     reason = "thread frame requirement changed";
                     self.gen_thread_spawn().is_some()
                         && t.entry < object.text.labels.len()
-                        && t.values.iter().all(|(_, _, ty)| ty.valid(&layouts))
+                        && t.values
+                            .iter()
+                            .all(|(_, _, ty)| ty.valid(&self.types, &layouts))
                         && t.functions
                             .iter()
                             .all(|(_, i)| *i < supplied_graph.len() + object.literals.len())
                         && t.captures.iter().all(|(i, _, _, ty)| {
-                            *i < supplied_graph.len() + object.literals.len() && ty.valid(&layouts)
+                            *i < supplied_graph.len() + object.literals.len()
+                                && ty.valid(&self.types, &layouts)
                         })
                         && t.cells.iter().all(|(_, cell, _)| match cell {
                             ThreadRoot::Parent(i) => *i < self.cell_slots.len(),
@@ -3272,7 +3299,7 @@ impl<M: Machine> Emitter<M> {
                 let captures = c
                     .captures
                     .into_iter()
-                    .map(|(n, ty, _)| (n, ty.resolve(&layouts, &ids)))
+                    .map(|(n, ty, _)| (n, ty.resolve(&self.types, &layouts, &ids)))
                     .collect();
                 let id = self.closure_id(&c.params, &c.body, captures, &c.text);
                 for offset in c.sites {
@@ -3291,7 +3318,7 @@ impl<M: Machine> Emitter<M> {
                     values: node
                         .values
                         .into_iter()
-                        .map(|(n, slot, ty)| (n, slot, ty.value(&layouts)))
+                        .map(|(n, slot, ty)| (n, slot, ty.value(&self.types, &layouts)))
                         .collect(),
                     dicts: relocate_dicts(&node.dictionaries, |id| supplied.get(id).copied())
                         .expect("validated dictionary"),
@@ -3348,7 +3375,7 @@ impl<M: Machine> Emitter<M> {
                         span,
                         offset,
                     } => {
-                        let set = super::generator_closures::closure_set(vec![ids[closure]]);
+                        let set = self.types.closure_set(vec![ids[closure]]);
                         let n = self.passed_function(
                             set,
                             &parameters,
@@ -3366,11 +3393,13 @@ impl<M: Machine> Emitter<M> {
                         (self.pending.pop().expect("new callback adapter"), 2)
                     }
                     Request::Dispatcher(ty) => (
-                        self.dispatcher_index(ty.value(&layouts))
+                        self.dispatcher_index(ty.value(&self.types, &layouts))
                             .expect("validated dispatcher"),
                         0,
                     ),
-                    Request::Member(ty, idx) => self.import_member(ty.value(&layouts), ids[idx]),
+                    Request::Member(ty, idx) => {
+                        self.import_member(ty.value(&self.types, &layouts), ids[idx])
+                    }
                 };
                 at.symbols += added;
                 imports.push(i);
@@ -3488,7 +3517,7 @@ impl<M: Machine> Emitter<M> {
                     values: t
                         .values
                         .into_iter()
-                        .map(|(n, offset, ty)| (n, offset, ty.value(&layouts)))
+                        .map(|(n, offset, ty)| (n, offset, ty.value(&self.types, &layouts)))
                         .collect(),
                     lambdas: t
                         .functions
@@ -3521,7 +3550,9 @@ impl<M: Machine> Emitter<M> {
                     capture_slots: t
                         .captures
                         .into_iter()
-                        .map(|(i, n, offset, ty)| ((supplied[i], n), (offset, ty.value(&layouts))))
+                        .map(|(i, n, offset, ty)| {
+                            ((supplied[i], n), (offset, ty.value(&self.types, &layouts)))
+                        })
                         .collect(),
                     span: t.span,
                 });
@@ -3539,7 +3570,8 @@ impl<M: Machine> Emitter<M> {
                 }
                 self.pending.push(callee);
             }
-            self.debug.insert(notes, at.code, object.debug, &layouts);
+            self.debug
+                .insert(notes, at.code, object.debug, &self.types, &layouts);
             self.max_local_offset = self.max_local_offset.max(object.frame);
             for (local, site, indices, failure) in object.reports {
                 self.late_reports.push(LateReport {
@@ -3553,7 +3585,7 @@ impl<M: Machine> Emitter<M> {
             if session.explain {
                 klassic_syntax::build_log!("reuse native object {name}");
             }
-            return Ok(Some(object.expression_type.value(&layouts)));
+            return Ok(Some(object.expression_type.value(&self.types, &layouts)));
         }
         self.explain_compile(index, body, session, reason);
         layouts.truncate(imported_types);
@@ -3613,7 +3645,7 @@ impl<M: Machine> Emitter<M> {
             }
             let mut local_layouts = Vec::new();
             let mut add = |t| {
-                if PortableType::local(t, &layouts).is_none() {
+                if PortableType::local(t, &self.types, &layouts).is_none() {
                     self.local_layout(t, &mut layouts, &mut local_layouts, &mut Vec::new());
                 }
             };
@@ -3700,7 +3732,7 @@ impl<M: Machine> Emitter<M> {
                             supplied.iter().position(|i| i == id)?,
                             n.clone(),
                             *slot,
-                            PortableType::local(*ty, &layouts)?,
+                            PortableType::local(*ty, &self.types, &layouts)?,
                         ))
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -3760,8 +3792,8 @@ impl<M: Machine> Emitter<M> {
                 let c = self.closures.get(id as usize)?;
                 for (_, ty) in &c.captures {
                     if let ValueType::Closure(set) = ty {
-                        if PortableType::local(*ty, &layouts).is_none() {
-                            pending.extend(set.iter().copied());
+                        if PortableType::local(*ty, &self.types, &layouts).is_none() {
+                            pending.extend(self.types.members(*set).iter().copied());
                         }
                     } else {
                         self.local_layout(*ty, &mut layouts, &mut local_layouts, &mut Vec::new());
@@ -3778,7 +3810,7 @@ impl<M: Machine> Emitter<M> {
                     .map(|(field, ty)| {
                         Some((
                             field.clone(),
-                            CaptureType::capture(*ty, &layouts, &ids)?,
+                            CaptureType::capture(*ty, &self.types, &layouts, &ids)?,
                             self.is_shared_capture(field),
                         ))
                     })
@@ -3851,7 +3883,8 @@ impl<M: Machine> Emitter<M> {
                         .iter()
                         .find(|f| f.body == self.functions[id].1.label)
                     {
-                        let [closure] = adapter.set else {
+                        let members = self.types.members(adapter.set);
+                        let [closure] = members.as_ref() else {
                             return None;
                         };
                         entries.push(adapter.entry);
@@ -3868,13 +3901,14 @@ impl<M: Machine> Emitter<M> {
                         .find(|(entry, _, _)| *entry == id)
                     {
                         Request::Member(
-                            PortableType::local(ty, &layouts)?,
+                            PortableType::local(ty, &self.types, &layouts)?,
                             ids.iter().position(|&v| v == closure)?,
                         )
                     } else {
                         if self.is_open_dispatcher(id) {
                             Request::Dispatcher(PortableType::local(
                                 self.functions[id].1.params.first()?.1,
+                                &self.types,
                                 &layouts,
                             )?)
                         } else {
@@ -3951,7 +3985,7 @@ impl<M: Machine> Emitter<M> {
                     return None;
                 }
             }
-            let debug = self.debug.extract(notes, at.code, &layouts)?;
+            let debug = self.debug.extract(notes, at.code, &self.types, &layouts)?;
             let mut reports = vec![];
             for r in &self.late_reports[first_report..] {
                 reports.push((
@@ -4000,7 +4034,7 @@ impl<M: Machine> Emitter<M> {
                 routines,
                 local_layouts,
                 threads,
-                expression_type: PortableType::local(ty, &layouts)?,
+                expression_type: PortableType::local(ty, &self.types, &layouts)?,
                 templates,
                 literals,
                 closures,

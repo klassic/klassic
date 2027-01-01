@@ -22,7 +22,7 @@ use klassic_syntax::{Expr, IntLiteralKind};
 use super::generator_calls::{global_key, global_name};
 use super::{
     Emitter, FunctionInfo, GenericFunction, ListElem, ValueType, is_boxed_scalar, is_heap_pointer,
-    list_elem_of, unsupported,
+    unsupported,
 };
 use crate::indexed::Keyed;
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
@@ -38,7 +38,8 @@ const CAPTURE: &str = "__closure_capture";
 
 /// The lambdas a value can be, in increasing order, or the one number of an
 /// `OpenFunctions`.
-pub(super) type ClosureSet = &'static [u32];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ClosureSet(pub(super) u32);
 
 /// Numbers from here on count `OpenFunctions`, downwards from the last one.
 const FIRST_OPEN: u32 = u32::MAX / 2;
@@ -55,7 +56,7 @@ pub(super) struct OpenFunctions {
     dispatcher: Label,
 }
 
-fn is_open(id: u32) -> bool {
+pub(super) fn is_open(id: u32) -> bool {
     id >= FIRST_OPEN
 }
 
@@ -91,23 +92,6 @@ pub(crate) fn function_type_parts(text: &str) -> Option<(Vec<&str>, &str)> {
         before = ch;
     }
     None
-}
-
-/// The types are `Copy`, so a set lives as long as the compiler does.
-pub(super) fn closure_set(mut ids: Vec<u32>) -> ClosureSet {
-    ids.sort_unstable();
-    ids.dedup();
-    Box::leak(ids.into_boxed_slice())
-}
-
-pub(super) fn merge_closure_sets(left: ClosureSet, right: ClosureSet) -> ClosureSet {
-    if right.iter().all(|id| left.contains(id)) || left.iter().any(|id| is_open(*id)) {
-        return left;
-    }
-    if right.iter().any(|id| is_open(*id)) {
-        return right;
-    }
-    closure_set(left.iter().chain(right).copied().collect())
 }
 
 /// Whether a function with these parameters jumps to the function that a value
@@ -340,7 +324,7 @@ impl<M: Machine> Emitter<M> {
             captures.sort_by(|left, right| left.0.cmp(&right.0));
         }
         let id = self.closure_id(params, &body, captures, text);
-        Some(ValueType::Closure(closure_set(vec![id])))
+        Some(ValueType::Closure(self.types.closure_set(vec![id])))
     }
 
     /// Run `f` where lambda `index` was written: with what it closed over in
@@ -534,7 +518,7 @@ impl<M: Machine> Emitter<M> {
             parts.push(self.push_part(kept));
         }
         self.emit_object_of(&parts);
-        Ok(ValueType::Closure(closure_set(vec![id])))
+        Ok(ValueType::Closure(self.types.closure_set(vec![id])))
     }
 
     /// Whether a closure holds a box for this name. Decided by the name alone,
@@ -604,9 +588,9 @@ impl<M: Machine> Emitter<M> {
             .open_functions
             .iter()
             .position(|open| open.params == params && open.result == result)?;
-        Some(ValueType::Closure(closure_set(vec![
-            u32::MAX - index as u32,
-        ])))
+        Some(ValueType::Closure(
+            self.types.closure_set(vec![u32::MAX - index as u32]),
+        ))
     }
 
     pub(super) fn open_functions(
@@ -622,7 +606,7 @@ impl<M: Machine> Emitter<M> {
             let index = self.open_functions.len();
             let id = u32::MAX - index as u32;
             let dispatcher = self.asm.new_label();
-            let ty = ValueType::Closure(closure_set(vec![id]));
+            let ty = ValueType::Closure(self.types.closure_set(vec![id]));
             self.functions.push((
                 format!("{OPEN_PREFIX}{index}"),
                 open_function_info(
@@ -643,7 +627,7 @@ impl<M: Machine> Emitter<M> {
             });
             index
         });
-        ValueType::Closure(closure_set(vec![u32::MAX - index as u32]))
+        ValueType::Closure(self.types.closure_set(vec![u32::MAX - index as u32]))
     }
 
     /// The type of a generic record some of whose fields hold functions:
@@ -657,7 +641,9 @@ impl<M: Machine> Emitter<M> {
         fields: &[(String, ValueType)],
         span: Span,
     ) -> Option<u32> {
-        fields.iter().find_map(|(_, ty)| functions_of(*ty))?;
+        fields
+            .iter()
+            .find_map(|(_, ty)| self.types.functions_of(*ty))?;
         let declaration = self
             .generic_records
             .with(name)
@@ -682,7 +668,7 @@ impl<M: Machine> Emitter<M> {
             let Some((taken, result)) = function_type_parts(annotation) else {
                 continue;
             };
-            let set = functions_of(*ty)?;
+            let set = self.types.functions_of(*ty)?;
             let known: Vec<String> = params
                 .iter()
                 .zip(&solved)
@@ -707,8 +693,9 @@ impl<M: Machine> Emitter<M> {
             .iter()
             .zip(&kept)
             .all(|((_, given), (_, kept))| {
-                functions_of(*given).is_some() == functions_of(*kept).is_some()
-                    && (functions_of(*given).is_some() || self.fits(*given, *kept))
+                self.types.functions_of(*given).is_some()
+                    == self.types.functions_of(*kept).is_some()
+                    && (self.types.functions_of(*given).is_some() || self.fits(*given, *kept))
             })
             .then_some(index)
     }
@@ -742,10 +729,10 @@ impl<M: Machine> Emitter<M> {
     /// one of the two is open: let that one have the other's members.
     pub(super) fn open_to(&mut self, left: ClosureSet, right: ClosureSet) {
         for (open, others) in [(left, right), (right, left)] {
-            if let [open] = open
+            if let [open] = self.types.members(open).as_ref()
                 && is_open(*open)
             {
-                for id in others {
+                for id in self.types.members(others).iter() {
                     self.add_open_member(*open, *id);
                 }
             }
@@ -762,7 +749,7 @@ impl<M: Machine> Emitter<M> {
     ) -> Vec<Vec<bool>> {
         let mut membership = Vec::new();
         for ty in layouts {
-            if let ValueType::Closure([open]) = ty
+            if let Some(open) = &self.types.single(*ty)
                 && is_open(*open)
             {
                 let members = &self.open_functions[open_index(*open)].members;
@@ -770,8 +757,8 @@ impl<M: Machine> Emitter<M> {
                 membership.push(
                     layouts
                         .iter()
-                        .filter_map(|ty| match ty {
-                            ValueType::Closure([id]) if !is_open(*id) => Some(registered(*id)),
+                        .filter_map(|ty| match &self.types.single(*ty) {
+                            Some(id) if !is_open(*id) => Some(registered(*id)),
                             _ => None,
                         })
                         .collect(),
@@ -823,7 +810,7 @@ impl<M: Machine> Emitter<M> {
         };
         let label = self.asm.new_label();
         self.open_functions[index].members.push((id, label));
-        let ty = ValueType::Closure(closure_set(vec![open]));
+        let ty = ValueType::Closure(self.types.closure_set(vec![open]));
         self.functions.push((
             format!("{OPEN_PREFIX}{index}_{id}"),
             open_function_info(label, ty, &params, result, body),
@@ -834,7 +821,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Return the member entry and whether it was created by this import.
     pub(super) fn import_member(&mut self, ty: ValueType, id: u32) -> (usize, usize) {
-        let ValueType::Closure([open]) = ty else {
+        let Some(open) = &self.types.single(ty) else {
             unreachable!()
         };
         let first = self.pending.len();
@@ -866,7 +853,10 @@ impl<M: Machine> Emitter<M> {
             self.expression(value)?
         };
         let handler = self.handler_type();
-        let (Some(set), Some(open)) = (functions_of(ty), functions_of(handler)) else {
+        let (Some(set), Some(open)) = (
+            self.types.functions_of(ty),
+            self.types.functions_of(handler),
+        ) else {
             return Err(unsupported(span, "this value as an event handler"));
         };
         self.open_to(open, set);
@@ -879,7 +869,8 @@ impl<M: Machine> Emitter<M> {
         &self,
         set: ClosureSet,
     ) -> Option<(&[ValueType], ValueType, Label)> {
-        let [id] = set else { return None };
+        let members = self.types.members(set);
+        let [id] = members.as_ref() else { return None };
         if !is_open(*id) {
             return None;
         }
@@ -1006,7 +997,7 @@ impl<M: Machine> Emitter<M> {
                     None if self.lookup_lambda(name).is_some() => return None,
                     None => self.lookup(name)?.1,
                 };
-                let set = functions_of(ty)?;
+                let set = self.types.functions_of(ty)?;
                 Some(self.dispatch(name, set, arguments, span))
             }
             // A function kept in a record's field. One declared with a
@@ -1021,11 +1012,11 @@ impl<M: Machine> Emitter<M> {
                     .fields
                     .iter()
                     .find(|(known, _)| known == field)
-                    .and_then(|(_, ty)| functions_of(*ty))?;
+                    .and_then(|(_, ty)| self.types.functions_of(*ty))?;
                 let receiver = self.fresh_name();
                 let function = self.fresh_name();
                 let mut all = arguments.to_vec();
-                if self.closure_arity(set[0]) == arguments.len() + 1 {
+                if self.closure_arity(self.types.members(set)[0]) == arguments.len() + 1 {
                     all.insert(0, crate::en_ident(&receiver, span));
                 }
                 let read = Expr::FieldAccess {
@@ -1044,7 +1035,9 @@ impl<M: Machine> Emitter<M> {
                 ))
             }
             _ => {
-                let set = functions_of(self.static_type_under(callee, locals, depth + 1)?)?;
+                let set = self
+                    .static_type_under(callee, locals, depth + 1)
+                    .and_then(|ty| self.types.functions_of(ty))?;
                 let function = self.fresh_name();
                 let call = self.dispatch(&function, set, arguments, span);
                 Some(crate::en_block(
@@ -1064,6 +1057,7 @@ impl<M: Machine> Emitter<M> {
         arguments: &[Expr],
         span: Span,
     ) -> Expr {
+        let set = self.types.members(set);
         if let Some(open) = set.iter().find(|id| is_open(**id)) {
             let value = crate::en_ident(function, span);
             let number = crate::en_call(CLOSURE_ID, vec![value.clone()], span);
@@ -1112,8 +1106,10 @@ impl<M: Machine> Emitter<M> {
         locals: &mut Vec<(String, ValueType)>,
         depth: u32,
     ) -> Option<usize> {
-        let set = functions_of(self.static_type_under(expr, locals, depth + 1)?)?;
-        Some(self.closure_arity(set[0]))
+        let set = self
+            .static_type_under(expr, locals, depth + 1)
+            .and_then(|ty| self.types.functions_of(ty))?;
+        Some(self.closure_arity(self.types.members(set)[0]))
     }
 
     fn closure_arity(&self, id: u32) -> usize {
@@ -1131,8 +1127,8 @@ impl<M: Machine> Emitter<M> {
         ty: ValueType,
         span: Span,
     ) -> Option<(Vec<String>, Expr)> {
-        let set = functions_of(ty)?;
-        let params: Vec<String> = (0..self.closure_arity(set[0]))
+        let set = self.types.functions_of(ty)?;
+        let params: Vec<String> = (0..self.closure_arity(self.types.members(set)[0]))
             .map(|at| format!("__arg{at}"))
             .collect();
         let arguments = params
@@ -1191,6 +1187,7 @@ impl<M: Machine> Emitter<M> {
 
     /// The text of the function value in x0, as a string.
     pub(super) fn emit_closure_to_str(&mut self, set: ClosureSet) {
+        let set = self.types.members(set);
         if set.iter().any(|id| is_open(*id)) {
             let entry = match self.function_text_label {
                 Some(entry) => entry,
@@ -1234,14 +1231,21 @@ impl<M: Machine> Emitter<M> {
         if left == right {
             return Some(left);
         }
-        let merged = match (super::elem_value_type(left), super::elem_value_type(right)) {
-            (ValueType::Null, _) => super::nullable(right),
-            (_, ValueType::Null) => super::nullable(left),
+        let merged = match (
+            self.types.elem_value_type(left),
+            self.types.elem_value_type(right),
+        ) {
+            (ValueType::Null, _) => self.types.nullable(right),
+            (_, ValueType::Null) => self.types.nullable(left),
             (left, right) => self.merge_types(left, right)?,
         };
-        let alike = super::is_kept_alike(super::elem_value_type(left), merged)
-            && super::is_kept_alike(super::elem_value_type(right), merged);
-        list_elem_of(merged).filter(|_| alike)
+        let alike = self
+            .types
+            .is_kept_alike(self.types.elem_value_type(left), merged)
+            && self
+                .types
+                .is_kept_alike(self.types.elem_value_type(right), merged);
+        self.types.list_elem_of(merged).filter(|_| alike)
     }
 
     /// Merge what two lists, sets or maps hold. Both keep their elements
@@ -1320,15 +1324,6 @@ fn open_function_info(
         global_params: Some(Vec::new()),
         ret: result,
         body: Rc::new(body),
-    }
-}
-
-/// The functions a value can be, also when it may be null.
-fn functions_of(ty: ValueType) -> Option<ClosureSet> {
-    match ty {
-        ValueType::Closure(set) => Some(set),
-        ValueType::Nullable(elem) => functions_of(super::elem_value_type(elem)),
-        _ => None,
     }
 }
 

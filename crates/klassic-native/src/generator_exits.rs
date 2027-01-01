@@ -136,7 +136,7 @@ impl<M: Machine> Emitter<M> {
         let actual = self.unbox_nullable_for(actual, ty);
         let actual = self.narrow_record(actual, ty);
         let fits = if matches!(ty, ValueType::Nullable(_)) {
-            super::is_kept_alike(actual, ty) && self.merge_types(actual, ty) == Some(ty)
+            self.types.is_kept_alike(actual, ty) && self.merge_types(actual, ty) == Some(ty)
         } else {
             self.fits(actual, ty)
         };

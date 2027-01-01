@@ -9,8 +9,8 @@ use klassic_syntax::{MODULE_PREFIX, with_written_names};
 use super::generator_arrays::width;
 use super::generator_loops::Home;
 use super::{
-    Emitter, ListElem, ValueType, elem_value_type, is_boxed_scalar, is_collection, is_heap_pointer,
-    shown_variant, unpacked,
+    Emitter, ListElem, ValueType, is_boxed_scalar, is_collection, is_heap_pointer, shown_variant,
+    unpacked,
 };
 use crate::debug_info::{
     DebugInfo, Frame, Function, Holds, Member, Number, NumberKind, Place, Type, Variable,
@@ -517,7 +517,7 @@ impl<M: Machine> Types<'_, M> {
 
     fn of(&mut self, ty: ValueType) -> usize {
         if let ValueType::Nullable(elem) = ty {
-            let inner = elem_value_type(elem);
+            let inner = self.emitter.types.elem_value_type(elem);
             return if is_boxed_scalar(inner) || is_collection(inner) {
                 self.around(inner, Kept::Nullable)
             } else {
@@ -534,13 +534,14 @@ impl<M: Machine> Types<'_, M> {
                     let length = types.of(ValueType::Int);
                     vec![Member::new("$length", 0, Holds::Value(length))]
                 }
-                ValueType::List(elem) => types.list(elem_value_type(elem), ty),
+                ValueType::List(elem) => types.list(self.emitter.types.elem_value_type(elem), ty),
                 ValueType::EmptyList => types.list(ValueType::Unit, ty),
-                ValueType::Set(elem) => types.table(None, elem_value_type(elem)),
+                ValueType::Set(elem) => types.table(None, self.emitter.types.elem_value_type(elem)),
                 ValueType::EmptySet => types.table(None, ValueType::Unit),
-                ValueType::Map(key, value) => {
-                    types.table(Some(elem_value_type(key)), elem_value_type(value))
-                }
+                ValueType::Map(key, value) => types.table(
+                    Some(self.emitter.types.elem_value_type(key)),
+                    self.emitter.types.elem_value_type(value),
+                ),
                 ValueType::EmptyMap => types.table(Some(ValueType::Unit), ValueType::Unit),
                 ValueType::Record(index) => {
                     let fields = types.emitter.records[index as usize].fields.clone();
@@ -655,7 +656,7 @@ impl<M: Machine> Types<'_, M> {
 
     /// The type as the program would write it.
     fn name(&self, ty: ValueType, depth: u32) -> String {
-        let of = |elem: ListElem| self.name(elem_value_type(elem), depth + 1);
+        let of = |elem: ListElem| self.name(self.emitter.types.elem_value_type(elem), depth + 1);
         if depth > 6 {
             return "...".to_owned();
         }
@@ -726,7 +727,11 @@ pub(super) enum PortableType {
 }
 
 impl PortableType {
-    pub(super) fn local(ty: ValueType, layouts: &[ValueType]) -> Option<Self> {
+    pub(super) fn local(
+        ty: ValueType,
+        tables: &super::TypeTables,
+        layouts: &[ValueType],
+    ) -> Option<Self> {
         // A generic implementation can create a temporary list of
         // records or enum values even if the list itself never crosses
         // the ABI. Its elements still have an imported layout.
@@ -737,8 +742,8 @@ impl PortableType {
             return Some(Self::Layout(i));
         }
         if let ValueType::List(e) | ValueType::Nullable(e) = ty {
-            let known = super::elem_value_type(e);
-            if super::list_elem_of(known) == Some(e) {
+            let known = tables.elem_value_type(e);
+            if tables.list_elem_of(known) == Some(e) {
                 let index = layouts.iter().position(|&t| t == known)?;
                 return Some(if matches!(ty, ValueType::Nullable(_)) {
                     Self::NullableOf(index)
@@ -750,12 +755,12 @@ impl PortableType {
         None
     }
 
-    pub(super) fn valid(&self, layouts: &[ValueType]) -> bool {
+    pub(super) fn valid(&self, tables: &super::TypeTables, layouts: &[ValueType]) -> bool {
         match self {
             Self::Layout(i) => *i < layouts.len(),
             Self::ListOf(i) | Self::NullableOf(i) => layouts
                 .get(*i)
-                .is_some_and(|t| super::list_elem_of(*t).is_some()),
+                .is_some_and(|t| tables.list_elem_of(*t).is_some()),
             _ => true,
         }
     }
@@ -783,7 +788,7 @@ impl PortableType {
         })
     }
 
-    pub(super) fn value(self, layouts: &[ValueType]) -> ValueType {
+    pub(super) fn value(self, tables: &super::TypeTables, layouts: &[ValueType]) -> ValueType {
         match self {
             Self::Text => ValueType::Str,
             Self::Int => ValueType::Int,
@@ -802,11 +807,15 @@ impl PortableType {
             Self::Never => ValueType::Never,
             Self::Layout(i) => layouts[i],
             Self::NullableOf(i) => ValueType::Nullable(
-                super::list_elem_of(layouts[i]).expect("validated nullable element"),
+                tables
+                    .list_elem_of(layouts[i])
+                    .expect("validated nullable element"),
             ),
-            Self::ListOf(i) => {
-                ValueType::List(super::list_elem_of(layouts[i]).expect("validated list element"))
-            }
+            Self::ListOf(i) => ValueType::List(
+                tables
+                    .list_elem_of(layouts[i])
+                    .expect("validated list element"),
+            ),
             Self::Nullable(base) => ValueType::Nullable(base.as_elem()),
             Self::Null => ValueType::Null,
         }
@@ -846,8 +855,8 @@ pub(super) struct NotePosition {
 }
 
 impl ObjectNotes {
-    pub(super) fn valid_layouts(&self, layouts: &[ValueType]) -> bool {
-        self.locals.iter().all(|v| v.ty.valid(layouts))
+    pub(super) fn valid_layouts(&self, tables: &super::TypeTables, layouts: &[ValueType]) -> bool {
+        self.locals.iter().all(|v| v.ty.valid(tables, layouts))
     }
 }
 
@@ -868,6 +877,7 @@ impl DebugNotes {
         &self,
         from: NotePosition,
         at: usize,
+        tables: &super::TypeTables,
         layouts: &[ValueType],
     ) -> Option<ObjectNotes> {
         if self.open.iter().any(|i| *i >= from.variables) {
@@ -882,7 +892,7 @@ impl DebugNotes {
                 name: v.name.clone(),
                 span: v.span,
                 slot: v.slot,
-                ty: PortableType::local(v.ty, layouts)?,
+                ty: PortableType::local(v.ty, tables, layouts)?,
                 depth: v.depth,
                 range: if v.start == 0 && v.end == 0 {
                     None
@@ -923,6 +933,7 @@ impl DebugNotes {
         pos: NotePosition,
         at: usize,
         notes: ObjectNotes,
+        tables: &super::TypeTables,
         layouts: &[ValueType],
     ) {
         self.homes.extend(notes.homes.into_iter().map(|mut h| {
@@ -944,7 +955,7 @@ impl DebugNotes {
                 span: v.span,
                 parameter: v.parameter,
                 slot: v.slot,
-                ty: v.ty.value(layouts),
+                ty: v.ty.value(tables, layouts),
                 depth: v.depth,
                 in_cell: v.in_cell,
                 boxed: v.boxed,

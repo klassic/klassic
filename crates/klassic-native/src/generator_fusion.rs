@@ -21,7 +21,7 @@ use klassic_span::{Diagnostic, Span};
 use klassic_syntax::Expr;
 
 use super::generator_loops::counted_range;
-use super::{Emitter, ValueType, elem_value_type, is_boxed_scalar};
+use super::{Emitter, ValueType, is_boxed_scalar};
 use crate::expr_walk::{children, free_names, make_names_unique};
 use crate::machine::{BranchKind, Cond, Label, Machine, Reg};
 
@@ -402,7 +402,7 @@ impl<M: Machine> Emitter<M> {
             ValueType::Int
         } else {
             match self.static_type_under(&source, &mut Vec::new(), 0)? {
-                ValueType::List(element) => elem_value_type(element),
+                ValueType::List(element) => self.types.elem_value_type(element),
                 _ => return None,
             }
         };
