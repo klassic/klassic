@@ -664,7 +664,7 @@ fn native_pthread_attaches_relocates_a_root_and_detaches() {
     a.emit_exit(1);
 
     emitter.emit_generational_runtime();
-    let image = emitter.asm.into_executable(Default::default());
+    let image = emitter.asm.into_executable(Default::default()).unwrap();
     assert_eq!(&image[..4], &[0xcf, 0xfa, 0xed, 0xfe]);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {

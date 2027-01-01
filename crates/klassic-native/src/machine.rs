@@ -1028,7 +1028,7 @@ pub(crate) trait Machine: Sized + CipherInstructions {
     fn dwarf_double_register(register: u32) -> u8;
     /// Resolve every branch and wrap the program in an executable file, with
     /// `debug` where the format has a place for it.
-    fn into_executable(self, debug: DebugInfo) -> Vec<u8>;
+    fn into_executable(self, debug: DebugInfo) -> Result<Vec<u8>, &'static str>;
 
     // ---- the collectors
 

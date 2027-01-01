@@ -43,6 +43,70 @@ const THREAD_REGISTERS: [Reg; THREAD_REGISTER_CELLS] = [
     Reg::X28,
 ];
 
+// B and BL have signed 26-bit displacements in words. A wrapped BL at the
+// process entry can jump below __TEXT before the first line of user code.
+const BRANCH_REACH: usize = 1 << 27;
+const ISLAND_BYTES: usize = 64 * 1024;
+const ISLAND_SPACING: usize = 16 * 1024 * 1024;
+
+/// A pool of unconditional jumps in unreachable space. A call keeps its BL
+/// at the original site, so every relay preserves LR, flags and all registers.
+/// Unlike inserting instructions after assembly, reserving this space keeps
+/// source locations, trace tables and the incremental link layout unchanged.
+struct BranchIsland {
+    start: usize,
+    jumps: HashMap<usize, usize>,
+}
+
+fn in_branch_reach(from: usize, to: usize) -> bool {
+    if to >= from {
+        to - from < BRANCH_REACH
+    } else {
+        from - to <= BRANCH_REACH
+    }
+}
+
+fn branch_word(opcode: u32, from: usize, to: usize) -> u32 {
+    assert!(in_branch_reach(from, to));
+    opcode | ((to.wrapping_sub(from) >> 2) as u32 & 0x03ff_ffff)
+}
+
+/// Build the path from the destination back toward the source. A previously
+/// linked path to the same destination can be reused at any intermediate hop.
+fn link_branch(
+    code: &mut [u8],
+    islands: &mut [BranchIsland],
+    from: usize,
+    target: usize,
+    opcode: u32,
+) -> Result<u32, &'static str> {
+    let mut to = target;
+    while !in_branch_reach(from, to) {
+        let forward = from < to;
+        let mut candidates = islands.iter_mut().filter(|island| {
+            let at = island.start + island.jumps.len() * 4;
+            let spot = island.jumps.get(&target).copied().unwrap_or(at);
+            (island.jumps.contains_key(&target) || at < island.start + ISLAND_BYTES)
+                && from.min(to) < spot
+                && spot < from.max(to)
+                && in_branch_reach(spot, to)
+        });
+        let island = if forward {
+            candidates.next()
+        } else {
+            candidates.next_back()
+        }
+        .ok_or("ARM64 branch exceeds 128 MiB and no intermediate jump slot is reachable")?;
+        let at = island.start + island.jumps.len() * 4;
+        to = *island.jumps.entry(target).or_insert_with(|| {
+            let jump = branch_word(0x1400_0000, at, to);
+            code[at..at + 4].copy_from_slice(&jump.to_le_bytes());
+            at
+        });
+    }
+    Ok(branch_word(opcode, from, to))
+}
+
 /// How far a conditional branch reaches, in bytes, in either direction.
 const SHORT_REACH: usize = 1 << 20;
 
@@ -68,6 +132,7 @@ pub(crate) struct Assembler {
     /// How many of `branches` reach their target for certain; see
     /// `bridge_far_branches`.
     bridged: usize,
+    islands: Vec<BranchIsland>,
     /// Total bytes reserved in `__DATA,__bss` (the GC's zero-init cells).
     /// Zero for pre-GC programs, so no writable segment is emitted.
     pub(super) bss_len: usize,
@@ -397,6 +462,21 @@ impl Assembler {
             self.branches[index].label = bridge;
         }
         self.bridged = self.branches.len();
+        // This is after a return or a jump over the bridges. Reserve the first
+        // pool only past 64 MiB, then about 0.4% of additional code. Adjacent
+        // pools also provide spare slots if one fills up.
+        let next = self.islands.last().map_or(BRANCH_REACH / 2, |pool| {
+            pool.start + ISLAND_BYTES + ISLAND_SPACING
+        });
+        if self.code.len() >= next {
+            let start = self.code.len();
+            self.islands.push(BranchIsland {
+                start,
+                jumps: HashMap::default(),
+            });
+            self.code.resize(start + ISLAND_BYTES, 0);
+            self.last_bound = self.code.len();
+        }
     }
 
     /// The same inside of a function that is large itself.
@@ -413,8 +493,13 @@ impl Assembler {
         self.bind(over);
     }
 
-    /// Resolve every recorded branch against its bound label.
+    #[cfg(test)]
     pub(super) fn finish(&mut self) {
+        self.finish_checked().unwrap();
+    }
+
+    /// Resolve every recorded branch against its bound label.
+    fn finish_checked(&mut self) -> Result<(), &'static str> {
         // Everything is bound now, so this only adds what is too far.
         self.bridge_far_branches();
         for fixup in &self.branches {
@@ -444,9 +529,13 @@ impl Assembler {
                     );
                     word | (((delta as u32) & 3) << 29) | ((((delta as u32) >> 2) & 0x7ffff) << 5)
                 }
-                BranchKind::Unconditional | BranchKind::Link => {
-                    word | ((delta_words as u32) & 0x03ff_ffff)
-                }
+                BranchKind::Unconditional | BranchKind::Link => link_branch(
+                    &mut self.code,
+                    &mut self.islands,
+                    fixup.code_offset,
+                    target,
+                    word,
+                )?,
                 BranchKind::Conditional(_)
                 | BranchKind::CompareZero(_)
                 | BranchKind::CompareNonZero(_) => {
@@ -462,6 +551,7 @@ impl Assembler {
         }
         self.branches.clear();
         self.bridged = 0;
+        Ok(())
     }
 
     /// `movz xd, #imm16, lsl #(16 * shift)`
@@ -2524,11 +2614,11 @@ impl Machine for Assembler {
     fn dwarf_double_register(register: u32) -> u8 {
         64 + register as u8
     }
-    fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
+    fn into_executable(mut self, mut debug: DebugInfo) -> Result<Vec<u8>, &'static str> {
         self.emit_stack_overflow_abort();
         if self.linux {
             self.linux_emit_library();
-            self.finish();
+            self.finish_checked()?;
             let foreign: Vec<(String, String)> = self
                 .imports
                 .into_iter()
@@ -2549,11 +2639,11 @@ impl Machine for Assembler {
                 code_len,
                 Some(self.bss_len as u64),
             );
-            return image;
+            return Ok(image);
         }
-        self.finish();
+        self.finish_checked()?;
         debug.end_at(self.code.len());
-        macho::write_executable(
+        Ok(macho::write_executable(
             self.code,
             self.rodata,
             &self.fixups,
@@ -2561,7 +2651,7 @@ impl Machine for Assembler {
             self.bss_len as u64,
             &self.imports,
             &debug,
-        )
+        ))
     }
 
     fn prepare_collector(
@@ -2684,6 +2774,69 @@ impl Machine for Assembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn follow(code: &[u8], at: usize, link: bool) -> usize {
+        let word = u32::from_le_bytes(code[at..at + 4].try_into().unwrap());
+        assert_eq!(word >> 26, if link { 0b100101 } else { 0b000101 });
+        let delta = ((word << 6) as i32) >> 4;
+        at.checked_add_signed(delta as isize).unwrap()
+    }
+
+    #[test]
+    fn branch_displacements_use_the_signed_word_boundaries() {
+        assert!(in_branch_reach(0, BRANCH_REACH - 4));
+        assert!(!in_branch_reach(0, BRANCH_REACH));
+        assert!(in_branch_reach(BRANCH_REACH, 0));
+        assert!(!in_branch_reach(BRANCH_REACH + 4, 0));
+        assert_eq!(branch_word(0x9400_0000, 0, BRANCH_REACH - 4), 0x95ff_ffff);
+        assert_eq!(branch_word(0x1400_0000, BRANCH_REACH, 0), 0x1600_0000);
+        assert!(link_branch(&mut [], &mut [], 0, BRANCH_REACH, 0x9400_0000).is_err());
+    }
+
+    #[test]
+    fn long_calls_and_jumps_reach_both_ends_of_a_large_program() {
+        // The first BL in #1049 used to wrap below the executable. Exercise
+        // the actual 128 MiB limit with padding instead of a huge source file.
+        let mut asm = Assembler {
+            code: Vec::with_capacity(BRANCH_REACH + ISLAND_BYTES * 4),
+            ..Default::default()
+        };
+        let main = asm.new_label();
+        let startup = asm.new_label();
+        asm.bind(main);
+        asm.branch(startup, BranchKind::Link);
+        asm.branch(startup, BranchKind::Unconditional);
+        asm.branch(startup, BranchKind::CompareZero(Reg::X0));
+        asm.code.resize(SHORT_REACH - 4096, 0);
+        asm.extend_branches();
+        let short_bridge = asm.labels[asm.branches[2].label.place()].unwrap();
+
+        // A fallthrough path must skip the whole jump pool.
+        asm.branch(main, BranchKind::Link);
+        asm.code.resize(BRANCH_REACH / 2, 0);
+        let skip = asm.code.len();
+        asm.extend_branches();
+        let after = asm.code.len();
+        assert!(after >= skip + ISLAND_BYTES);
+        asm.branch(main, BranchKind::Link);
+        asm.code.resize(BRANCH_REACH + ISLAND_BYTES, 0);
+        asm.bind(startup);
+        let last = asm.code.len();
+        asm.branch(main, BranchKind::Link);
+        asm.branch(main, BranchKind::Unconditional);
+        asm.ret();
+        asm.finish_checked().unwrap();
+
+        assert_eq!(follow(&asm.code, skip, false), after);
+        let forward = follow(&asm.code, 0, true);
+        assert_eq!(follow(&asm.code, 4, false), forward);
+        assert_eq!(follow(&asm.code, forward, false), last);
+        assert_eq!(follow(&asm.code, short_bridge, false), last);
+        let backward = follow(&asm.code, last, true);
+        assert_eq!(follow(&asm.code, last + 4, false), backward);
+        assert_eq!(follow(&asm.code, backward, false), 0);
+        assert_ne!(forward, backward);
+    }
 
     #[test]
     fn conditional_branches_reach_targets_that_are_far_away() {

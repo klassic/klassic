@@ -2026,7 +2026,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn dwarf_double_register(register: u32) -> u8 {
         17 + register as u8
     }
-    fn into_executable(mut self, mut debug: DebugInfo) -> Vec<u8> {
+    fn into_executable(mut self, mut debug: DebugInfo) -> Result<Vec<u8>, &'static str> {
         self.emit_large_frames();
         self.generator.emit_stack_overflow_abort_runtime();
         self.generator.emit_print_i64_runtime();
@@ -2042,7 +2042,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         let code_len = object.text.len();
         if WINDOWS {
             debug.end_at(code_len);
-            return crate::pe::write_executable(object, &debug);
+            return Ok(crate::pe::write_executable(object, &debug));
         }
         let mut image = crate::write_executable_for_target(Self::target(), object);
         crate::elf::add_debug_info(
@@ -2052,7 +2052,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             code_len,
             None,
         );
-        image
+        Ok(image)
     }
 
     fn prepare_collector(
