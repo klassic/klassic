@@ -145,6 +145,14 @@ writes for. The collector there calls Darwin's library for threads and waiting;
 `os_linux.rs` has a routine of its own for each of those functions, so a Linux
 executable depends on nothing but the kernel.
 
+For large ARM64 executables the assembler reserves branch islands after
+returns or behind jumps. The first 64 KiB pool appears near 64 MiB of code,
+then another about every 16 MiB. A `B` or `BL` outside its signed 26-bit word
+range uses one or more intermediate `B` instructions. Only the original
+`BL` writes the return address. The pools keep all previously recorded code
+positions valid, including the debug and incremental link tables. If the
+assembler cannot reach a free slot it reports a compile error.
+
 What differs between machines is stated in the trait: `push_group` lays saved
 registers out as the machine likes, `ATOMIC_TEMPORARIES` names registers only
 AArch64's atomic sequences use, `HAS_COLOR_REGISTERS` says whether the legacy

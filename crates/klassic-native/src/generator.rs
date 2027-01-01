@@ -17008,7 +17008,11 @@ fn emit_program_knowing<M: Machine + Default>(
     }
     found.link_units = std::mem::take(&mut emitter.link_units);
     let debug = emitter.take_debug_info();
-    Ok(Some(emitter.asm.into_executable(debug)))
+    emitter
+        .asm
+        .into_executable(debug)
+        .map(Some)
+        .map_err(|message| Diagnostic::compile(expr.span(), message))
 }
 
 #[cfg(test)]
