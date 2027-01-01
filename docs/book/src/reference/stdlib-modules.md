@@ -1353,7 +1353,7 @@ println(displayWidth("日本語 abc"))                // 10
 | `withoutMarks(s)` | without accents and other marks |
 | `graphemes(s)` | the characters as readers see them |
 | `isLetters(s)`, `isDigits(s)`, `isSpaces(s)` | whether there is nothing else in it, and something at all |
-| `displayWidth(s)` | the columns it takes in a terminal: two for Chinese, Japanese, Korean and emoji |
+| `displayWidth(s)` | terminal columns. Wide CJK characters and emoji take two. A halfwidth kana and its spacing voicing mark form one grapheme occupying two cells |
 | `cutToWidth(s, width, ending = "...")`, `padToWidth(s, width)`, `padStartToWidth(s, width)` | text for a column |
 | `wrapText(s, width)` | in lines of at most `width` columns |
 | `codePoints(s)`, `textOfCodePoints(codes)` | the numbers, as an `Array<Int>`, and back |
