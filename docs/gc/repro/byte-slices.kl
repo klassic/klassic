@@ -1,0 +1,26 @@
+import std.bytes
+
+val pixels = Array#new(3840000, 13B)
+mutable slowest = 0L
+def batch(count: Int): Int = {
+  val held: Array<Array<Byte>> = Array#empty()
+  mutable i = 0
+  while (i < count) {
+    val start = Time#nanos()
+    val copy = pixels.slice(0, pixels.size())
+    val elapsed = Time#nanos() - start
+    if (elapsed > slowest) slowest = elapsed
+    held.push(copy)
+    i += 1
+  }
+  int(held[count - 1][1])
+}
+
+mutable sum = 0
+mutable round = 0
+while (round < 12) {
+  sum += batch(46)
+  round += 1
+}
+assert(sum == 156)
+println("slowest copy (ns) #{slowest}")

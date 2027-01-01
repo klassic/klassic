@@ -323,6 +323,12 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // Objects promoted from here on are scanned by the Cheney pass.
     a.load_ptr(R::V0, R::V3, d(super::RT_OLD_TOP));
     a.store_ptr(R::V3, d(super::RT_OLD_SCAN), R::V0);
+    super::mark::old_usage(a, R::V0, R::V1);
+    a.store_ptr(
+        R::V3,
+        d(offset_of!(super::Runtime, old_used_at_young_flip)),
+        R::V0,
+    );
     super::sparse_old::open(a, l, true);
     // Stale remembered batches must not read slots of holders moved here.
     super::remset_lease::note_old_moves(a, g, true);

@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) const LARGE_TRACE_RETRY: i8 = 1;
 const LARGE_SPARSE_RETRY: i8 = 2;
-const LARGE_FULL_RETRY: i8 = 3;
+pub(super) const LARGE_FULL_RETRY: i8 = 3;
 /// The largest object that `beside_young_collection` places.
 const MAX_BESIDE_BYTES: u64 = 16 << 20;
 
@@ -647,6 +647,36 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     super::threads::LARGE_RETRY.store(a, R::V0);
     a.bind_text_label(attempt);
     let bump = a.create_text_label();
+    // Old tracing treats even unreachable Young wrappers as roots. When
+    // large allocations grow Old much faster than their wrappers fill Young,
+    // retire those wrappers before another Old trace has to retain them.
+    // Count reused bytes as well: those allocations also have wrappers.
+    if l.worker.is_some() && g.old_capacity >= super::geometry::MAX_OLD_TRIGGER {
+        let proceed = a.create_text_label();
+        // This is an opportunistic flip. Never wait for another relocation
+        // or for background clearing just to collect the wrappers early.
+        for field in [RT_PHASE_OPEN, RT_RC_STAGE] {
+            a.load_ptr(R::V0, R::V3, d(field));
+            a.test_reg_reg(R::V0, R::V0);
+            a.jcc_label(C::NotEqual, proceed);
+        }
+        threads::LARGE_RETRY.load(a, R::V0);
+        a.test_reg_reg(R::V0, R::V0);
+        a.jcc_label(C::NotEqual, proceed);
+        mark::old_usage(a, R::V0, R::V1);
+        a.load_ptr(R::V1, R::V3, d(offset_of!(Runtime, old_used_at_young_flip)));
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::Below, proceed);
+        a.sub_reg_reg(R::V0, R::V1);
+        a.cmp_reg_u64(R::V0, super::geometry::MAX_OLD_TRIGGER / 2);
+        a.jcc_label(C::Below, proceed);
+        a.load_ptr(R::V0, R::V3, d(RT_NEXT_PAGE));
+        a.load_ptr(R::V1, R::V3, d(RT_SPACE_BASE));
+        a.cmp_reg_reg(R::V0, R::V1);
+        a.jcc_label(C::Equal, proceed);
+        a.call_label(l.collect);
+        a.bind_text_label(proceed);
+    }
     beside_young_collection(a, l, bump);
     // Old to-space belongs to the in-flight relocation until it closes.
     // Keep this allocation's request across the collector's copy calls.
@@ -721,6 +751,11 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     // Old is full. Finish an Old trace and try its prepared relocation
     // before falling back to one Full collection.
     a.bind_text_label(collect);
+    // After Full relocation the new half contains only survivors. Clearing
+    // the retired half cannot create space in this one.
+    super::threads::LARGE_RETRY.load(a, R::V0);
+    a.cmp_reg_imm8(R::V0, LARGE_FULL_RETRY);
+    a.jcc_label(C::Equal, l.old_full);
     // Finish reclamation before forcing a flip. A prepared extent may
     // satisfy the request itself or extend the bump room at the tail.
     a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
@@ -730,8 +765,6 @@ fn emit_large<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, entry: E::Tex
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::NotEqual, attempt);
     super::threads::LARGE_RETRY.load(a, R::V0);
-    a.cmp_reg_imm8(R::V0, LARGE_FULL_RETRY);
-    a.jcc_label(C::Equal, l.old_full);
     if let Some(w) = &l.worker {
         let full = a.create_text_label();
         let mark = a.create_text_label();

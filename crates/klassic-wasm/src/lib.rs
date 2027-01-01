@@ -139,6 +139,7 @@ fn text_op(name: &str, arity: usize) -> Option<&'static str> {
     Some(match (name, arity) {
         ("toUpperCase", 1) => "call $upper",
         ("toLowerCase", 1) => "call $lower",
+        ("__copyBytes", 3) => "call $copy_bytes",
         ("__putText", 2) => "call $put_text",
         ("__textOfBytes", 3) => "call $byte_text",
         ("__doubleBits", 1) => "call $real i64.reinterpret_f64 call $wide",

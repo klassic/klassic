@@ -57,7 +57,7 @@ const OLD_GRANULE: u64 = 2 << 20;
 pub(super) const MAX_RESERVE: u64 = 32 << 20;
 /// The first trace of Old starts once this much of it is in use, however
 /// large the heap: a program that needs little should not grow to its limit.
-const MAX_OLD_TRIGGER: u64 = 96 << 20;
+pub(super) const MAX_OLD_TRIGGER: u64 = 96 << 20;
 /// Largest heap-page array kept in the runtime block. A larger heap
 /// places those arrays in the metadata mapping instead (`Layout::spill`).
 pub(super) const RUNTIME_HEAP_PAGES: u64 = 1536;

@@ -223,6 +223,14 @@ pub(super) fn emit<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, cause: C
     super::worker::request_work(a);
     a.jmp_label(released);
     a.bind_text_label(reclaim);
+    if cause == Cause::LargeAllocation && l.worker.is_some() {
+        // Full relocation is now closed. The retry can bump in the new
+        // half while the worker clears the retired half. A subsequent flip
+        // still has to drain that job before reusing its addresses.
+        super::threads::LARGE_RETRY.load(a, R::V0);
+        a.cmp_reg_imm8(R::V0, super::alloc::LARGE_FULL_RETRY);
+        a.jcc_label(C::Equal, finished);
+    }
     a.load_ptr(R::V0, R::V3, d(RT_RC_STAGE));
     a.test_reg_reg(R::V0, R::V0);
     a.jcc_label(C::Equal, mark);

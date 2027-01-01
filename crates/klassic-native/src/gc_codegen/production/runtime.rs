@@ -418,6 +418,8 @@ pub(super) struct Runtime {
     pub(super) mark_start_collection: u64,
     pub(super) old_mark_trigger_bytes: u64,
     pub(super) old_trigger_reuse_base: u64,
+    /// Old bump usage plus cumulative extent reuse when the last Young/Full evacuation began.
+    pub(super) old_used_at_young_flip: u64,
     pub(super) old_mark_start_pending: u64,
     pub(super) mark_started_for_old_pressure: u64,
     /// Keeps the words around it off this cache line (`isolate`).

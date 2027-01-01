@@ -88,3 +88,27 @@ A separate Old-only move can invalidate a Young snapshot because it moves
 holders named by the remembered set. The test checks that abandoned Young
 snapshots never outnumber such moves. The one-, two- and eight-mutator runs
 also check the shared tree checksum, total allocations and worker activity.
+
+## Large buffers and allocation latency
+
+Old marking scans the Young boundary conservatively. Even an unreachable
+Young array wrapper can keep its multi-megabyte backing store alive until
+a Young collection. On worker heaps with at least 96 MiB of usable Old
+space, allocating a large object can start a Young collection after 48 MiB
+of Old traffic, including reused extents. This happens only with Young
+pages in use, outside relocation and background reclamation.
+
+On these heaps without page discard, ordinary dead buffers and mixed runs
+of at least 2 MiB are cleared on demand. The allocator clears each payload
+before publishing it. Only cleared runs can supply concurrent promotion
+windows. Returning a tail to the bump allocator clears its whole footprint.
+A Full allocation retry can use the new half once relocation closes, while
+the worker clears the retired half. Flipping back still waits for reclamation.
+
+To measure a burst, build [byte-slices.kl](repro/byte-slices.kl) with
+`--gc-log-format=json --gc-pause-samples`. Run again with
+`--gc-hard-max=536870912` to exercise Full collections with a smaller heap.
+Compare the program's slowest copy with `max_stall_ns` (allocation waits)
+and `stopped_max_ns` (time with all mutators stopped). Check
+`full_old_allocation` for actual Full collections. A Full collection that
+must move a large live set still has a cost proportional to that set.

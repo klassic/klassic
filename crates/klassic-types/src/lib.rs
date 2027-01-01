@@ -5090,6 +5090,14 @@ impl TypeChecker {
             ),
         );
         self.declare_poly(
+            "__copyBytes".to_string(),
+            false,
+            Type::Function(
+                vec![bytes.clone(), bytes.clone(), Type::Int],
+                Box::new(Type::Unit),
+            ),
+        );
+        self.declare_poly(
             "__putText".to_string(),
             false,
             Type::Function(vec![bytes, Type::String], Box::new(Type::Unit)),

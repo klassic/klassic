@@ -18,7 +18,7 @@
 //!   core, and a tail filler from the last page boundary. Only the core,
 //!   which is wider than a page, enters the extent pool: its directory
 //!   entry is tagged like a large allocation, and `old_reuse::step`, which
-//!   runs after the walk, zeroes it and offers it. The core's pages hold no
+//!   runs after the walk, offers it for reuse. The core's pages hold no
 //!   other object, so advancing their inbound incarnations drops every
 //!   inbound entry whose holder slot lies there; the fillers keep theirs.
 use super::header::ObjectHeader;
@@ -376,6 +376,33 @@ pub(super) fn close<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.add_reg_imm32(R::V1, 2 * PAGE);
     a.cmp_reg_reg(R::V9, R::V1);
     a.jcc_label(C::Less, reject);
+
+    // A previous walk can have published this core already. After each
+    // allocation from its tail the head filler still makes the run look
+    // mixed. Rebuilding it would scan all the slot and start bits again
+    // and round the remaining extent down to whole pages each time.
+    let rebuild = a.create_text_label();
+    super::old_reuse::directory_entry(a, g, R::V8, R::V7);
+    a.load_ptr(R::V0, R::V3, d(RT_FULL_COLLECTIONS));
+    a.add_reg_imm32(R::V0, 1);
+    a.load_ptr(R::V1, R::V7, 8);
+    a.cmp_reg_reg(R::V1, R::V0);
+    a.jcc_label(C::NotEqual, rebuild);
+    a.load_ptr(R::V0, R::V7, 0);
+    a.and_reg_imm32(
+        R::V0,
+        !(super::old_reuse::CLEAR_BIT | super::old_reuse::RUN_BIT),
+    );
+    a.cmp_reg_reg(R::V0, R::V8);
+    a.jcc_label(C::NotEqual, rebuild);
+    a.load_ptr(R::V7, R::V3, d(RT_HEAP_BASE));
+    a.add_reg_reg(R::V7, R::V8);
+    super::header::load_size(a, R::V0, R::V7, super::header::AT_HEADER);
+    copy::footprint(a, R::V1, R::V0);
+    a.add_reg_reg(R::V1, R::V8);
+    a.cmp_reg_reg(R::V1, R::V9);
+    a.jcc_label(C::AboveOrEqual, reject);
+    a.bind_text_label(rebuild);
     a.push_reg(R::V8);
     a.push_reg(R::V9);
 

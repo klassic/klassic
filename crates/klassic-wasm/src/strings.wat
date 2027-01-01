@@ -254,6 +254,16 @@
   local.get $i i32.const 1 i32.add local.set $i br 0
  end end local.get $n local.get $m i32.sub)
 
+(func $copy_bytes (param $dst i64) (param $src i64) (param $offset i64) (result i64)
+ (local $n i64)
+ local.get $dst call $vector local.tee $dst call $length local.set $n
+ local.get $src call $vector local.set $src
+ local.get $offset local.get $src call $length i64.gt_u
+ local.get $n local.get $src call $length local.get $offset i64.sub i64.gt_u i32.or if unreachable end
+ local.get $dst i32.wrap_i64 i32.const 8 i32.add
+ local.get $src i32.wrap_i64 i32.const 8 i32.add local.get $offset i32.wrap_i64 i32.const 8 i32.mul i32.add
+ local.get $n i32.wrap_i64 i32.const 8 i32.mul memory.copy
+ i64.const 12884901888)
 (func $put_text (param $bytes i64) (param $text i64) (result i64)
  (local $i i64) (local $n i64)
  local.get $text i32.wrap_i64 i64.load32_u local.set $n

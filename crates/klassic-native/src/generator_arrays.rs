@@ -564,6 +564,40 @@ impl<M: Machine> Emitter<M> {
                 self.asm.mov_reg(Reg::X0, Reg::X5);
                 ValueType::Str
             }
+            // Fill the destination directly from a byte range. Root both
+            // arrays until all arguments have been evaluated. No allocation
+            // is allowed between loading the storage and the last store.
+            ("__copyBytes", [dest, source, start]) => {
+                self.byte_array(dest)?;
+                self.push_rooted(Reg::X0);
+                self.byte_array(source)?;
+                self.push_rooted(Reg::X0);
+                self.array_index(start)?;
+                self.asm.mov_reg(Reg::X4, Reg::X0);
+                self.pop_rooted(Reg::X3);
+                self.pop_rooted(Reg::X5);
+                self.load_array_size(Reg::X2, Reg::X5);
+                self.load_array_size(Reg::X1, Reg::X3);
+                self.asm.cmp_reg(Reg::X4, Reg::X1);
+                self.emit_call_error_unless(Cond::Ls, "invalid byte offset");
+                self.asm.add_reg(Reg::X1, Reg::X4, Reg::X2);
+                self.load_array_size(Reg::X6, Reg::X3);
+                self.asm.cmp_reg(Reg::X1, Reg::X6);
+                self.emit_call_error_unless(Cond::Ls, "invalid byte range");
+                let done = self.asm.new_label();
+                self.asm.branch(done, BranchKind::CompareZero(Reg::X2));
+                self.emit_byte_storage();
+                self.asm.add_reg_imm(Reg::X6, Reg::X0, ELEMENTS);
+                self.asm.add_reg(Reg::X6, Reg::X6, Reg::X4);
+                self.asm.mov_reg(Reg::X3, Reg::X5);
+                self.asm.mov_reg(Reg::X1, Reg::X2);
+                self.emit_byte_storage();
+                self.asm.add_reg_imm(Reg::X7, Reg::X0, ELEMENTS);
+                self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
+                self.asm.bind(done);
+                self.asm.mov_imm64(Reg::X0, 0);
+                ValueType::Unit
+            }
             // Put the bytes of a string into an array of at least as many.
             ("__putText", [array, text]) => {
                 self.byte_array(array)?;

@@ -82,7 +82,9 @@ export def textOf(bytes: Array<Byte>): String = {
 export def slice(bytes: Array<Byte>, start: Int, end: Int): Array<Byte> = {
   if(start >= end) return Array#empty()
   if(start < 0 || end > bytes.size()) __fail("there are no bytes from #{start} to #{end} in #{bytes.size()}")
-  bytesOf(__textOfBytes(bytes, start, end - start))
+  val result: Array<Byte> = Array#new(end - start, 0B)
+  __copyBytes(result, bytes, start)
+  result
 }
 
 // Add `more` behind the last byte.

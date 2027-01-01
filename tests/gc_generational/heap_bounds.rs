@@ -46,6 +46,45 @@ fn build_and_run_host(tag: &str, flags: &[&str], source: &str) -> Output {
     run
 }
 
+/// Large buffers live in Old but the small wrappers that point to them
+/// are in Young. Repeated slicing must not retain every discarded buffer
+/// through an otherwise nearly empty Young generation (issue #1055).
+#[test]
+fn byte_slices_reuse_old_storage_before_a_full_flip() {
+    let source = r#"
+import std.bytes
+val pixels = Array#new(3840000, 0B)
+pixels[0] = 23B
+pixels[3839999] = 42B
+mutable sum = 0
+mutable i = 0
+while (i < 96) {
+  val copy = pixels.slice(0, pixels.size())
+  sum += int(copy[0]) + int(copy[3839999])
+  copy[0] = 0B
+  i += 1
+}
+println(sum)
+"#;
+    let result = build_and_run_host(
+        "old_byte_slices",
+        &[
+            "--gc-log-format=json",
+            "--gc-verify",
+            "--gc-hard-max=536870912",
+        ],
+        source,
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert_eq!(result.stdout, b"6240\n");
+    let gc = json_gc_summary(&stderr);
+    // One buffer per copy. A second, string-sized temporary doubles this.
+    assert!(gc["allocated_bytes"] < 100 * 3_840_000, "{gc:?}");
+    assert!(gc["old_reused_allocations"] > 0, "{gc:?}");
+    assert_eq!(gc["full_old_allocation"], 0, "{gc:?}");
+}
+
 #[test]
 fn sampling_reserves_trace_space_only_in_the_metadata_mapping() {
     let run = |sampled| {
