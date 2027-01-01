@@ -514,7 +514,7 @@ impl<M: Machine> Emitter<M> {
             let registers = self.thread_registers();
             self.asm.reload_thread_registers(registers);
         }
-        self.asm.add_sp_imm(16 * passed.len() as u32);
+        self.asm.add_sp_imm(M::PUSH_STRIDE * passed.len() as u32);
         if threads.is_some() || calls_back {
             self.asm.push(Reg::X0);
             if let Some(threads) = threads {
@@ -876,7 +876,7 @@ impl<M: Machine> Emitter<M> {
         let count = parameters.len();
         for (at, ty) in function.parameters.iter().enumerate() {
             // Above are the later ones, the record and what is pushed now.
-            let from = 16 * (count - 1 - at + 1 + rooted.len()) as u32;
+            let from = M::PUSH_STRIDE * (count - 1 - at + 1 + rooted.len()) as u32;
             self.asm.add_reg_sp_imm(Reg::X1, 0);
             self.asm.ldr_imm(Reg::X0, Reg::X1, from);
             if *ty == CType::Text {
@@ -981,7 +981,7 @@ impl<M: Machine> Emitter<M> {
         self.load_slot(Reg::X0, area.length);
         self.asm.push(Reg::X0);
         self.asm.net_call(NetCall::Release, 2);
-        self.asm.add_sp_imm(32);
+        self.asm.add_sp_imm(2 * M::PUSH_STRIDE);
         self.asm.restore_link();
         self.asm.pop(Reg::X0);
         self.asm.bind(done);

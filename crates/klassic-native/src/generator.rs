@@ -3927,6 +3927,7 @@ impl<M: Machine> Emitter<M> {
         let mut quiet = HashSet::from_iter([
             labels.root_adopt,
             labels.root_pop,
+            labels.root_pop_n,
             labels.root_load,
             labels.root_store,
             self.barrier_trampoline_label(),
@@ -3949,18 +3950,12 @@ impl<M: Machine> Emitter<M> {
     /// Replace the RootCell pointer in x0 by the cell's value. Preserves every
     /// other register.
     fn emit_root_load(&mut self) {
-        let collector = &self.gc_gen.as_ref().expect("generational").collector;
-        let (slow, runtime) = (collector.labels.root_load, collector.data.runtime);
-        self.asm.load_root_cell(runtime, slow);
+        self.asm.load_root_cell(self.gen_labels().root_load);
     }
 
     /// The portable root barrier preserves the other portable registers.
     fn emit_root_cell_call(&mut self, label: Label) {
-        self.emit_root_cell_calls(label, 1);
-    }
-
-    fn emit_root_cell_calls(&mut self, label: Label, count: usize) {
-        self.asm.call_atomic_routine(label, count);
+        self.asm.call_atomic_routine(label);
     }
 
     fn adopt_binding_root(&mut self, offset: u32) {
@@ -3997,13 +3992,20 @@ impl<M: Machine> Emitter<M> {
     }
 
     fn emit_pop_cells(&mut self, count: usize) {
-        if count != 0 {
-            self.emit_root_cell_calls(self.gen_labels().root_pop, count);
+        match count {
+            0 => {}
+            1 => self.emit_root_cell_call(self.gen_labels().root_pop),
+            _ => {
+                self.asm.push(Reg::X0);
+                self.asm.mov_imm64(Reg::X0, count as u64);
+                self.emit_root_cell_call(self.gen_labels().root_pop_n);
+                self.asm.pop(Reg::X0);
+            }
         }
     }
 
     /// Compile `expr`, leaving its value in x0. Binary operands use
-    /// the machine stack (16-byte strides keep sp aligned).
+    /// the machine stack with the target-specific push stride.
     fn expression(&mut self, expr: &Expr) -> Result<ValueType, Diagnostic> {
         self.asm.extend_branches();
         let site = self.error_site_at(expr.span());
@@ -5052,10 +5054,7 @@ impl<M: Machine> Emitter<M> {
         // bytes from [x5 + 8]. It doubles whenever it is full. While reading,
         // the stack holds, from the top: the buffer, rooted; the bytes read so
         // far; the capacity; the descriptor.
-        const ROOTED: u32 = 0;
-        const DONE: u32 = 16;
-        const CAP: u32 = 32;
-        const FD: u32 = 48;
+        let [rooted, done, cap, fd] = [0, 1, 2, 3].map(|slot| slot * M::PUSH_STRIDE);
         self.asm.push(Reg::X0); // fd
         self.asm.mov_imm64(Reg::X2, FIRST_CAP);
         self.asm.push(Reg::X2); // capacity
@@ -5069,34 +5068,34 @@ impl<M: Machine> Emitter<M> {
         let read_done = self.asm.new_label();
         self.asm.bind(read);
         self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
-        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, done);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, cap);
         self.asm.sub_reg(Reg::X2, Reg::X2, Reg::X3);
         self.asm.branch(full, BranchKind::CompareZero(Reg::X2));
-        self.asm.ldr_imm(Reg::X1, Reg::X4, ROOTED);
+        self.asm.ldr_imm(Reg::X1, Reg::X4, rooted);
         self.asm.add_reg_imm(Reg::X1, Reg::X1, 8);
         self.asm.add_reg(Reg::X1, Reg::X1, Reg::X3);
-        self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+        self.asm.ldr_imm(Reg::X0, Reg::X4, fd);
         self.asm.os_call(OsCall::Read);
         self.emit_abort_after("failed to read file", |emitter| {
             if close_fd {
                 emitter.asm.add_reg_sp_imm(Reg::X4, 0);
-                emitter.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+                emitter.asm.ldr_imm(Reg::X0, Reg::X4, fd);
                 emitter.asm.os_call(OsCall::Close);
             }
         });
         self.asm.branch(read_done, BranchKind::CompareZero(Reg::X0));
         self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X3, Reg::X4, done);
         self.asm.add_reg(Reg::X3, Reg::X3, Reg::X0);
-        self.asm.str_imm(Reg::X3, Reg::X4, DONE);
+        self.asm.str_imm(Reg::X3, Reg::X4, done);
         self.asm.branch(read, BranchKind::Unconditional);
 
         self.asm.bind(full);
         self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, cap);
         self.asm.lsl_imm(Reg::X2, Reg::X2, 1);
-        self.asm.str_imm(Reg::X2, Reg::X4, CAP);
+        self.asm.str_imm(Reg::X2, Reg::X4, cap);
         self.emit_alloc_raw_string(Reg::X2); // x5 = the larger buffer
         self.pop_rooted(Reg::X6);
         self.asm.add_reg_sp_imm(Reg::X4, 0);
@@ -5110,14 +5109,14 @@ impl<M: Machine> Emitter<M> {
         self.asm.bind(read_done);
         if close_fd {
             self.asm.add_reg_sp_imm(Reg::X4, 0);
-            self.asm.ldr_imm(Reg::X0, Reg::X4, FD);
+            self.asm.ldr_imm(Reg::X0, Reg::X4, fd);
             self.asm.os_call(OsCall::Close);
             self.emit_abort_if_os_failed("failed to close file");
         }
         // The buffer is a heap object waiting across the result's
         // allocation, so its stack slot is a root for that window.
         self.asm.add_reg_sp_imm(Reg::X4, 0);
-        self.asm.ldr_imm(Reg::X2, Reg::X4, DONE);
+        self.asm.ldr_imm(Reg::X2, Reg::X4, done);
         self.emit_alloc_raw_string(Reg::X2); // x5 = result object
         self.pop_rooted(Reg::X6); // read buffer
         self.asm.pop(Reg::X2); // bytes read
@@ -5126,7 +5125,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.add_reg_imm(Reg::X7, Reg::X5, 8);
         self.asm.add_reg_imm(Reg::X6, Reg::X6, 8);
         self.emit_copy_bytes(Reg::X2, Reg::X6, Reg::X7, Reg::X3);
-        self.asm.add_sp_imm(32); // capacity, fd
+        self.asm.add_sp_imm(2 * M::PUSH_STRIDE); // capacity, fd
         self.asm.mov_reg(Reg::X0, Reg::X5);
     }
 
@@ -6822,7 +6821,7 @@ impl<M: Machine> Emitter<M> {
                 return;
             }
             self.asm.push(Reg::X0); // x0 is the argument register below
-            self.asm.add_reg_sp_imm(Reg::X0, 16); // &value slot
+            self.asm.add_reg_sp_imm(Reg::X0, M::PUSH_STRIDE); // &value slot
             self.emit_root_cell_call(adopt);
             self.asm.pop(Reg::X0);
             return;
@@ -6831,7 +6830,8 @@ impl<M: Machine> Emitter<M> {
         self.asm.push(reg); // [sp] = the value, and the slot to root
         self.asm.save_link();
         self.asm.push(Reg::X0); // x0 is the argument register below
-        self.asm.add_reg_sp_imm(Reg::X0, 32); // &value slot
+        self.asm
+            .add_reg_sp_imm(Reg::X0, M::PUSH_STRIDE + M::LINK_BYTES); // &value slot
         self.asm.branch(push, BranchKind::Link);
         self.asm.pop(Reg::X0);
         self.asm.restore_link();
@@ -8158,7 +8158,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.pop(Reg::X0); // start offset
         self.asm.pop(Reg::X2); // len
         self.asm.add_reg_sp_imm(Reg::X6, 0);
-        self.asm.ldr_imm(Reg::X6, Reg::X6, 48); // the first one kept
+        self.asm.ldr_imm(Reg::X6, Reg::X6, 3 * M::PUSH_STRIDE); // the first one kept
 
         self.asm.str_imm(Reg::X2, Reg::X5, 0);
         self.load_rooted_field(Reg::X8, Reg::X6, 0);
@@ -11960,9 +11960,9 @@ impl<M: Machine> Emitter<M> {
 
         // Park both cursors: the element reads and the string comparison
         // below clobber the registers holding them.
-        self.asm.push(Reg::X0); // lhs cursor, at [sp + 16] after the next push
+        self.asm.push(Reg::X0); // lhs cursor, one slot above the rhs
         self.asm.push(Reg::X1); // rhs cursor, at [sp]
-        self.asm.add_reg_sp_imm(Reg::X3, 16);
+        self.asm.add_reg_sp_imm(Reg::X3, M::PUSH_STRIDE);
         self.asm.ldr_imm(Reg::X0, Reg::X3, 0);
         self.emit_load_field(Reg::X0, 0, elem_ty);
         self.asm.mov_reg(Reg::X2, Reg::X0); // the left element
@@ -17081,6 +17081,16 @@ mod tests {
                 0xd503_3f5f,
             ]
         );
+    }
+
+    #[test]
+    fn aarch64_keeps_aligned_expression_slots_and_link_saves() {
+        assert_eq!(Assembler::PUSH_STRIDE, 16);
+        assert_eq!(Assembler::LINK_BYTES, 16);
+        let mut asm = Assembler::default();
+        asm.save_link();
+        asm.restore_link();
+        assert_eq!(words(&asm), [0xa9bf_7bfd, 0xa8c1_7bfd]);
     }
 
     #[test]

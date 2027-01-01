@@ -136,9 +136,7 @@ impl<M: Machine> Emitter<M> {
 
     /// Drop roots until their top is where `load_top` says, in x2. Keeps x0.
     pub(super) fn emit_drop_roots_until(&mut self, load_top: impl Fn(&mut Self)) {
-        let next = self.asm.new_label();
         let done = self.asm.new_label();
-        self.asm.bind(next);
         load_top(self);
         self.emit_roots_top_address();
         if self.gc_gen.is_none() {
@@ -148,9 +146,15 @@ impl<M: Machine> Emitter<M> {
         self.asm.ldr_imm(Reg::X3, Reg::X1, 0);
         self.asm.cmp_reg(Reg::X3, Reg::X2);
         self.asm.branch(done, BranchKind::Conditional(Cond::Ls));
-        let pop = self.gen_labels().root_pop;
-        self.emit_root_cell_call(pop);
-        self.asm.branch(next, BranchKind::Unconditional);
+        self.asm.push(Reg::X0);
+        self.asm.sub_reg(Reg::X0, Reg::X3, Reg::X2);
+        self.asm.lsr_imm(
+            Reg::X0,
+            Reg::X0,
+            thread_offsets().cell_bytes.trailing_zeros(),
+        );
+        self.emit_root_cell_call(self.gen_labels().root_pop_n);
+        self.asm.pop(Reg::X0);
         self.asm.bind(done);
     }
 

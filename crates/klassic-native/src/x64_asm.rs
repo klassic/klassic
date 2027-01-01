@@ -810,7 +810,7 @@ impl Assembler {
 
     /// `mov reg, gs:[reg * 8 + TlsSlots]`: `reg` holds a TLS index below
     /// 64 and receives that slot of the current thread's TEB.
-    fn load_windows_tls_slot(&mut self, reg: Reg) {
+    pub(crate) fn load_windows_tls_slot(&mut self, reg: Reg) {
         let low = (reg as u8) & 7;
         let high = ((reg as u8) >> 3) & 1;
         self.byte(0x65); // GS segment: the TEB on x86-64 Windows

@@ -21,16 +21,13 @@ pub(super) struct Runtime {
     pub(super) discarded_dead_old_bytes: u64,
     pub(super) young_slots: u64,
     pub(super) next_page: u64,
-    pub(super) segment: u64,
-    pub(super) journal: u64,
-    /// Bootstrap and single-mutator frame roots: the top live cell (cell 0, the scratch root,
+    /// Bootstrap and single-mutator frame roots: the top live cell (cell 0, the sentinel,
     /// when no frame root is live), the end of the reserved cells, and the
     /// cell array itself.
     pub(super) cell_top: u64,
     pub(super) cell_limit: u64,
     pub(super) cells: u64,
     pub(super) alloc_size: u64,
-    pub(super) adopt_slot: u64,
     pub(super) bind_page: u64,
     pub(super) pending_ref: u64,
     pub(super) pending_page: u64,
@@ -671,9 +668,6 @@ pub(super) struct Runtime {
     pub(super) young_bind_zeroed_bytes: u64,
     pub(super) request: AllocationRequest,
     pub(super) result: AllocationResult,
-    pub(super) alloc_root: RootRequest,
-    pub(super) frame_root: RootRequest,
-    pub(super) spec: RootStorageSpec,
     pub(super) access: SourceAccessRequest,
     pub(super) publish: GuardedMarkPrepare,
     /// Native bounce buffer: heap-string bytes are copied here before a

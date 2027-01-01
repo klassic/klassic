@@ -23,8 +23,6 @@ const SIGPIPE: u64 = 13;
 const WNOHANG: u64 = 1;
 /// What `__childEnded` answers for a process that has not: -2.
 const STILL_RUNNING: u64 = u64::MAX - 1;
-/// A machine-stack slot, as `Machine::push` makes them.
-const SLOT: u32 = 16;
 
 /// The entries of a directory in order, each after `prefix`. A slash, which
 /// no name holds, separates them at first.
@@ -696,7 +694,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.mov_imm64(Reg::X0, 2); // more than one: all
             self.asm.push(Reg::X0);
             self.asm.net_call(NetCall::Wake, 2);
-            self.asm.add_sp_imm(2 * SLOT);
+            self.asm.add_sp_imm(2 * M::PUSH_STRIDE);
             self.asm.stop_callback_waits();
             self.asm.mov_imm64(Reg::X0, 1);
             self.asm.branch(done, BranchKind::Unconditional);
@@ -824,7 +822,7 @@ impl<M: Machine> Emitter<M> {
         self.asm.sub_reg(Reg::X2, Reg::X8, Reg::X9);
         self.emit_heap_string_from_bytes();
         self.release_stack(BUFFER_BYTES);
-        self.asm.add_sp_imm(SLOT);
+        self.asm.add_sp_imm(M::PUSH_STRIDE);
     }
 
     /// Start a child process: x0 = the directory to begin in, which may be
@@ -840,7 +838,7 @@ impl<M: Machine> Emitter<M> {
     /// nothing else: the collector's threads do not exist there.
     fn emit_start_process(&mut self) {
         let [count, input, status, err, out, own] =
-            [0, SLOT, 2 * SLOT, 3 * SLOT, 4 * SLOT, 5 * SLOT];
+            [0, 1, 2, 3, 4, 5].map(|slot| slot * M::PUSH_STRIDE);
         self.asm.add_reg_imm(Reg::X4, Reg::X0, 8); // bytes of the words
         self.asm.os_fork();
         let parent = self.asm.new_label();
@@ -927,10 +925,10 @@ impl<M: Machine> Emitter<M> {
         self.asm.push(Reg::X0);
         for pipe in [input, err, out, status] {
             let next = self.asm.new_label();
-            self.load_pipe(Reg::X0, pipe + SLOT);
+            self.load_pipe(Reg::X0, pipe + M::PUSH_STRIDE);
             self.asm.branch(next, BranchKind::CompareZero(Reg::X0));
             if pipe == err {
-                self.load_pipe(Reg::X1, out + SLOT);
+                self.load_pipe(Reg::X1, out + M::PUSH_STRIDE);
                 self.asm.cmp_reg(Reg::X0, Reg::X1);
                 self.asm.branch(next, BranchKind::Conditional(Cond::Eq));
             }
@@ -943,7 +941,7 @@ impl<M: Machine> Emitter<M> {
             self.asm.bind(next);
         }
         self.asm.pop(Reg::X0);
-        self.asm.add_sp_imm(6 * SLOT);
+        self.asm.add_sp_imm(6 * M::PUSH_STRIDE);
     }
 
     /// Move x4 behind the zero byte that ends a word. Changes x9.

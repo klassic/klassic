@@ -67,3 +67,13 @@ each(300, (i) => {
 })
 println(words)
 println(attempt(() => { each(2, (i) => { println(attempt(() => 10 / i)) }); "done" }))
+
+// Nine internal stack arguments, with roots live across a callback.
+// A failed invocation must unwind them before the next successful call.
+def stackCall(a: String, b: Int, c: String, d: Int, e: String, f: Int, g: String, h: Int, i: String): String = {
+  val n = withText(a, (x) => x + h, i)
+  "#{a}#{b}#{c}#{d}#{e}#{f}#{g}#{h}#{i}:#{n}"
+}
+def stackResult(h: Int): String = stackCall("1", 2, "3", 4, "5", 6, "7", 12 / h, "9")
+println(attempt(() => stackResult(0)))
+println(stackResult(3))

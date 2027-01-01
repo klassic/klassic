@@ -163,6 +163,8 @@ pub(super) fn publish<E: PortableAsm>(a: &mut E) {
     a.jcc_label(C::Equal, done);
     // Written while the record's mutator is parked, blocked, or not
     // started; the rendezvous release publishes them.
+    a.load_ptr(R::V2, R::V3, d(super::RT_PHASE_OPEN));
+    a.store_ptr(R::V0, threads::TH_PHASE_OPEN, R::V2);
     a.load_ptr(R::V2, R::V3, d(RT_LOAD_BAD));
     a.store_ptr(R::V0, threads::TH_LOAD_BAD, R::V2);
     a.load_ptr(R::V2, R::V3, d(RT_STORE_BAD));
@@ -222,13 +224,17 @@ pub(super) fn emit_verify<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.cmp_reg_reg(R::V2, expected);
         a.jcc_label(C::NotEqual, l.fail);
     }
-    // The store fast path encodes with the record's field color.
-    a.load_ptr(R::V2, R::V0, threads::TH_FIELD_COLOR);
-    a.push_reg(R::V1);
-    a.load_ptr(R::V1, R::V3, d(RT_FIELD_COLOR));
-    a.cmp_reg_reg(R::V2, R::V1);
-    a.pop_reg(R::V1);
-    a.jcc_label(C::NotEqual, l.fail);
+    for (field, current) in [
+        (threads::TH_FIELD_COLOR, RT_FIELD_COLOR),
+        (threads::TH_PHASE_OPEN, super::RT_PHASE_OPEN),
+    ] {
+        a.load_ptr(R::V2, R::V0, field);
+        a.push_reg(R::V1);
+        a.load_ptr(R::V1, R::V3, d(current));
+        a.cmp_reg_reg(R::V2, R::V1);
+        a.pop_reg(R::V1);
+        a.jcc_label(C::NotEqual, l.fail);
+    }
     a.bind_text_label(next);
     a.add_reg_imm32(R::V0, 1 << threads::RECORD_SHIFT);
     a.sub_reg_imm8(R::V1, 1);

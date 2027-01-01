@@ -124,49 +124,6 @@ pub(super) fn emit_startup<E: PortableAsm>(
     // Builtin descriptors; raw bytes (id 1) is the only one M-G1 allocates.
     lea_rt(a, R::V7, RT_BUILTINS);
     a.call_label(l.builtin_prepare);
-    // Root storage: one unregistered segment owned by thread 1, scope 1.
-    store_rt_imm(a, RT_SPEC + offset_of!(RootStorageSpec, owner), 1);
-    store_rt_imm(a, RT_SPEC + offset_of!(RootStorageSpec, cells), ROOT_CELLS);
-    store_rt_imm(
-        a,
-        RT_SPEC + offset_of!(RootStorageSpec, entries),
-        JOURNAL_ENTRIES,
-    );
-    store_rt_imm(
-        a,
-        RT_SPEC + offset_of!(RootStorageSpec, bytes),
-        g.layout.roots_bytes,
-    );
-    lea_rt(a, R::V7, g.layout.roots as usize);
-    lea_rt(a, R::V6, RT_SPEC);
-    a.call_label(l.root_storage_prepare);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::NotEqual, l.fail);
-    lea_rt(
-        a,
-        R::V1,
-        g.layout.roots as usize + offset_of!(RootStorage, segment),
-    );
-    a.store_ptr(R::V3, d(RT_SEGMENT), R::V1);
-    a.mov_imm64(R::V0, SEGMENT_SCOPE);
-    a.store_ptr(R::V1, d(offset_of!(RootSegment, scope)), R::V0);
-    a.mov_imm64(R::V0, ROOT_SEGMENT_ACTIVE);
-    a.store_ptr(R::V1, d(offset_of!(RootSegment, state)), R::V0);
-    a.store_ptr(
-        R::V3,
-        d(RT_ALLOC_ROOT + offset_of!(RootRequest, segment)),
-        R::V1,
-    );
-    a.store_ptr(
-        R::V3,
-        d(RT_FRAME_ROOT + offset_of!(RootRequest, segment)),
-        R::V1,
-    );
-    store_rt_addr(
-        a,
-        RT_JOURNAL,
-        g.layout.roots as usize + offset_of!(RootStorage, journal),
-    );
     // Allocation requests: raw-bytes descriptor, result.
     store_rt_addr(
         a,
@@ -178,13 +135,12 @@ pub(super) fn emit_startup<E: PortableAsm>(
         RT_REQUEST + offset_of!(AllocationRequest, output),
         RT_RESULT,
     );
-    // Cell 0 is the allocation scratch root; frame roots use cells 1...
-    root_step(a, l, RT_ALLOC_ROOT, ROOT_RESERVE);
-    a.load_ptr(R::V0, R::V3, d(RT_SEGMENT));
-    a.load_ptr(R::V1, R::V0, d(offset_of!(RootSegment, cells)));
+    // The zero-filled mapping already backs the main thread's entire
+    // frame array. Cell 0 is the sentinel for an empty stack.
+    lea_rt(a, R::V1, g.layout.roots as usize);
     a.store_ptr(R::V3, d(RT_CELLS), R::V1);
     a.store_ptr(R::V3, d(RT_CELL_TOP), R::V1);
-    a.add_reg_imm32(R::V1, d(size_of::<RootCell>()));
+    a.add_reg_imm32(R::V1, imm(g.layout.roots_bytes));
     a.store_ptr(R::V3, d(RT_CELL_LIMIT), R::V1);
     threads::init_main(a);
     if l.poison {

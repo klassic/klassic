@@ -245,9 +245,18 @@ The generator's parts:
 Details worth knowing:
 
 - Values that hold references are rooted in frame slots or on the machine
-  stack. `push_rooted` followed directly by `pop_rooted` costs nothing.
-- A root is a `RootCell` that the collector finds and corrects, and making and
-  dropping one takes a call each. Only a reference that is read again after the
+  stack. Expression operands and stack-passed arguments use the target's
+  push stride, 8 bytes on x86-64 and 16 on AArch64. Only AArch64 reserves
+  a separate 16-byte link save. On x86-64 a C call saves the argument base,
+  aligns the stack to 16 bytes and restores the exact base after the call.
+  `push_rooted` followed directly by `pop_rooted` costs nothing.
+- Each mutator keeps a LIFO array of 8-byte `FrameRoot` cells. A pause records
+  the top of each array. The collector scans and heals the cells concurrently.
+  A load tests the relocation flag published to the thread with the field masks.
+  Scope exits and unwinding drop multiple cells in one `root_pop_n` call, recording
+  pending snapshot values before clearing the slots. The strong handle table
+  still uses 32-byte `RootCell` entries with reuse generations.
+- Only a reference that is read again after the
   collector may have run needs one. To know which do, `emit_program` compiles a
   program twice: the first time every root has a cell, and the assembler notes
   jumps, calls and what happens to the roots; `root_lifetimes.rs` follows these

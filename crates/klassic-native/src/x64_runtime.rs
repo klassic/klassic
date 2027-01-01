@@ -2800,7 +2800,7 @@ impl X64Runtime {
     ///
     /// `spawn` (rdi = entry, rsi = bytes of the spawning frame below rbp,
     /// rdx = table `[count, rbp offsets...]` of the captured heap slots):
-    /// take a free thread record, map its RootCell array and stack once,
+    /// take a free thread record, map its FrameRoot array and stack once,
     /// copy the frame onto the new stack, give every captured heap slot a
     /// cell of the new thread (read through the root load barrier), then call
     /// `clone`. The child enters managed code on the copied frame.
@@ -3126,6 +3126,7 @@ impl X64Runtime {
                 asm.store_ptr(Reg::R15, field, Reg::Rax);
             }
             for (field, current) in [
+                (o.phase_open, o.runtime_phase_open),
                 (o.load_bad, o.runtime_load_bad),
                 (o.store_bad, o.runtime_store_bad),
                 (o.field_color, o.runtime_field_color),
@@ -3199,7 +3200,7 @@ impl X64Runtime {
         self.asm.jcc_label(Condition::AboveOrEqual, failed);
         claim_record(&mut self.asm, too_many);
         // Leave the sentinel at index zero and reject captures that would
-        // extend past the fixed child RootCell array.
+        // extend past the fixed child FrameRoot array.
         self.asm.load_ptr(Reg::Rax, Reg::R14, 0);
         self.asm.cmp_reg_imm32(Reg::Rax, usable / o.cell_bytes);
         self.asm.jcc_label(Condition::AboveOrEqual, too_many_roots);
@@ -3245,7 +3246,8 @@ impl X64Runtime {
         self.asm.call_label(root_load);
         self.asm.mov_reg_reg(Reg::R11, Reg::R9);
         self.asm.add_reg_imm32(Reg::R11, 1);
-        self.asm.shl_reg_imm8(Reg::R11, 5);
+        self.asm
+            .shl_reg_imm8(Reg::R11, o.cell_bytes.trailing_zeros() as u8);
         self.asm.load_ptr(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::R11, Reg::Rcx);
         self.asm.store_ptr(Reg::R11, 0, Reg::Rax);
@@ -3256,7 +3258,8 @@ impl X64Runtime {
         self.asm.jmp_label(capture);
         self.asm.bind_text_label(captured);
         self.asm.load_ptr(Reg::Rax, Reg::R14, 0);
-        self.asm.shl_reg_imm8(Reg::Rax, 5);
+        self.asm
+            .shl_reg_imm8(Reg::Rax, o.cell_bytes.trailing_zeros() as u8);
         self.asm.load_ptr(Reg::Rcx, Reg::R15, o.cells);
         self.asm.add_reg_reg(Reg::Rax, Reg::Rcx);
         self.asm.store_ptr(Reg::R15, o.top, Reg::Rax);

@@ -8,7 +8,7 @@ use super::{gc_generational, os, os_linux};
 use crate::debug_info::DebugInfo;
 use crate::elf;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
+use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::*;
 use crate::macho::{self, DataFixup, FixupSection};
@@ -2074,6 +2074,8 @@ impl Machine for Assembler {
     }
 
     const HAS_COLOR_REGISTERS: bool = true;
+    const PUSH_STRIDE: u32 = 16;
+    const LINK_BYTES: u32 = 16;
     const ATOMIC_TEMPORARIES: &'static [Reg] = &[Reg::X10, Reg::X11, Reg::X12];
     const STAT_BUFFER_BYTES: u32 = os::STAT_BUFFER_BYTES;
     const PATH_BYTES: u32 = os::PATH_BYTES;
@@ -2457,7 +2459,7 @@ impl Machine for Assembler {
         // everywhere; x10 and x11 carry what goes elsewhere.
         self.add_reg_sp_imm(Reg::X9, 0);
         let load = |asm: &mut Self, to: Reg, step: &Move| {
-            let from = plan.stack + 16 * (count - 1 - step.argument) as u32;
+            let from = plan.stack + Self::PUSH_STRIDE * (count - 1 - step.argument) as u32;
             asm.ldr_imm(to, Reg::X9, from);
             if let Some(at) = step.within {
                 asm.add_reg_imm(to, to, at);
@@ -2542,7 +2544,7 @@ impl Machine for Assembler {
                     Reg::X10
                 }
                 Place::Stack(at) => {
-                    let above = LIBRARY_FRAME + 16 * pushed as u32 + at;
+                    let above = LIBRARY_FRAME + Self::PUSH_STRIDE * pushed as u32 + at;
                     self.add_reg_sp_imm(Reg::X9, 0);
                     self.add_reg_imm(Reg::X9, Reg::X9, above);
                     self.ldr_imm(Reg::X10, Reg::X9, 0);
@@ -2555,7 +2557,7 @@ impl Machine for Assembler {
 
     fn return_to_library(&mut self, count: usize, float: bool) {
         if count > 0 {
-            self.add_sp_imm(16 * count as u32);
+            self.add_sp_imm(Self::PUSH_STRIDE * count as u32);
         }
         if float {
             self.fmov_d_from_x(0, Reg::X0);
@@ -2730,18 +2732,15 @@ impl Machine for Assembler {
     fn mutator_field_address(&mut self, dst: Reg, offset: u32) {
         self.add_reg_imm(dst, Reg::X28, offset);
     }
-    fn load_root_cell(&mut self, runtime: PortDataAddr, slow: Label) {
+    fn load_root_cell(&mut self, slow: Label) {
         let closed = self.new_label();
         let done = self.new_label();
-        self.word(0xc8df_fc00 | Reg::X16 as u32); // ldar x16, [x0]
-        self.load_port_address(Reg::X17, runtime);
-        self.ldr_imm(Reg::X17, Reg::X17, 0);
-        self.ldr_imm(Reg::X17, Reg::X17, PHASE_OPEN as u32);
+        self.ldr_imm(Reg::X17, Reg::X28, thread_offsets().phase_open as u32);
         self.branch(closed, BranchKind::CompareZero(Reg::X17));
-        self.call_atomic_routine(slow, 1);
+        self.call_atomic_routine(slow);
         self.branch(done, BranchKind::Unconditional);
         self.bind(closed);
-        self.mov_reg(Reg::X0, Reg::X16);
+        self.ldr_imm(Reg::X0, Reg::X0, 0);
         self.bind(done);
     }
     fn emit_heap_field_load(&mut self, slow: Label, check: Option<Label>) {

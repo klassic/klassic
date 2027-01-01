@@ -294,7 +294,7 @@ pub(super) fn emit_mark_loop<E: PortableAsm>(
     a.jcc_label(C::Equal, after_roots);
     super::threads::peek(a, lane.snap, lane.root_rec, lane.root_scan, snapshot_done);
     super::scan::spend(a, paused);
-    super::threads::advance(a, lane.root_scan);
+    super::threads::advance(a, lane.root_rec, lane.root_scan);
     a.atomic_load_acquire(R::V0, R::V2);
     // A cell holds a raw word: a reference iff it addresses the heap.
     super::enums::heap_offset(a, g, R::V0, R::V2, top);

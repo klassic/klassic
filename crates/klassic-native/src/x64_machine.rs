@@ -19,7 +19,7 @@
 
 use crate::debug_info::DebugInfo;
 use crate::foreign_abi::{Convention, ForeignArg, Move, Place, StructResult};
-use crate::gc_codegen::production::{PHASE_OPEN, thread_offsets};
+use crate::gc_codegen::production::thread_offsets;
 use crate::gc_options::GcOptions;
 use crate::machine::{
     Address, BranchKind, Collector, CollectorEntries, Cond, FRAME_LIMIT, FileKind, ForeignFunction,
@@ -662,28 +662,28 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         self.add_reg_sp_imm(Reg::X9, 0);
         match call {
             NetCall::Swap => {
-                self.ldr_imm(Reg::X0, Reg::X9, 16);
+                self.ldr_imm(Reg::X0, Reg::X9, Self::PUSH_STRIDE);
                 self.ldr_imm(Reg::X1, Reg::X9, 0);
                 self.swap();
             }
             NetCall::Park => {
                 // The address, where the expected value is (its argument on
                 // the stack), its size and the milliseconds.
-                self.ldr_imm(Reg::X0, Reg::X9, 16 * 5);
-                self.add_reg_imm(Reg::X1, Reg::X9, 16 * 4);
+                self.ldr_imm(Reg::X0, Reg::X9, Self::PUSH_STRIDE * 5);
+                self.add_reg_imm(Reg::X1, Reg::X9, Self::PUSH_STRIDE * 4);
                 self.mov_imm64(Reg::X2, 4);
-                self.ldr_imm(Reg::X3, Reg::X9, 16);
+                self.ldr_imm(Reg::X3, Reg::X9, Self::PUSH_STRIDE);
                 for argument in [Reg::X0, Reg::X1, Reg::X2, Reg::X3] {
                     self.push(argument);
                 }
                 self.foreign_call(&ForeignFunction::of_words(WAITING, "WaitOnAddress", 4));
-                self.add_sp_imm(64);
+                self.add_sp_imm(4 * Self::PUSH_STRIDE);
             }
             _ => {
                 let one = self.new_label();
                 let done = self.new_label();
                 self.ldr_imm(Reg::X1, Reg::X9, 0);
-                self.ldr_imm(Reg::X0, Reg::X9, 16);
+                self.ldr_imm(Reg::X0, Reg::X9, Self::PUSH_STRIDE);
                 self.push(Reg::X0);
                 self.cmp_imm(Reg::X1, 1);
                 self.branch(one, BranchKind::Conditional(Cond::Eq));
@@ -698,7 +698,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
                     self.foreign_call(&ForeignFunction::of_words(WAITING, symbol, 1));
                 }
                 self.bind(done);
-                self.add_sp_imm(16);
+                self.add_sp_imm(Self::PUSH_STRIDE);
             }
         }
     }
@@ -708,7 +708,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         const SYSTEM_PREFERRED: u64 = 2;
         self.add_reg_sp_imm(Reg::X9, 0);
         self.ldr_imm(Reg::X1, Reg::X9, 0);
-        self.ldr_imm(Reg::X0, Reg::X9, 16);
+        self.ldr_imm(Reg::X0, Reg::X9, Self::PUSH_STRIDE);
         // No algorithm of one's own.
         self.mov_imm64(Reg::X2, 0);
         self.push(Reg::X2);
@@ -721,7 +721,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             "BCryptGenRandom",
             4,
         ));
-        self.add_sp_imm(64);
+        self.add_sp_imm(4 * Self::PUSH_STRIDE);
         // Zero, or an `NTSTATUS` that is negative.
         self.sxtw_reg(Reg::X0, Reg::X0);
     }
@@ -741,7 +741,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
             self.push(Reg::X1);
             ("VirtualAlloc", &[COMMIT_AND_RESERVE, READ_WRITE])
         } else {
-            self.ldr_imm(Reg::X0, Reg::X9, 16);
+            self.ldr_imm(Reg::X0, Reg::X9, Self::PUSH_STRIDE);
             self.push(Reg::X0);
             ("VirtualFree", &[0, RELEASE])
         };
@@ -751,7 +751,7 @@ impl<const WINDOWS: bool> X64<WINDOWS> {
         }
         let count = if call == NetCall::Allocate { 4 } else { 3 };
         self.foreign_call(&ForeignFunction::of_words("kernel32.dll", symbol, count));
-        self.add_sp_imm(16 * count as u32);
+        self.add_sp_imm(Self::PUSH_STRIDE * count as u32);
         let ok = self.new_label();
         self.branch(ok, BranchKind::CompareNonZero(Reg::X0));
         self.mov_imm64(Reg::X0, NO_MEMORY);
@@ -764,6 +764,8 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     type Shared = X64Runtime;
 
     const HAS_COLOR_REGISTERS: bool = false;
+    const PUSH_STRIDE: u32 = 8;
+    const LINK_BYTES: u32 = 0;
     const ATOMIC_TEMPORARIES: &'static [Reg] = &[];
     /// `struct stat` is 144 bytes.
     const STAT_BUFFER_BYTES: u32 = 144;
@@ -1169,13 +1171,10 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     }
 
     fn push(&mut self, reg: Reg) {
-        // Two slots, so `sp` moves by 16.
-        self.asm().push_reg(r(reg));
         self.asm().push_reg(r(reg));
     }
     fn pop(&mut self, reg: Reg) {
         self.asm().pop_reg(r(reg));
-        self.lea(R::Rsp, R::Rsp, 8);
     }
     fn flow(&mut self) -> &mut FlowLog {
         &mut self.asm().flow
@@ -1481,16 +1480,9 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn pop_frame_record(&mut self) {
         self.asm().pop_reg(R::Rbp);
     }
-    fn save_link(&mut self) {
-        // The return address is on the stack; only the slot count matters.
-        self.sub_sp_imm(16);
-    }
-    fn restore_link(&mut self) {
-        self.add_sp_imm(16);
-    }
-    fn call_routine(&mut self, label: Label) {
-        self.branch(label, BranchKind::Link);
-    }
+    // CALL saves the return address on the stack.
+    fn save_link(&mut self) {}
+    fn restore_link(&mut self) {}
     fn load_local(&mut self, reg: Reg, offset: u32) {
         self.ldr_imm(reg, Reg::X29, offset);
     }
@@ -1576,7 +1568,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             "WaitForSingleObject",
             2,
         ));
-        self.add_sp_imm(32);
+        self.add_sp_imm(2 * Self::PUSH_STRIDE);
         self.cmp_imm(Reg::X0, 0);
         self.cset(Reg::X0, Cond::Eq);
     }
@@ -1592,7 +1584,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             "TerminateProcess",
             2,
         ));
-        self.add_sp_imm(32);
+        self.add_sp_imm(2 * Self::PUSH_STRIDE);
         // One that has ended by itself meanwhile is no failure.
         self.mov_imm64(Reg::X0, 0);
         self.compare_os_result();
@@ -1608,7 +1600,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 "SetConsoleCtrlHandler",
                 2,
             ));
-            return self.add_sp_imm(32);
+            return self.add_sp_imm(2 * Self::PUSH_STRIDE);
         }
         const SIGINT: u64 = 2;
         const SIGTERM: u64 = 15;
@@ -1649,7 +1641,7 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
         self.mov_imm64(Reg::X0, MILLISECONDS);
         self.push(Reg::X0);
         self.foreign_call(&ForeignFunction::of_words("kernel32.dll", "Sleep", 1));
-        self.add_sp_imm(16);
+        self.add_sp_imm(Self::PUSH_STRIDE);
         self.bind(done);
     }
     fn return_from_signal(&mut self) {
@@ -1895,14 +1887,16 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
     fn foreign_call(&mut self, function: &ForeignFunction) {
         let count = function.arguments.len();
         let plan = self.convention().plan(function.arguments, function.named);
-        // Both ABIs keep r12; it remembers where the arguments are.
+        // Either parity of expression stack can reach this boundary.
+        // Both ABIs keep r12, so it remembers the exact unaligned top.
+        debug_assert!(plan.stack.is_multiple_of(16));
         self.mov(SCRATCH, R::Rsp);
         self.asm().and_reg_imm32(R::Rsp, -16);
         if plan.stack > 0 {
             self.asm().sub_reg_imm32(R::Rsp, plan.stack as i32);
         }
         let load = |machine: &mut Self, to: R, step: &Move| {
-            let from = 16 * (count - 1 - step.argument) as i32;
+            let from = Self::PUSH_STRIDE as i32 * (count - 1 - step.argument) as i32;
             machine.asm().load_ptr(to, SCRATCH, from);
             if let Some(at) = step.within {
                 machine.asm().load_ptr(to, to, at as i32);
@@ -1962,18 +1956,20 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
                 }
                 Place::Stack(at) => {
                     // The return address is between.
-                    let above = Self::LIBRARY_FRAME + 8 + 16 * pushed as i32 + at as i32;
+                    let above = Self::LIBRARY_FRAME
+                        + 8
+                        + Self::PUSH_STRIDE as i32 * pushed as i32
+                        + at as i32;
                     self.asm().load_ptr(R::Rax, R::Rsp, above);
                     R::Rax
                 }
             };
             self.asm().push_reg(reg);
-            self.asm().push_reg(reg);
         }
     }
 
     fn return_to_library(&mut self, count: usize, float: bool) {
-        self.lea(R::Rsp, R::Rsp, 16 * count as i32);
+        self.lea(R::Rsp, R::Rsp, Self::PUSH_STRIDE as i32 * count as i32);
         if float {
             self.sse(0x66, true, 0x6e, 0, R::Rax as u32); // movq
         }
@@ -2194,13 +2190,30 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
             .load_local_mutator_word(r(dst), thread_offsets().self_ptr);
         self.add_reg_imm(dst, dst, offset);
     }
-    fn load_root_cell(&mut self, runtime: Address<Self>, slow: Label) {
-        // This stands wherever a variable is read, hence the short jumps.
-        self.asm().mov_data_addr(SCRATCH, runtime);
-        self.asm().load_ptr(SCRATCH, SCRATCH, 0);
-        self.asm().cmp_mem_imm8(SCRATCH, PHASE_OPEN as i32, 0);
+    fn load_root_cell(&mut self, slow: Label) {
+        use crate::x64_asm::LoadRecord;
+        let o = thread_offsets();
+        match self.generator.load_fast().record {
+            LoadRecord::Fs => {
+                self.asm().load_fs_u64(SCRATCH, o.phase_open);
+                self.asm().test_reg_reg(SCRATCH, SCRATCH);
+            }
+            LoadRecord::WindowsTeb(index) => {
+                self.asm().mov_data_addr(SCRATCH, index);
+                self.asm().load_u32_ptr(SCRATCH, SCRATCH, 0);
+                self.asm().load_windows_tls_slot(SCRATCH);
+                self.asm().cmp_mem_imm8(SCRATCH, o.phase_open, 0);
+            }
+            LoadRecord::Runtime(runtime) => {
+                // A single mutator has no TLS. Its record is at index zero.
+                self.asm().mov_data_addr(SCRATCH, runtime);
+                self.asm().load_ptr(SCRATCH, SCRATCH, 0);
+                self.asm()
+                    .cmp_mem_imm8(SCRATCH, o.threads + o.phase_open, 0);
+            }
+        }
         let closed = self.asm().short_jump(0x74); // je
-        self.call_atomic_routine(slow, 1);
+        self.call_atomic_routine(slow);
         let done = self.asm().short_jump(0xeb); // jmp
         self.asm().land_short_jump(closed);
         self.asm().load_ptr(R::Rax, R::Rax, 0);
@@ -2256,6 +2269,57 @@ impl<const WINDOWS: bool> Machine for X64<WINDOWS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_expression_push_and_pop_take_one_instruction_each() {
+        fn check<const WINDOWS: bool>() {
+            let mut machine = X64::<WINDOWS>::default();
+            assert_eq!(X64::<WINDOWS>::PUSH_STRIDE, 8);
+            assert_eq!(X64::<WINDOWS>::LINK_BYTES, 0);
+            let start = machine.code_end();
+            machine.push(Reg::X0);
+            machine.save_link();
+            machine.restore_link();
+            machine.pop(Reg::X1);
+            assert_eq!(&machine.asm().text[start..], &[0x50, 0x59]);
+        }
+        check::<false>();
+        check::<true>();
+    }
+
+    #[test]
+    fn foreign_calls_align_both_stack_parities_and_restore_the_argument_base() {
+        fn check<const WINDOWS: bool>() {
+            for count in [0, 1, 7, 8] {
+                let mut machine = X64::<WINDOWS>::default();
+                for _ in 0..count {
+                    machine.push(Reg::X0);
+                }
+                let start = machine.code_end();
+                let function = ForeignFunction::of_words("fixture", "test", count);
+                machine.foreign_call(&function);
+                let code = &machine.asm().text[start..];
+                let mut prefix = vec![
+                    0x49, 0x89, 0xe4, // mov r12, rsp
+                    0x48, 0x81, 0xe4, 0xf0, 0xff, 0xff, 0xff, // and rsp, -16
+                ];
+                // Win64 needs 32 bytes of shadow space even without arguments.
+                let stack = if WINDOWS {
+                    32 + 8 * count.saturating_sub(4)
+                } else {
+                    8 * count.saturating_sub(6)
+                };
+                if stack > 0 {
+                    prefix.extend([0x48, 0x81, 0xec]); // sub rsp, imm32
+                    prefix.extend((stack.next_multiple_of(16) as u32).to_le_bytes());
+                }
+                assert!(code.starts_with(&prefix), "{code:x?}");
+                assert!(code.ends_with(&[0x4c, 0x89, 0xe4])); // mov rsp, r12
+            }
+        }
+        check::<false>();
+        check::<true>();
+    }
 
     #[test]
     fn register_groups_preserve_stack_alignment() {

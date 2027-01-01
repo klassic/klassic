@@ -1,7 +1,7 @@
 //! Mutator threads of `--gc=generational`.
 //!
 //! Every mutator thread has a record in `Runtime::threads`: its own array
-//! of RootCells, stack floor, TLAB, and a status for the pause rendezvous.
+//! of FrameRoots, stack floor, TLAB, and a status for the pause rendezvous.
 //! On Linux x86-64, FS points at the calling mutator's record. Mutators
 //! run managed code independently. The registry gate serializes changes
 //! to the thread table and collector phase requests. A waiting mutator
@@ -13,25 +13,23 @@
 //! through the root load barrier, so its cells need no visit.
 //!
 //! A thread starts on a copy of the spawning frame. Mutable qword bindings
-//! are GC-managed boxes, shared through the child's own RootCell even if
+//! are GC-managed boxes, shared through the child's own FrameRoot even if
 //! the spawning frame exits. Immutable qwords are copied directly.
 //!
 //! Per-site static storage (interpolated strings, records, lists) lives in
 //! each thread's own data region, copied from the spawner at spawn.
-//! Collection-literal slots point at RootCells copied into the child's
+//! Collection-literal slots point at FrameRoots copied into the child's
 //! root array before the new mutator is published.
 //!
 //! The backend emits spawn, exit, the blocking bracket and join against
 //! `thread_offsets` (`lib.rs`, Linux x86-64).
+use super::FrameRoot;
 use super::{
-    RT_ADOPT_SLOT, RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_BIND_PAGE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS,
-    RT_COPY_TOP, RT_CTX, RT_GATE_NEXT, RT_GATE_SERVING, RT_LARGE_RETRY, RT_LAST_REF,
-    RT_LIVE_THREADS, RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD, RT_THREAD_HIGH,
-    RT_THREADS, d,
+    RT_ALLOC_SIZE, RT_ALLOC_TAG, RT_BIND_PAGE, RT_CELL_LIMIT, RT_CELL_TOP, RT_CELLS, RT_COPY_TOP,
+    RT_CTX, RT_GATE_NEXT, RT_GATE_SERVING, RT_LARGE_RETRY, RT_LAST_REF, RT_LIVE_THREADS,
+    RT_PAUSE_REQUESTED, RT_REQUEST, RT_SCAN_NEW, RT_SCAN_OLD, RT_THREAD_HIGH, RT_THREADS, d,
 };
-use crate::gc_abi::{
-    ABI_VERSION, AllocationPage, AllocationRequest, BufferCursor, MutatorContext, RootCell,
-};
+use crate::gc_abi::{ABI_VERSION, AllocationPage, AllocationRequest, BufferCursor, MutatorContext};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
 use std::mem::{offset_of, size_of};
 
@@ -48,10 +46,10 @@ const _: () = assert!(RECORD_WORDS * 8 == 1 << RECORD_SHIFT);
 
 /// 1 while the thread exists.
 pub(super) const TH_STATE: i32 = 0;
-/// Its RootCell array (cell 0 is never a frame root).
+/// Its FrameRoot array (cell 0 is never a frame root).
 pub(super) const TH_CELLS: i32 = 8;
 /// See `ThreadOffsets::cells_step`.
-pub(super) const CELLS_STEP: i32 = 2 << 20;
+pub(super) const CELLS_STEP: i32 = (1 << 16) * size_of::<FrameRoot>() as i32;
 /// Its top live cell and the end of its cells.
 pub(super) const TH_TOP: i32 = 16;
 pub(super) const TH_LIMIT: i32 = 24;
@@ -64,7 +62,8 @@ const TH_STACK: i32 = 48;
 const TH_NATIVE_FS: i32 = 56;
 /// The lowest stack address its function prologues accept.
 const TH_FLOOR: i32 = 64;
-// 72 is unused.
+/// Cached relocation state, published with the field masks.
+pub(super) const TH_PHASE_OPEN: i32 = 72;
 /// Self pointer, so the Linux mutator can obtain the address of its record.
 pub(super) const TH_SELF: i32 = 80;
 /// Zero when blocked or awaiting entry, one when executing managed code.
@@ -80,7 +79,6 @@ struct Scratch {
     last_ref: u64,
     large_retry: u64,
     bind_page: u64,
-    adopt_slot: u64,
     copy_source: u64,
     copy_target: u64,
     copy_top: u64,
@@ -181,7 +179,6 @@ pub(super) const ALLOC_TAG: Word = Word::local(RT_ALLOC_TAG, offset_of!(Scratch,
 pub(super) const LAST_REF: Word = Word::local(RT_LAST_REF, offset_of!(Scratch, last_ref));
 pub(super) const LARGE_RETRY: Word = Word::local(RT_LARGE_RETRY, offset_of!(Scratch, large_retry));
 pub(super) const BIND_PAGE: Word = Word::local(RT_BIND_PAGE, offset_of!(Scratch, bind_page));
-pub(super) const ADOPT_SLOT: Word = Word::local(RT_ADOPT_SLOT, offset_of!(Scratch, adopt_slot));
 pub(super) const COPY_SOURCE: Word = Word::local(RT_SCAN_OLD, offset_of!(Scratch, copy_source));
 pub(super) const COPY_TARGET: Word = Word::local(RT_SCAN_NEW, offset_of!(Scratch, copy_target));
 pub(super) const COPY_TOP: Word = Word::local(RT_COPY_TOP, offset_of!(Scratch, copy_top));
@@ -354,6 +351,8 @@ pub(crate) struct ThreadOffsets {
     pub young_mark_snap: i32,
     /// The record's bad masks, and the runtime block's current values a
     /// spawner copies into a new record under the registry gate.
+    pub phase_open: i32,
+    pub runtime_phase_open: i32,
     pub load_bad: i32,
     pub store_bad: i32,
     pub runtime_load_bad: i32,
@@ -408,6 +407,8 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         snap: TH_SNAP,
         mark_snap: TH_MSNAP,
         young_mark_snap: TH_YSNAP,
+        phase_open: TH_PHASE_OPEN,
+        runtime_phase_open: d(super::RT_PHASE_OPEN),
         load_bad: TH_LOAD_BAD,
         store_bad: TH_STORE_BAD,
         runtime_load_bad: d(super::masks::RT_LOAD_BAD),
@@ -439,7 +440,7 @@ pub(crate) fn thread_offsets() -> ThreadOffsets {
         live: d(RT_LIVE_THREADS),
         foreign_closed: d(offset_of!(super::Runtime, foreign_closed)),
         high: d(RT_THREAD_HIGH),
-        cell_bytes: size_of::<RootCell>() as i32,
+        cell_bytes: size_of::<FrameRoot>() as i32,
         cells_step: CELLS_STEP,
     }
 }
@@ -534,7 +535,7 @@ pub(super) fn snapshot<E: PortableAsm>(
     a.store_ptr(R::V0, snap_field, R::V1);
     // Every snapshotted cell is unrecorded again (a dead record's top is
     // 0, so its watermark is below every cell).
-    a.add_reg_imm32(R::V1, size_of::<RootCell>() as i32);
+    a.add_reg_imm32(R::V1, size_of::<FrameRoot>() as i32);
     a.store_ptr(R::V0, TH_ROOT_WMARK, R::V1);
     a.add_reg_imm32(R::V0, 1 << RECORD_SHIFT);
     a.sub_reg_imm8(R::V2, 1);
@@ -575,7 +576,7 @@ pub(super) fn peek<E: PortableAsm>(
     a.load_ptr(R::V2, R::V1, TH_CELLS);
     a.test_reg_reg(R::V2, R::V2);
     a.jcc_label(C::Equal, next_record);
-    a.add_reg_imm32(R::V2, size_of::<RootCell>() as i32);
+    a.add_reg_imm32(R::V2, size_of::<FrameRoot>() as i32);
     a.bind_text_label(have);
     a.load_ptr(R::V0, R::V1, snap_field);
     a.cmp_reg_reg(R::V0, R::V2);
@@ -591,8 +592,20 @@ pub(super) fn peek<E: PortableAsm>(
 }
 
 /// Consume the cell `peek` left in V2 (preserved). Clobbers V0.
-pub(super) fn advance<E: PortableAsm>(a: &mut E, cell_field: usize) {
+pub(super) fn advance<E: PortableAsm>(a: &mut E, rec_field: usize, cell_field: usize) {
+    // The shared handle table precedes the frame arrays in this cursor.
+    // Skip the generation and free-list words, which are never roots.
+    let frame = a.create_text_label();
+    let done = a.create_text_label();
+    a.load_ptr(R::V0, R::V3, d(rec_field));
+    a.cmp_reg_imm8(R::V0, -1);
+    a.jcc_label(C::NotEqual, frame);
     a.mov_reg_reg(R::V0, R::V2);
-    a.add_reg_imm32(R::V0, size_of::<RootCell>() as i32);
+    a.add_reg_imm32(R::V0, size_of::<crate::gc_abi::RootCell>() as i32);
+    a.jmp_label(done);
+    a.bind_text_label(frame);
+    a.mov_reg_reg(R::V0, R::V2);
+    a.add_reg_imm32(R::V0, size_of::<FrameRoot>() as i32);
+    a.bind_text_label(done);
     a.store_ptr(R::V3, d(cell_field), R::V0);
 }

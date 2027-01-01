@@ -56,8 +56,8 @@ pub(crate) fn emit_cipher_call<M: Machine>(asm: &mut M, call: NetCall) {
         return asm.has_ciphers();
     }
     asm.add_reg_sp_imm(Reg::X9, 0);
-    asm.ldr_imm(STATE, Reg::X9, 32);
-    asm.ldr_imm(DATA, Reg::X9, 16);
+    asm.ldr_imm(STATE, Reg::X9, 2 * M::PUSH_STRIDE);
+    asm.ldr_imm(DATA, Reg::X9, M::PUSH_STRIDE);
     asm.ldr_imm(BLOCKS, Reg::X9, 0);
     if call == NetCall::CounterBlocks {
         asm.load_counter();

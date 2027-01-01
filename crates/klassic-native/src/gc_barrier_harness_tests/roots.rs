@@ -734,6 +734,8 @@ fn relocate_a_root(g: &mut X64Runtime, arg: u64) {
     let mut h = H::begin(g);
     rooted_record(&mut h, A, A_RAW, MAGIC_A);
     h.gc_until(1);
+    let phase = crate::gc_codegen::production::thread_offsets().phase_open;
+    h.report("thread_open", |h| h.g.asm.load_fs_u64(Reg::Rax, phase));
     h.report_counter("phase_open_after_pause", Counter::PhaseOpen);
     h.report("cell_is_stale_after_pause", |h| {
         h.cell_names(A, Src::Raw(A_RAW))
@@ -753,12 +755,15 @@ fn relocate_a_root(g: &mut X64Runtime, arg: u64) {
     h.report_counter("healed_after_load", Counter::Healed);
     h.report("moved", |h| h.field_differs(A, Src::Raw(A_RAW)));
     h.settle();
+    h.report("thread_closed", |h| h.g.asm.load_fs_u64(Reg::Rax, phase));
     h.report("magic_after_phase", |h| h.load(Src::Root(A), 1));
 }
 
 #[test]
 fn the_relocation_pause_leaves_frame_roots_to_the_load_barrier() {
     let o = run(relocate_a_root, 0, false);
+    assert_eq!(o.get("thread_open"), 1);
+    assert_eq!(o.get("thread_closed"), 0);
     assert_eq!(o.get("phase_open_after_pause"), 1, "{}", o.text());
     // The pause did not copy the root's referent: the cell still names the
     // from-space object.
@@ -783,6 +788,47 @@ fn the_relocation_scan_moves_a_root_the_mutator_never_reads() {
     assert_eq!(o.get("magic"), MAGIC_A as i64, "{}", o.text());
     assert_eq!(o.get("healed_after_load"), 0, "{}", o.text());
     assert_eq!(o.get("magic_after_phase"), MAGIC_A as i64);
+}
+
+#[test]
+fn batch_pop_marks_only_snapshotted_roots_and_clears_every_slot() {
+    use crate::gc_abi::HEAP_PAGE_BYTES;
+    use crate::portable_asm::Reg as R;
+    fn probe(g: &mut X64Runtime, _: u64) {
+        let mut h = H::begin(g);
+        rooted_record_of(&mut h, HEAP_PAGE_BYTES, A, A_RAW, 1);
+        rooted_record_of(&mut h, HEAP_PAGE_BYTES, B, B_RAW, 2);
+        h.alloc(2, HEAP_PAGE_BYTES, C);
+        h.value(Src::Raw(C));
+        h.keep(C_RAW);
+        h.mark_start();
+        h.root(C);
+        h.g.mov_imm64(R::V0, 3);
+        h.g.call_label(h.l.root_pop_n);
+        h.g.call_label(h.l.flush_satb);
+        for (slot, label) in [(A, "a"), (B, "b"), (C, "c")] {
+            h.report(label, |h| h.value(Src::Root(slot)));
+        }
+        h.report("marked_a", |h| h.marked(Src::Raw(A_RAW)));
+        h.report("marked_b", |h| h.marked(Src::Raw(B_RAW)));
+        h.report("marked_c", |h| h.marked(Src::Raw(C_RAW)));
+        h.value(Src::Raw(C_RAW));
+        h.keep(C);
+        h.root(C);
+        h.report("reused", |h| {
+            h.value(Src::Raw(C));
+            h.g.load_rbp_slot(R::V1, super::slot_offset(A));
+            h.g.sub_reg_reg(R::V0, R::V1);
+        });
+        h.drain_marks();
+    }
+    let o = run(probe, 0, false);
+    for key in ["a", "b", "c", "marked_c", "reused"] {
+        assert_eq!(o.get(key), 0, "{}", o.text());
+    }
+    for key in ["marked_a", "marked_b"] {
+        assert_eq!(o.get(key), 1, "{}", o.text());
+    }
 }
 
 /// A mark cycle starts with A and B rooted. Before the marker has visited

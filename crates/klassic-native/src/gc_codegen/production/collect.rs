@@ -1,14 +1,10 @@
 //! M-G2 stop-the-world Young evacuation for `--gc=generational`.
 //!
-//! Every managed reference of the M-G1 subset lives in a RootCell (heap
-//! strings carry no references), so a collection is: flip semispaces, copy
-//! each object a cell references through the ordinary allocate/publish path,
-//! STORE the new reference through the root journal, then recycle the
-//! evacuated pages and their metadata for the next flip. Shared referents are
-//! copied once: the dead source header is turned into a forwarding record.
+//! A pause snapshots each mutator's frame top, then the relocation scan
+//! heals references concurrently with the mutators (see roots.rs).
 use super::{
-    HeapGeometry, Labels, REQUEST_VALUE, ROOT_STORE, RT_ALLOC_ROOT, RT_COLLECTIONS, RT_FROM_BASE,
-    RT_FROM_END, RT_NEXT_PAGE, RT_REQUEST, RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt, root_step,
+    HeapGeometry, Labels, RT_COLLECTIONS, RT_FROM_BASE, RT_FROM_END, RT_NEXT_PAGE, RT_REQUEST,
+    RT_SPACE_BASE, RT_SPACE_END, d, imm, lea_rt,
 };
 use crate::gc_abi::{AllocationPage, AllocationRequest, MarkRecord};
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -111,7 +107,7 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     if l.worker.is_some() {
         super::young_lane::at_flip(a, g, unlock);
     }
-    clear_scratch(a, l);
+    a.call_label(l.publish_pending);
     // The mutators' allocation pages belong to the space being evacuated.
     super::threads::close_all_tlabs(a, l);
     super::young_lane::account_post_snapshot(a);
@@ -335,7 +331,6 @@ pub(super) fn emit_collect<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, 
     // The lanes were validated or abandoned above, the remembered-set
     // epoch advanced and a sparse move is decided: every input of the bad
     // masks is final.
-    super::masks::publish(a);
     start_relocation(a, l);
     if l.worker.is_some() {
         super::store_rt_imm(a, super::mark_help::PAUSED, 0);
@@ -490,9 +485,8 @@ fn emit_old_only<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     super::remset_lease::note_old_moves(a, g, false);
     // The remap color stays; the epoch and the Young lane changed, and the
     // sparse move makes every remap color bad for loads (`masks.rs`).
-    super::masks::publish(a);
     super::weak::begin_relocation(a);
-    clear_scratch(a, l);
+    a.call_label(l.publish_pending);
     start_relocation(a, l);
     a.bind_text_label(done);
     super::worker::unlock(a, l);
@@ -506,7 +500,6 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     // Frame roots are not evacuated here: the relocation scan visits the
     // cells of every thread live now, concurrently with the mutators, and the
     // root load barrier covers a cell it has not reached (`roots.rs`).
-    // Cell 0 is the scratch root, empty by now.
     super::threads::snapshot(
         a,
         super::threads::TH_SNAP,
@@ -530,8 +523,9 @@ fn start_relocation<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     }
     a.mov_imm64(R::V0, 1);
     a.store_ptr(R::V3, d(super::RT_PHASE_OPEN), R::V0);
+    super::masks::publish(a);
     super::worker::open_phase(a, l);
-    clear_scratch(a, l);
+    a.call_label(l.publish_pending);
 }
 
 /// Make cleared tail bytes available to the promotion reserve before the
@@ -798,7 +792,7 @@ fn emit_phase<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
         a.test_reg_reg(R::V0, R::V0);
         a.jcc_label(C::Equal, resume);
     }
-    clear_scratch(a, l);
+    a.call_label(l.publish_pending);
     // Weak handles follow the objects that moved and lose the rest.
     super::weak::relocated(a, g, resume);
     for reg in [R::V6, R::V7, R::V8, R::V9] {
@@ -966,14 +960,6 @@ fn adjust_promotion_age<E: PortableAsm>(a: &mut E, g: &HeapGeometry) {
     a.bind_text_label(high);
     super::store_rt_imm(a, super::RT_PROMOTION_AGE, 2);
     a.bind_text_label(done);
-}
-
-/// Publish the pending object, then empty the scratch root (cell 0).
-fn clear_scratch<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    a.call_label(l.publish_pending);
-    a.mov_imm64(R::V0, 0);
-    a.store_ptr(R::V3, d(RT_ALLOC_ROOT + REQUEST_VALUE), R::V0);
-    root_step(a, l, RT_ALLOC_ROOT, ROOT_STORE);
 }
 
 const _: () = assert!(size_of::<MarkRecord>() == 168);

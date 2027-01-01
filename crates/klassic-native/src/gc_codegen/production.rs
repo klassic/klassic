@@ -14,9 +14,7 @@
 //! expect the runtime pointer in `V3` (rbx), which no component touches.
 use crate::gc_abi::{
     ABI_VERSION, AllocationPage, AllocationRequest, GuardedMarkPrepare, HEAP_PAGE_BYTES,
-    MetadataLeaseRequest, MutatorContext, PAGE_READY, PhaseSnapshot, ROOT_SEGMENT_ACTIVE, RootCell,
-    RootChange, RootHandle, RootRequest, RootSegment, RootStorage, RootStorageSpec,
-    SourceAccessRequest,
+    MetadataLeaseRequest, MutatorContext, PAGE_READY, PhaseSnapshot, RootCell, SourceAccessRequest,
 };
 use crate::gc_options::GcOptions;
 use crate::portable_asm::{Condition as C, PortableAsm, Reg as R};
@@ -110,10 +108,12 @@ const MAX_YOUNG_AGE: usize = 4;
 const STARTS_WORDS: u64 = HEAP_PAGE_BYTES / 16 / 64;
 /// Old pages one sparse relocation can move (`reloc_set.rs`).
 const RELOC_PAGES: usize = 32;
-/// Frame root cells (LIFO) plus the allocation scratch root.
+/// Frame roots have no reuse generation: their lifetime is strictly LIFO.
+#[repr(transparent)]
+struct FrameRoot(std::sync::atomic::AtomicU64);
+const _: () = assert!(size_of::<FrameRoot>() == 8);
+/// Includes the empty-stack sentinel at index zero.
 const ROOT_CELLS: u64 = 1 << 20;
-/// Root journal entries; M-G1 has no consumer and drains on FLUSH.
-const JOURNAL_ENTRIES: u64 = 4096;
 /// Largest payload one page can hold. Larger raw-bytes objects and pointer
 /// records are allocated in Old directly.
 pub(crate) const MAX_PAYLOAD: u64 = HEAP_PAGE_BYTES - size_of::<ObjectHeader>() as u64;
@@ -123,9 +123,6 @@ pub(crate) const COPY_OUT_BYTES: u64 = 4096;
 /// only format-checked and never transferred.
 const PUBLISH_LEASE_TOKEN: u64 = (1 << 32) | 1;
 
-const ROOT_RESERVE: u64 = 0;
-const ROOT_STORE: u64 = 1;
-const ROOT_FLUSH: i32 = 3;
 const SOURCE_ENTER: u64 = 0;
 const SOURCE_EXIT: u64 = 1;
 
@@ -198,11 +195,6 @@ fn imm(value: u64) -> i32 {
 /// Objects scanned per allocation while a relocation phase is open.
 const QUANTUM_OBJECTS: u64 = 64;
 
-const HANDLE_CELL: usize = offset_of!(RootRequest, handle) + offset_of!(RootHandle, cell);
-const REQUEST_VALUE: usize = offset_of!(RootRequest, value);
-/// Every M-G1 segment uses scope 1; it is never retired.
-const SEGMENT_SCOPE: u64 = 1;
-
 /// Offset of the copy-out buffer inside the runtime block.
 pub(crate) fn copy_out_offset() -> i32 {
     d(offset_of!(Runtime, copy_out))
@@ -226,10 +218,12 @@ pub(crate) struct Labels<T> {
     pub root_adopt: T,
     /// Clear and pop the top LIFO cell. Preserves every register.
     pub root_pop: T,
+    /// V0 = number of cells to clear and pop. Preserves every register.
+    pub root_pop_n: T,
     /// V0 = payload address (or null), V1 = frame slot address. Stores
     /// through the slot's cell. Preserves every register.
     pub root_store: T,
-    /// V0 = cell pointer -> V0 = payload address (or null), via READ_RAW.
+    /// V0 = cell pointer -> V0 = payload address (or null), via the load barrier.
     /// Preserves every other register.
     pub root_load: T,
     /// Publish the pending object, then walk every used page and count
@@ -246,13 +240,11 @@ pub(crate) struct Labels<T> {
     /// Delayed uncommit (`uncommit.rs`); the backend sets it when the
     /// geometry has an uncommit policy.
     pub uncommit: Option<UncommitLabels<T>>,
-    step: T,
     tlab_page: T,
     pub(crate) close_tlab: T,
     source_access: T,
     publish: T,
     builtin_prepare: T,
-    root_storage_prepare: T,
     publish_pending: T,
     alloc_raw: T,
     alloc_copy: T,
@@ -301,7 +293,6 @@ pub(crate) struct Labels<T> {
     pub weak_alive: T,
     pub weak_release: T,
     zero: T,
-    drain: T,
     fail: T,
     invalid_field: T,
     missing_heap_target: T,
@@ -422,6 +413,7 @@ impl<T: Copy> Labels<T> {
             alloc,
             root_adopt: create(),
             root_pop: create(),
+            root_pop_n: create(),
             root_store: create(),
             root_load: create(),
             verify: create(),
@@ -429,13 +421,11 @@ impl<T: Copy> Labels<T> {
             heap_map: None,
             discard_payload: None,
             uncommit: None,
-            step: create(),
             tlab_page: create(),
             close_tlab: create(),
             source_access: create(),
             publish: create(),
             builtin_prepare: create(),
-            root_storage_prepare: create(),
             publish_pending: create(),
             alloc_raw: create(),
             alloc_copy: create(),
@@ -468,7 +458,6 @@ impl<T: Copy> Labels<T> {
             weak_alive: create(),
             weak_release: create(),
             zero: create(),
-            drain: create(),
             fail: create(),
             invalid_field: create(),
             missing_heap_target: create(),
@@ -556,10 +545,6 @@ pub(crate) struct Data<D> {
     pub recommit_text: Option<D>,
 }
 
-/// The word of the runtime block that is not zero while a relocation phase is
-/// open, when a root may still name an object that has moved.
-pub(crate) const PHASE_OPEN: usize = RT_PHASE_OPEN;
-
 fn load_runtime<E: PortableAsm>(a: &mut E, runtime: E::DataLabel) {
     a.mov_data_addr(R::V3, runtime);
     a.load_ptr(R::V3, R::V3, 0);
@@ -579,25 +564,6 @@ fn store_rt_imm<E: PortableAsm>(a: &mut E, offset: usize, value: u64) {
 fn store_rt_addr<E: PortableAsm>(a: &mut E, offset: usize, field: usize) {
     lea_rt(a, R::V0, field);
     a.store_ptr(R::V3, d(offset), R::V0);
-}
-
-/// `status = step(ctx, request, op)`, draining the journal and retrying on
-/// FLUSH; any other non-OK status is a fatal invariant failure.
-fn root_step<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>, request: usize, op: u64) {
-    let retry = a.create_text_label();
-    let done = a.create_text_label();
-    a.bind_text_label(retry);
-    lea_rt(a, R::V7, RT_CTX);
-    lea_rt(a, R::V6, request);
-    a.mov_imm64(R::V2, op);
-    a.call_label(l.step);
-    a.test_reg_reg(R::V0, R::V0);
-    a.jcc_label(C::Equal, done);
-    a.cmp_reg_imm8(R::V0, ROOT_FLUSH as i8);
-    a.jcc_label(C::NotEqual, l.fail);
-    a.call_label(l.drain);
-    a.jmp_label(retry);
-    a.bind_text_label(done);
 }
 
 /// Reference bits (or null, or an external tagged pointer) -> address.
@@ -656,20 +622,6 @@ pub(crate) fn emit<E: PortableAsm>(
     cycle_log::emit_seal(a, l, data.runtime);
     roots::emit_verify(a, l, data.runtime);
     masks::emit_verify(a, l);
-    // drain: consumed = published (the journal has no consumer in M-G1).
-    a.bind_text_label(l.drain);
-    a.load_ptr(R::V0, R::V3, d(RT_JOURNAL));
-    a.load_ptr(
-        R::V1,
-        R::V0,
-        d(offset_of!(crate::gc_abi::BufferCursor, published)),
-    );
-    a.store_ptr(
-        R::V0,
-        d(offset_of!(crate::gc_abi::BufferCursor, consumed)),
-        R::V1,
-    );
-    a.ret();
     for (label, text, len) in [
         (l.fail, data.fail_text, FAIL_TEXT.len()),
         (
@@ -704,10 +656,7 @@ pub(crate) fn emit<E: PortableAsm>(
 }
 
 fn emit_leaves<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
-    use crate::gc_codegen::{descriptors, heap, root_lifetime, root_storage, roots};
-    a.bind_text_label(l.step);
-    roots::emit_step(a);
-    a.ret();
+    use crate::gc_codegen::{descriptors, heap, root_lifetime};
     a.bind_text_label(l.tlab_page);
     heap::emit_tlab_page_with_shared_starts(a);
     a.ret();
@@ -719,9 +668,6 @@ fn emit_leaves<E: PortableAsm>(a: &mut E, l: &Labels<E::TextLabel>) {
     a.ret();
     a.bind_text_label(l.builtin_prepare);
     descriptors::emit_builtin_prepare(a);
-    a.ret();
-    a.bind_text_label(l.root_storage_prepare);
-    root_storage::emit_prepare(a);
     a.ret();
 }
 

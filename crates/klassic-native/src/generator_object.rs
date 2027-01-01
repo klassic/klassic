@@ -2974,6 +2974,7 @@ impl<M: Machine> Emitter<M> {
                 gc.root_store,
                 gc.root_adopt,
                 gc.root_pop,
+                gc.root_pop_n,
                 gc.map,
                 gc.finish_ready,
             ]);
