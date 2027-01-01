@@ -69,12 +69,20 @@ def main():
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--trace-summary", action="store_true",
                         help="show compilation by input origin for each binary client")
+    parser.add_argument("--representative", action="store_true",
+                        help="link portable examples of captures, records and generic evidence")
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
     sources = sorted(PROGRAMS.glob("*.kl"))
     if args.target != "native":
         from test_wasm import LANGUAGE
         sources = [PROGRAMS / f"{name}.kl" for name in LANGUAGE]
+    if args.representative:
+        selected = [PROGRAMS / f"{name}.kl" for name in
+                    ("closures_with_state", "arrays_in_generic_records", "generic_evidence")]
+        if not set(selected) <= set(sources):
+            raise AssertionError("missing portable module example")
+        sources = selected
     if not sources:
         raise AssertionError("missing native programs")
     with ThreadPoolExecutor(args.jobs) as pool:
