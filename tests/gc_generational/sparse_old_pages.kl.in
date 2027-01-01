@@ -1,6 +1,7 @@
 @HOLDER@
 enum Held { case Text(value: String) }
-def unwrap(item: Held): String = item match { case Text(value) => value }
+// The objects under test must age on the heap. A literal alone lives in read-only data.
+def unwrap(item: Held): String = item match { case Text(value) => substring(value, 1, length(value)) }
 def churn(input: String, count: Int): Int = {
   mutable i = 0
   mutable bytes = 0
@@ -15,16 +16,16 @@ def churn(input: String, count: Int): Int = {
 // integral Old page. Every filler stays live until all three pages exist,
 // so no page becomes sparse (and none is relocated or reused) early.
 def age(seed: String): OldHolder = {
-  val keep = unwrap(Text("keep"))
-  val filler = unwrap(Text("@FILLER@"))
+  val keep = unwrap(Text("!keep"))
+  val filler = unwrap(Text("!@FILLER@"))
   println(churn(seed, 12000))
-  val seedMore = unwrap(Text("@SEED_MORE@"))
-  val more = unwrap(Text("more"))
-  val fillerMore = unwrap(Text("@FILLER_MORE@"))
+  val seedMore = unwrap(Text("!@SEED_MORE@"))
+  val more = unwrap(Text("!more"))
+  val fillerMore = unwrap(Text("!@FILLER_MORE@"))
   println(churn(seedMore, 12000))
-  val seedLast = unwrap(Text("@SEED_LAST@"))
-  val last = unwrap(Text("last"))
-  val fillerLast = unwrap(Text("@FILLER_LAST@"))
+  val seedLast = unwrap(Text("!@SEED_LAST@"))
+  val last = unwrap(Text("!last"))
+  val fillerLast = unwrap(Text("!@FILLER_LAST@"))
   println(churn(seedLast, 12000))
   val holder = hold(keep, more, last, seedMore, seedLast)
   // Age the holder while all three filler objects are still reachable.
@@ -32,7 +33,7 @@ def age(seed: String): OldHolder = {
   println(length(filler) + length(fillerMore) + length(fillerLast))
   holder
 }
-val seed = unwrap(Text("@SEED@"))
+val seed = unwrap(Text("!@SEED@"))
 val holder = age(seed)
 val retained = seed + seed
 mutable result = 0

@@ -141,6 +141,8 @@ def list_parts(memory, shape, address):
 
 def table_counts(memory, shape, address):
     _, offset, counts = shape.target.get("$counts")
+    if counts.kind != "reference":
+        return memory.word(address + offset)
     word = memory.member(address + offset)
     return struct.unpack("<Q", number_bytes(memory, counts.target, word))[0]
 

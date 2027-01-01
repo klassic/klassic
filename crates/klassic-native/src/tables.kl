@@ -25,14 +25,14 @@
 // has for a number, or null.
 
 def klassicTableMake(live: Int, next: Int, depth: Int, items: Ref, index: Ref): Ref =
-  __object(live | (next << 28) | (depth << 56), items, index)
+  __header(live | (next << 28) | (depth << 56), items, index)
 
 def klassicTableLive(table: Ref): Int =
-  if(__absent(table)) 0 else __int(__field(table, 0)) & 268435455
+  if(__absent(table)) 0 else __counts(table) & 268435455
 
-def klassicTableNext(table: Ref): Int = (__int(__field(table, 0)) >> 28) & 268435455
+def klassicTableNext(table: Ref): Int = (__counts(table) >> 28) & 268435455
 
-def klassicTableDepth(table: Ref): Int = __int(__field(table, 0)) >> 56
+def klassicTableDepth(table: Ref): Int = __counts(table) >> 56
 
 def klassicTreeSet(node: Ref, depth: Int, at: Int, leaf: Ref, owner: Int): Ref =
   if(depth == 0) leaf
@@ -78,7 +78,7 @@ def klassicTreeFill(node: Ref, depth: Int, at: Int, leaf: Ref, owner: Int): Ref 
 def klassicBucket(hash: Int, depth: Int): Int = hash & ((1 << (3 * depth)) - 1)
 
 def klassicEntry(value: Int, next: Ref): Ref =
-  if(__inPlace() && __absent(next)) __ref(value) else __object(value, next)
+  if(__inPlace() && __absent(next)) __ref(value) else __header(value, next)
 
 def klassicIndexAdd(index: Ref, depth: Int, hash: Int, number: Int, owner: Int): Ref = {
   val at = klassicBucket(hash, depth)
@@ -278,7 +278,7 @@ def klassicItemPut(table: Ref, number: Int, key, value: Ref, owner: Int): Ref = 
     if(__ownedBy(items, owner)) {
       klassicTreeChange(items, depth, number, item, owner)
       table
-    } else __object(__field(table, 0), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
+    } else __header(__counts(table), klassicTreeSet(items, depth, number, item, owner), __field(table, 2))
   }
 }
 

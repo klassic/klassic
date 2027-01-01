@@ -545,7 +545,10 @@ impl<M: Machine> Types<'_, M> {
                 ValueType::EmptyMap => types.table(Some(ValueType::Unit), ValueType::Unit),
                 ValueType::Record(index) => {
                     let fields = types.emitter.records[index as usize].fields.clone();
-                    types.members(fields.iter().map(|(name, ty)| (name.as_str(), *ty)), 0)
+                    types.members(
+                        fields.iter().map(|(name, ty)| (name.as_str(), *ty)),
+                        types.emitter.raw_record(index),
+                    )
                 }
                 ValueType::Enum(shape) => types.variants(ty, shape),
                 ValueType::Closure(_) => {
@@ -580,21 +583,25 @@ impl<M: Machine> Types<'_, M> {
         })
     }
 
-    /// Members for references that follow each other.
+    /// Consecutive fields, either all raw words or all collector slots.
     fn members<'n>(
         &mut self,
         fields: impl Iterator<Item = (&'n str, ValueType)>,
-        first: u32,
+        raw: bool,
     ) -> Vec<Member> {
         let members = fields.enumerate().map(|(at, (name, ty))| {
-            let holds = Holds::Reference(self.of(ty));
-            Member::new(name, first + 8 * at as u32, holds)
+            let holds = if raw {
+                Holds::Value(self.of(ty))
+            } else {
+                Holds::Reference(self.of(ty))
+            };
+            Member::new(name, 8 * at as u32, holds)
         });
         members.collect()
     }
 
     fn list(&mut self, element: ValueType, list: ValueType) -> Vec<Member> {
-        self.members([("$head", element), ("$tail", list)].into_iter(), 0)
+        self.members([("$head", element), ("$tail", list)].into_iter(), false)
     }
 
     /// A map or a set (`tables.kl`). `$items` is described as what the leaves
@@ -603,14 +610,22 @@ impl<M: Machine> Types<'_, M> {
         let counts = self.of(ValueType::Int);
         let names = [("$key", key), ("$value", Some(value))];
         let parts = names.into_iter().filter_map(|(name, ty)| Some((name, ty?)));
-        let members = self.members(parts, 0);
+        let members = self.members(parts, false);
         let item = self.types.len();
         self.types.push(Type::Object {
             name: "item".to_owned(),
             members,
         });
         vec![
-            Member::new("$counts", 0, Holds::Reference(counts)),
+            Member::new(
+                "$counts",
+                0,
+                if self.emitter.gc_gen.is_some() {
+                    Holds::Value(counts)
+                } else {
+                    Holds::Reference(counts)
+                },
+            ),
             Member::new("$items", 8, Holds::Reference(item)),
         ]
     }
@@ -645,10 +660,11 @@ impl<M: Machine> Types<'_, M> {
             .map(|(name, _)| shown_variant(name).to_owned())
             .collect();
         let mut members = vec![Member::new("$tag", 0, Holds::Tag(names.clone()))];
-        for (name, payload) in names.into_iter().zip(payloads) {
+        for (tag, (name, payload)) in names.into_iter().zip(payloads).enumerate() {
             let parts: Vec<String> = (1..=payload.len()).map(|at| format!("_{at}")).collect();
+            let raw = self.emitter.raw_variant(index, tag, &payload);
             let fields = parts.iter().map(String::as_str).zip(payload);
-            let members_of = self.members(fields, 0);
+            let members_of = self.members(fields, raw);
             members.push(Member::new(&name, 8, Holds::Part(members_of)));
         }
         members

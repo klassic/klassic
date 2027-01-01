@@ -1,4 +1,3 @@
-
 // A function that reads what is around it, handed on to other functions and
 // called on a thread that one of them starts.
 def call(f: (String) => String, text: String): String = f(text)
@@ -30,3 +29,11 @@ def around(prefix: String): String = {
 }
 
 println(around("<" + "-"))
+
+def adjust(up: Boolean): (Int) => Int =
+  if(up) (x: Int) => x + 1 else (x: Int) => x - 1
+val up = adjust(true)
+thread(() => {
+  val down = adjust(false)
+  assert(down(up(42)) == 42)
+})

@@ -660,7 +660,8 @@ impl<M: Machine> Emitter<M> {
         self.emit_root_frame_slot(slot);
         for (field, (offset, ty)) in self.c_fields(record, span)?.into_iter().enumerate() {
             self.load_slot(Reg::X0, slot);
-            self.emit_gc_load_ptr(Reg::X0, 8 * field as u32);
+            let fields = &self.records[record as usize].fields;
+            self.emit_product_field(self.raw_record(record), 8 * field as u32, fields[field].1);
             let Some(ty) = ty else {
                 let ValueType::Record(inner) = self.records[record as usize].fields[field].1 else {
                     unreachable!("a field without a C type is a record");
@@ -668,8 +669,7 @@ impl<M: Machine> Emitter<M> {
                 self.emit_struct_from_record(inner, buffer + offset, span)?;
                 continue;
             };
-            let kept = self.records[record as usize].fields[field].1;
-            self.emit_unbox_scalar(kept);
+
             if ty == CType::Single {
                 self.emit_single_bits();
             }
@@ -687,20 +687,18 @@ impl<M: Machine> Emitter<M> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let fields = self.c_fields(record, span)?;
-        let count = fields.len();
+        let mut parts = Vec::with_capacity(fields.len());
         for (field, (offset, ty)) in fields.into_iter().enumerate() {
             if let Some(ty) = ty {
                 self.asm.add_reg_imm(Reg::X1, Reg::X29, buffer + offset);
                 self.asm.ldr_imm(Reg::X0, Reg::X1, 0);
                 self.emit_number(&ty);
-                let kept = self.records[record as usize].fields[field].1;
-                self.emit_box_scalar(kept);
             } else if let ValueType::Record(inner) = self.records[record as usize].fields[field].1 {
                 self.emit_record_from_struct(inner, buffer + offset, span)?;
             }
-            self.push_rooted(Reg::X0);
+            parts.push(self.push_part(self.records[record as usize].fields[field].1));
         }
-        self.emit_record_object(count);
+        self.emit_record_parts(record, &parts);
         Ok(())
     }
 

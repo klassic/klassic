@@ -188,10 +188,11 @@ impl<M: Machine> Emitter<M> {
     pub(super) fn emit_take_apart(&mut self, records: &[RecordInParts]) {
         fn load<M: Machine>(emitter: &mut Emitter<M>, prefix: &str, record: u32, holder: u32) {
             let fields = emitter.records[record as usize].fields.clone();
+            let raw = emitter.raw_record(record);
             for (position, (field, ty)) in fields.into_iter().enumerate() {
                 let name = part_of(prefix, &field);
                 emitter.load_slot(Reg::X0, holder);
-                emitter.emit_load_field(Reg::X0, (position * 8) as u32, ty);
+                emitter.emit_product_field(raw, (position * 8) as u32, ty);
                 if let ValueType::Record(inner) = ty {
                     // Nothing allocates before the last part is loaded.
                     let mark = emitter.next_local_offset;
@@ -225,7 +226,7 @@ impl<M: Machine> Emitter<M> {
                 }
                 parts.push(emitter.push_part(ty));
             }
-            emitter.emit_object_of(&parts);
+            emitter.emit_record_parts(record, &parts);
         }
         for record in records.iter().filter(|record| record.changed) {
             build(self, &record.prefix, record.record);

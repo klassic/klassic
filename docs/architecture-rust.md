@@ -166,9 +166,10 @@ The generator's parts:
   very large or very small are kept in an object, as every scalar is with
   `--gc=legacy`. The box of a `mutable` that is written to is always an object.
 - `generator_closures.rs`: a function is a value whose type is the set of
-  lambdas it can be. At run time it is a managed object holding the lambda's
-  number and its captures; a call compares the number, unless the set has one
-  member.
+  lambdas it can be. Under generational GC the first word holds the raw
+  lambda number. The collector follows only the captures. Functions without
+  captures share aligned read-only entries indexed by the final, relocated
+  lambda number. The program initializes the table before starting user code.
 - Arguments are evaluated in order and wait on the machine stack for the call.
   Constants, and variables that no later argument assigns, are read last, right
   into their registers (`late_argument` in `generator_calls.rs`).
@@ -252,8 +253,19 @@ Details worth knowing:
   allocates one string (`emit_joined_text`).
 - A `match` reads the tag once. Patterns, guards and enums are compiled
   directly; there is no lowering to records before the generator.
-- An enum value is one object: the tag as a plain number, then the fields as
-  references (`BuiltinShape::PointerList`). A record has only the fields.
+- The generational collector accepts literal strings directly in read-only
+  data. The length prefix matches the one on a managed string. The legacy
+  collector still needs a managed copy.
+- An enum starts with its numeric tag. Records have only their fields.
+  Under generational GC a record or variant payload made entirely of
+  non-nullable scalars uses `RawBytes`. Each field occupies a full word,
+  including extreme integers and floating-point bit patterns. A record with
+  references uses `PointerRecord`. A variant with references uses `PointerList`
+  so the collector skips the tag. The layout depends on the instantiated
+  fields of the active variant, independently of its siblings. When scalar
+  and nullable instantiations join, both use traced fields. Native objects
+  record which layouts they require and which joins they introduce. Reuse
+  checks those decisions for callers and constructors alike.
   A case without fields is one object for the whole program, made at its start
   and rooted there (`emit_shared_cases`), except in programs with threads.
 - The parts of a new object wait on the machine stack, numbers as they are
@@ -269,7 +281,9 @@ Details worth knowing:
   chosen at the start of each run, so that nobody can prepare keys that all end
   up in one place. A table of up to eight items has no index: its keys are
   compared one after the other. Whatever needs all of a table (printing,
-  iteration, equality) lists its items first.
+  iteration, equality) lists its items first. With generational GC, the
+  counts word of a table and the first word of a linked index entry are
+  raw. The remaining fields are traced. The layout of list cells is unchanged.
 - `m = m.put(k, v)` changes nodes in place where only `m` can reach them.
   `owned_tables.rs` puts a variable `m$owner` beside each `m` that is updated like
   this, and sets it to 0 before any statement that may keep the map (`val old =

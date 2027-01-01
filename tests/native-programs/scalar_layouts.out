@@ -1,0 +1,5 @@
+[Some(7), None]
+[Some(value), None]
+[Maybe { n = null }, Maybe { n = 9223372036854775807 }]
+literal
+42

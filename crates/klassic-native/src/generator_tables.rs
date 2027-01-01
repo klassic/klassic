@@ -586,19 +586,28 @@ impl<M: Machine> Emitter<M> {
                 }
                 ValueType::Ptr
             }
+            ("__counts", [table]) => {
+                self.expression(table)?;
+                self.emit_header_word();
+                ValueType::Int
+            }
             ("__int", [boxed]) => {
                 self.expression(boxed)?;
                 self.emit_unbox_scalar(ValueType::Int);
                 ValueType::Int
             }
             // An object of these fields, each a reference or a scalar's box.
-            ("__object", fields) => {
+            ("__object" | "__header", fields) => {
                 let mut parts = Vec::with_capacity(fields.len());
                 for field in fields {
                     let ty = self.expression(field)?;
                     parts.push(self.push_part(ty));
                 }
-                self.emit_object_of(&parts);
+                if name == "__header" {
+                    self.emit_header(&parts);
+                } else {
+                    self.emit_object_of(&parts);
+                }
                 ValueType::Ptr
             }
             // Whether `__ref` keeps a number of 62 bits in place.
@@ -610,14 +619,19 @@ impl<M: Machine> Emitter<M> {
             // The parts of what `klassicEntry` made.
             ("__entryValue", [entry]) => {
                 self.expression(entry)?;
-                let ready = self.asm.new_label();
                 if self.gc_gen.is_some() {
+                    let indirect = self.asm.new_label();
+                    let ready = self.asm.new_label();
                     self.asm.lsr_imm(Reg::X8, Reg::X0, 62);
-                    self.asm.branch(ready, BranchKind::CompareNonZero(Reg::X8));
+                    self.asm.branch(indirect, BranchKind::CompareZero(Reg::X8));
+                    self.emit_unbox_scalar(ValueType::Int);
+                    self.asm.branch(ready, BranchKind::Unconditional);
+                    self.asm.bind(indirect);
+                    self.emit_header_word();
+                    self.asm.bind(ready);
+                } else {
+                    self.emit_header_word();
                 }
-                self.emit_gc_load_ptr(Reg::X0, 0);
-                self.asm.bind(ready);
-                self.emit_unbox_scalar(ValueType::Int);
                 ValueType::Int
             }
             ("__entryNext", [entry]) => {
@@ -988,7 +1002,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .map(|(_, ty)| *ty)
                     .collect();
-                self.emit_hash_fields(ty, (value, sum), 0, &fields, (again, done), span)?;
+                self.emit_hash_fields(ty, (value, sum), None, &fields, (again, done), span)?;
             }
             ValueType::Enum(_) if self.array_element(ty).is_some() => {
                 let element = self.array_element(ty).expect("an array");
@@ -1012,7 +1026,14 @@ impl<M: Machine> Emitter<M> {
                     self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                     self.asm.cmp_imm(Reg::X0, tag as u32);
                     self.asm.branch(other, BranchKind::Conditional(Cond::Ne));
-                    self.emit_hash_fields(ty, (value, sum), 1, fields, (again, done), span)?;
+                    self.emit_hash_fields(
+                        ty,
+                        (value, sum),
+                        Some(tag),
+                        fields,
+                        (again, done),
+                        span,
+                    )?;
                     self.asm.bind(other);
                 }
             }
@@ -1028,6 +1049,22 @@ impl<M: Machine> Emitter<M> {
         Ok(())
     }
 
+    fn field_layout(
+        &self,
+        owner: ValueType,
+        tag: Option<usize>,
+        fields: &[ValueType],
+    ) -> (u32, bool) {
+        match (owner, tag) {
+            (ValueType::Record(index), None) => (0, self.raw_record(index)),
+            (ValueType::Enum(shape), Some(tag)) => (
+                1,
+                self.raw_variant(self.enum_shapes[shape as usize].0, tag, fields),
+            ),
+            _ => unreachable!("record or enum fields"),
+        }
+    }
+
     /// Take fields of the object of type `owner` in slot `value` into the hash
     /// in slot `sum`, and go to `done` with that in x0. For a last field that
     /// holds an `owner` again go to `again` instead, with it in the slot: a
@@ -1036,22 +1073,20 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         owner: ValueType,
         (value, sum): (u32, u32),
-        first: u32,
+        tag: Option<usize>,
         fields: &[ValueType],
         (again, done): (Label, Label),
         span: Span,
     ) -> Result<(), Diagnostic> {
         let field = self.reserve_locals(8);
+        let (first, raw) = self.field_layout(owner, tag, fields);
         for (at, ty) in fields.iter().enumerate() {
             self.load_slot(Reg::X0, value);
-            self.emit_gc_load_ptr(Reg::X0, (first + at as u32) * 8);
+            self.emit_product_field(raw, (first + at as u32) * 8, *ty);
             if at + 1 == fields.len() && *ty == owner {
                 self.store_slot(Reg::X0, value);
                 self.asm.branch(again, BranchKind::Unconditional);
                 return Ok(());
-            }
-            if is_boxed_scalar(*ty) {
-                self.emit_unbox_scalar_in(Reg::X0, *ty);
             }
             self.store_slot(Reg::X0, field);
             self.emit_hash_into(*ty, (field, sum), span)?;
@@ -1104,12 +1139,24 @@ impl<M: Machine> Emitter<M> {
     /// to need any of it; then go to `ready`, which stands behind `jump` at the
     /// start of the program.
     pub(super) fn emit_prepare_program(&mut self, jump: usize, ready: Label) {
-        if self.hash_secret.is_none() && !self.remembers_a_place() {
+        if self.hash_secret.is_none() && self.closure_table.is_none() && !self.remembers_a_place() {
             return;
         }
         let entry = self.asm.new_label();
         self.asm.patch_jump(jump, entry);
         self.asm.bind(entry);
+        if let Some(table) = self.closure_table {
+            // IDs are final now. Initialize once before any user code or thread.
+            let data = self.asm.rodata();
+            let start = data.len().next_multiple_of(8);
+            data.resize(start, 0);
+            for id in 0..self.closures.len() {
+                data.extend_from_slice(&(id as u64).to_le_bytes());
+            }
+            self.asm.load_rodata_address(Reg::X0, start);
+            self.load_cell_address(Reg::X1, table);
+            self.asm.str_imm(Reg::X0, Reg::X1, 0);
+        }
         self.emit_choose_hash_secret();
         self.emit_prepare_text_place();
         self.asm.branch(ready, BranchKind::Unconditional);
@@ -1357,7 +1404,7 @@ impl<M: Machine> Emitter<M> {
                     .iter()
                     .map(|(_, ty)| *ty)
                     .collect();
-                self.emit_fields_same(ty, left, 0, &fields, (again, different), span)?;
+                self.emit_fields_same(ty, left, None, &fields, (again, different), span)?;
             }
             ValueType::Enum(_) if self.array_element(ty).is_some() => {
                 let element = self.array_element(ty).expect("an array");
@@ -1389,7 +1436,7 @@ impl<M: Machine> Emitter<M> {
                     self.asm.ldr_imm(Reg::X0, Reg::X0, 0);
                     self.asm.cmp_imm(Reg::X0, tag as u32);
                     self.asm.branch(next, BranchKind::Conditional(Cond::Ne));
-                    self.emit_fields_same(ty, left, 1, fields, (again, different), span)?;
+                    self.emit_fields_same(ty, left, Some(tag), fields, (again, different), span)?;
                     self.asm.branch(same, BranchKind::Unconditional);
                     self.asm.bind(next);
                 }
@@ -1482,7 +1529,7 @@ impl<M: Machine> Emitter<M> {
         &mut self,
         owner: ValueType,
         left: u32,
-        first: u32,
+        tag: Option<usize>,
         fields: &[ValueType],
         (again, different): (Label, Label),
         span: Span,
@@ -1491,20 +1538,17 @@ impl<M: Machine> Emitter<M> {
             ValueType::Nullable(elem) => self.types.elem_value_type(*elem) == owner,
             field => *field == owner,
         });
+        let (first, raw) = self.field_layout(owner, tag, fields);
         for (at, ty) in fields.iter().enumerate() {
             if Some(at) == rest {
                 continue;
             }
-            self.emit_load_field_pair(left, first + at as u32);
-            if is_boxed_scalar(*ty) {
-                self.emit_unbox_scalar_in(Reg::X0, *ty);
-                self.emit_unbox_scalar_in(Reg::X1, *ty);
-            }
+            self.emit_load_field_pair(left, first + at as u32, raw, fields[at]);
             self.emit_values_same(*ty, span)?;
             self.asm.branch(different, BranchKind::CompareZero(Reg::X0));
         }
         if let Some(at) = rest {
-            self.emit_load_field_pair(left, first + at as u32);
+            self.emit_load_field_pair(left, first + at as u32, raw, fields[at]);
             self.store_slot(Reg::X0, left);
             self.store_slot(Reg::X1, left + 8);
             self.asm.branch(again, BranchKind::Unconditional);
@@ -1513,13 +1557,13 @@ impl<M: Machine> Emitter<M> {
     }
 
     /// x0, x1 = a field of the object in slot `left` and of the one behind it.
-    fn emit_load_field_pair(&mut self, left: u32, field: u32) {
+    fn emit_load_field_pair(&mut self, left: u32, field: u32, raw: bool, ty: ValueType) {
         // The second read leaves x1 to x7 alone.
         self.load_slot(Reg::X0, left);
-        self.emit_gc_load_ptr(Reg::X0, field * 8);
+        self.emit_product_field(raw, field * 8, ty);
         self.asm.mov_reg(Reg::X2, Reg::X0);
         self.load_slot(Reg::X0, left + 8);
-        self.emit_gc_load_ptr(Reg::X0, field * 8);
+        self.emit_product_field(raw, field * 8, ty);
         self.asm.mov_reg(Reg::X1, Reg::X0);
         self.asm.mov_reg(Reg::X0, Reg::X2);
     }
