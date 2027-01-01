@@ -1,0 +1,55 @@
+import std.gui
+import std.result.{attempt, isErr}
+
+val win = window("Canvas text input")
+val area = canvas(win, 320, 120)
+val other = canvas(win, 320, 120)
+mutable events = ""
+mutable keys = 0
+onComposition(area, (e) => {
+  events += e.action + ":" + e.text + ":#{e.start}-#{e.end};"
+})
+onComposition(other, (e) => { events += "other:" + e.text + ";" })
+onKey(area, (e) => { keys += 1 })
+shortcut(win, "F5", () => { keys += 10 })
+setCandidateWindow(area, 32, 16, 1, 20)
+setInputMethod(area, true)
+setInputMethod(other, true)
+show(win)
+focus(area)
+step(false)
+setCandidateWindow(area, 40, 32, 0, 30)
+assert(isErr(attempt(() => setCandidateWindow(area, 32, 16, 1, 0))))
+val marked = CompositionEvent { action = "preedit"; text = "あ😀漢"; start = 1; end = 3 }
+val result = CompositionEvent { action = "commit"; text = "日本語"; start = 0; end = 0 }
+val cancelled = CompositionEvent { action = "cancel"; text = ""; start = 0; end = 0 }
+compositionAt(area, marked)
+pressKey(area, "Left")
+pressKey(area, "F5")
+compositionAt(other, result)
+compositionAt(area, result)
+compositionAt(area, cancelled)
+assert(keys == 0 && events == "")
+step(false)
+assert(keys == 0)
+assert(events == "preedit:あ😀漢:1-3;other:日本語;commit:日本語:0-0;")
+events = ""
+compositionAt(area, marked)
+setInputMethod(area, false)
+setInputMethod(area, false)
+compositionAt(area, result)
+pressKey(area, "Left")
+pressKey(area, "F5")
+step(false)
+assert(events == "preedit:あ😀漢:1-3;cancel::0-0;" && keys == 11)
+events = ""
+setInputMethod(area, true)
+compositionAt(other, result)
+remove(other)
+pressKey(area, "A")
+compositionAt(area, result)
+step(false)
+assert(events == "commit:a:0-0;commit:日本語:0-0;" && keys == 11)
+close(win)
+assert(isErr(attempt(() => setInputMethod(area, true))))
+println("ok")

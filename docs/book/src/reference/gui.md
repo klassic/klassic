@@ -626,6 +626,55 @@ trigger another notification.
 `onResize(canvas, (width, height) => ...)` is the time to
 draw for a new size.
 
+### Text entry on a canvas
+
+An editor that draws its own text can use the desktop input method (IME).
+Register `onComposition` and switch on `setInputMethod` when entering Insert
+mode. Use the rectangle of the insertion caret, measured from the top left
+of the canvas in logical drawing units. Update it after moving the caret,
+scrolling or zooming. Width may be zero and height must be positive.
+
+```klassic,norun
+import std.gui
+
+val win = window("Input")
+val area = canvas(win, 400, 120)
+mutable document = ""
+mutable marked = ""
+onComposition(area, (e) => {
+  marked = if(e.action == "preedit") e.text else ""
+  if(e.action == "commit") document += e.text
+  clear(area, "#ffffff")
+  drawText(area, 8, 8, document + marked, 14, "#222222")
+  val x = 8 + textWidth(document, 14)
+  setCandidateWindow(area, x, 8, 1, 24)
+})
+setCandidateWindow(area, 8, 8, 1, 24)
+setInputMethod(area, true)
+show(win)
+focus(area)
+run()
+```
+
+A `CompositionEvent` arrives through `step` or `run`.
+
+- `"preedit"` replaces the temporary text. Highlight `[start, end)` within
+  `text` using Unicode character offsets as for `substring`. If there is no
+  selected clause, the two offsets indicate the same cursor position.
+- `"commit"` removes the temporary text and inserts `text` once. A direct
+  keystroke can commit without a preedit. A partial commit can be followed
+  by a new preedit.
+- `"cancel"` removes the temporary text without inserting anything. Leaving
+  Insert mode with `setInputMethod(area, false)` cancels a pending preedit.
+  Removing the canvas drops its queued events.
+
+Use `onKey` for commands and for keys the input method leaves to the editor.
+Keys consumed during conversion bypass shortcuts. The system input method
+decides how to place its candidate list and how much selection information
+to provide. Windows uses IMM, Linux uses GTK 3 input contexts, and macOS uses
+AppKit text input. Use `compositionAt(area, event)` to replay input on an
+enabled canvas in tests.
+
 ### Drawing with a pen
 
 Register `onPointer(area, (event) => ...)` to get a `PointerEvent` with the same
@@ -716,6 +765,31 @@ switching pages. The closing callback runs synchronously before the native
 parent is destroyed, including during removal of a containing page or window.
 Release the child there without modifying the widget tree. Do not destroy the
 borrowed HWND or use it after the callback returns.
+
+### Handling a Windows canvas message
+
+`onNativeCanvasMessage` registers one synchronous callback on the GUI thread
+for messages reaching the canvas window procedure. A second registration
+replaces the first. The callback can run inside a GUI call, including a
+nested `SendMessageW`. Keep it short and leave changes to the widget tree
+to the event loop. The message parameters are borrowed for this call only.
+
+```klassic,norun
+onNativeCanvasMessage(area, (m) => {
+  // Answer a private WM_APP + 1 query. Leave all other messages to std.gui.
+  if(m.message == 32769) Some(m.wParam + m.lParam) else None
+})
+// Later, when the controller no longer needs the callback.
+clearNativeCanvasMessage(area)
+```
+
+`NativeCanvasMessage` provides `handle`, `message`, `wParam` and `lParam`.
+Returning `None` runs the usual canvas processing, including the IME.
+`Some(result)` supplies the window procedure result and skips that processing.
+The callback is released after `onNativeCanvasClosing` and before the HWND
+is destroyed, even when a parent is removed. This registration needs no
+`SetWindowSubclass`. An ordinary function passed to an `extern` call remains
+valid only during that call.
 
 ## Charts
 

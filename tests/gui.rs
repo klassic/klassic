@@ -98,6 +98,9 @@ fn widget_runs(
         "gdi_windows",
         "disposal",
         "pointer",
+        "composition",
+        #[cfg(windows)]
+        "canvas_messages_windows",
         #[cfg(target_os = "linux")]
         "pointer_linux",
         #[cfg(target_os = "macos")]
@@ -134,6 +137,8 @@ fn widget_runs(
                     "widgets"
                         | "fields"
                         | "pointer"
+                        | "composition"
+                        | "canvas_messages_windows"
                         | "pointer_linux"
                         | "pointer_macos"
                         | "disposal"
@@ -272,6 +277,7 @@ fn quick_widgets_cover_interaction_and_lifetimes() {
         "widgets",
         "fields",
         "pointer",
+        "composition",
         "disposal",
         "drawing_lifetime",
     ] {
