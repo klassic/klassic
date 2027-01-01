@@ -25,3 +25,6 @@ println("[" + padToWidth("日本", 6) + "][" + padStartToWidth("ab", 6) + "][" +
 println(wrapText("The quick brown fox jumps over it 日本語のテキストは、どこでも折り返す。\n\nincomprehensibilities  end ", 12))
 println(attempt(() => wrapText("a", 0)))
 println(codes(textOfCodePoints(Array#fromList([65, 55296, 128512, -1]))))
+println(map(["ﾊ", "ﾟ", "ﾞ", "ﾊﾟ", "ｶﾞ", "か\u3099", "ハ\u309a", "ﾊﾟ駅"])((s) => displayWidth(s)))
+println([graphemes("ﾊﾟ").size(), graphemes("ｶﾞ").size()])
+println("[" + cutToWidth("ﾊﾟ駅", 1, "") + "][" + cutToWidth("ﾊﾟ駅", 2, "") + "][" + padToWidth("ｶﾞ", 3) + "][" + padStartToWidth("ﾊﾟ", 3) + "]")

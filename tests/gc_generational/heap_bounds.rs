@@ -202,14 +202,18 @@ fn the_primary_returns_idle_pages_when_reclaimer_startup_fails() {
 }
 
 fn check_mark_backlog(limit: Option<u8>) {
+    // Give helpers reference fields to trace on each queued object. On fast
+    // cores the primary can clear a queue of integer-only leaves before
+    // either helper wakes, even with tens of thousands of live entries.
     let source = r#"
-enum Element { case Entry(value: Int) }
-def read(e: Element): Int = e match { case Entry(n) => n }
+enum Element { case Entry(value: Int, a: String, b: String, c: String) }
+def read(e: Element): Int = e match { case Entry(n, _, _, _) => n }
 val roots: Array<Element> = Array#empty()
 mutable i = 0
 val batches = size(CommandLine#args())
 val count = if(batches == 0) 1 else 30000 * batches
-while (i < count) { roots.push(Entry(i)); i += 1 }
+val label = "root" + count.toString()
+while (i < count) { roots.push(Entry(i, label, label, label)); i += 1 }
 def double(s: String, levels: Int): String =
     if(levels <= 0) s else double(s + s, levels - 1)
 val seed = double("a", 13)
@@ -493,6 +497,32 @@ fn pre_touch_works_with_and_without_uncommit() {
     );
     assert_eq!(released["pretouched_bytes"], HEAP_BYTES, "{released:?}");
     assert!(released["uncommitted_pages"] > 0, "{released:?}");
+}
+
+#[test]
+fn delayed_uncommit_keeps_the_default_windows_hard_max() {
+    // Bypass build(), which injects the small test heap. Validate the
+    // limit at compile time without charging the CI host for 4 GiB.
+    let source = write_source("default_windows_uncommit", "println(1)\n");
+    let output = temp_path("default_windows_uncommit", "exe");
+    for limit in [4_294_967_296_u64, 4_294_967_297] {
+        let result = Command::new(klassic_bin())
+            .args(["--target", "windows-x86_64", "--gc-uncommit-delay-ms=1000"])
+            .arg(format!("--gc-soft-max={limit}"))
+            .arg("build")
+            .arg(&source)
+            .arg("-o")
+            .arg(&output)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.success(), limit == 1 << 32, "{stderr}");
+        if !result.status.success() {
+            assert!(stderr.contains("hard max (4294967296 bytes)"), "{stderr}");
+        }
+    }
+    let _ = fs::remove_file(source);
+    let _ = fs::remove_file(output);
 }
 
 #[test]

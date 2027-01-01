@@ -34,21 +34,20 @@
 //! 192 MiB: 2 MiB of 64 MiB; 1 GiB: 12 MiB of 384 MiB.
 use super::*;
 
-/// The heap a build uses without `--gc-hard-max` where the whole of it counts
-/// from the start (`--gc-pre-touch`, huge pages, and on Windows a delay for
-/// releasing idle pages): two Young semispaces of 128 MiB and two Old halves of
+/// The default for pre-touch and huge pages: two Young semispaces
+/// of 128 MiB and two Old halves of
 /// 384 MiB.
 #[cfg(not(test))]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 1 << 30;
-/// The same where memory is taken once it is used (by the system, or by
-/// `on_demand.rs` on Windows), so that a small program stays small: the Old halves have 1920 MiB each.
+/// Ordinary pages, including delayed uncommit. With a fixed Young
+/// semispace the Old halves have 1920 MiB each, otherwise 1792 MiB.
 #[cfg(not(test))]
-pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = 4 << 30;
+pub(super) const DEFAULT_ORDINARY_HARD_MAX: u64 = 4 << 30;
 /// The unit tests count pages and cycles on a heap that fills quickly.
 #[cfg(test)]
 pub(crate) const DEFAULT_HARD_MAX: u64 = 192 << 20;
 #[cfg(test)]
-pub(super) const DEFAULT_LAZY_HARD_MAX: u64 = DEFAULT_HARD_MAX;
+pub(super) const DEFAULT_ORDINARY_HARD_MAX: u64 = DEFAULT_HARD_MAX;
 pub(crate) const MIN_HARD_MAX: u64 = 32 << 20;
 pub(crate) const MAX_HARD_MAX: u64 = 16 << 30;
 const MAX_YOUNG_SEMI: u64 = 256 << 20;
