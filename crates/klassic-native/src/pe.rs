@@ -120,6 +120,7 @@ fn manifest(controls: bool) -> String {
 
 pub(crate) const RT_ICON: u32 = 3;
 pub(crate) const RT_GROUP_ICON: u32 = 14;
+pub(crate) const RT_VERSION: u32 = 16;
 const RT_MANIFEST: u32 = 24;
 
 /// Something that Windows finds in a program by its kind and id.
@@ -201,11 +202,15 @@ fn resource_section(resources: &[Resource], rva: u64) -> Vec<u8> {
     out.bytes
 }
 
-/// `image`, which `write_executable` wrote, as a program for which Windows opens
-/// no console, with `resources` (ordered by kind and id) besides its manifest.
+/// Add `resources` (ordered by kind and id) beside the manifest of the image
+/// from `write_executable`, and set the GUI subsystem for windowed programs.
 /// They go into a section of their own at the end, for which there is a place in
 /// the headers.
-pub(crate) fn without_console(mut image: Vec<u8>, mut resources: Vec<Resource>) -> Vec<u8> {
+pub(crate) fn decorate(
+    mut image: Vec<u8>,
+    windowed: bool,
+    mut resources: Vec<Resource>,
+) -> Vec<u8> {
     const COFF: usize = (DOS_HEADER_SIZE + PE_SIGNATURE_SIZE) as usize;
     const OPTIONAL: usize = COFF + COFF_HEADER_SIZE as usize;
     const SECTION_COUNT: usize = COFF + 2;
@@ -215,7 +220,9 @@ pub(crate) fn without_console(mut image: Vec<u8>, mut resources: Vec<Resource>) 
     let number = |image: &[u8], at: usize| {
         u32::from_le_bytes(image[at..at + 4].try_into().expect("4 bytes"))
     };
-    image[SUBSYSTEM..SUBSYSTEM + 2].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_GUI.to_le_bytes());
+    if windowed {
+        image[SUBSYSTEM..SUBSYSTEM + 2].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_GUI.to_le_bytes());
+    }
     if resources.is_empty() {
         return image;
     }
@@ -314,7 +321,7 @@ pub(crate) fn write_executable(mut object: ObjectFile, debug: &DebugInfo) -> Vec
         + COFF_HEADER_SIZE
         + OPTIONAL_HEADER_SIZE
         + section_headers_size;
-    // With a place for the section that `without_console` may add.
+    // With a place for the section that `decorate` may add.
     let size_of_headers = align_to(headers_end + SECTION_HEADER_SIZE, FILE_ALIGNMENT);
 
     // ---- .text ----

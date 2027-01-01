@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use klassic_native::NativeTarget;
-use klassic_native::application::{linux_application, macos_application, windows_application};
+use klassic_native::application::{
+    WindowsVersion, linux_application, macos_application, windows_executable,
+};
 use klassic_native::icon::Icon;
 
 use crate::cli::ProgramKind;
@@ -109,7 +111,7 @@ pub fn write(
     // or returning an error. Decorating a windowed image consumes the bytes.
     if let Some((cache, record)) = relinked {
         let save = || record.save(cache);
-        if matches!(kind, ProgramKind::Console) && jobs != Some(1) {
+        if kind == ProgramKind::default() && jobs != Some(1) {
             return std::thread::scope(|scope| {
                 let workers = if std::thread::Builder::new()
                     .spawn_scoped(scope, save)
@@ -125,10 +127,10 @@ pub fn write(
         }
         save();
     }
-    let ProgramKind::Windowed { icon } = kind else {
+    if kind == ProgramKind::default() {
         return stage(output, &bytes, true, &inputs, jobs)?.publish();
-    };
-    let icon = match icon {
+    }
+    let icon = match kind.icon {
         Some(path) => {
             let read = fs::read(&path).map_err(|error| error.to_string());
             let icon = read
@@ -140,7 +142,18 @@ pub fn write(
         None => None,
     };
     let image = match target {
-        NativeTarget::WindowsX86_64 => windows_application(bytes, icon.as_ref()),
+        NativeTarget::WindowsX86_64 => {
+            let version = if let Some(path) = kind.version_info {
+                let data = fs::read_to_string(&path).map_err(|e| output_error(&path, e))?;
+                let version =
+                    read_version(&data).map_err(|e| report(format!("{}: {e}", path.display())))?;
+                inputs.paths.push(path);
+                Some(version)
+            } else {
+                None
+            };
+            windows_executable(bytes, kind.windowed, icon.as_ref(), version)
+        }
         NativeTarget::LinuxX86_64 | NativeTarget::LinuxAarch64 => {
             linux_application(bytes, icon.as_ref())
         }
@@ -168,6 +181,23 @@ pub fn write(
         }
     };
     stage(output, &image, true, &inputs, jobs)?.publish()
+}
+
+fn read_version(data: &str) -> Result<WindowsVersion, String> {
+    use crate::json::Json;
+    let Some(Json::Object(fields)) = Json::parse(data.trim_start_matches('\u{feff}')) else {
+        return Err("expected a JSON object for --version-info".into());
+    };
+    let mut values = std::collections::BTreeMap::new();
+    for (name, value) in fields {
+        let Json::String(value) = value else {
+            return Err(format!("expected a string for {name}"));
+        };
+        if values.insert(name.clone(), value).is_some() {
+            return Err(format!("duplicate version field {name}"));
+        }
+    }
+    WindowsVersion::new(values)
 }
 
 fn output_error(path: &Path, error: io::Error) -> u8 {

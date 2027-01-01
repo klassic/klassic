@@ -1958,6 +1958,121 @@ fn applications_have_an_icon_and_no_console() {
     assert!(stderr.contains("the icon not.png"), "{stderr}");
 }
 
+#[test]
+fn windows_version_info_preserves_resources_and_subsystem() {
+    let version = r#"{
+        "FileDescription":"日本語版 🌱", "ProductName":"Demo",
+        "CompanyName":"Example", "OriginalFilename":"Setup.exe",
+        "FileVersionNumber":"1.2.3.65535", "ProductVersionNumber":"5.6.7.8",
+        "FileVersion":"1.2 preview", "ProductVersion":"5.6 beta"
+    }"#;
+    let project = Project::new(
+        "version-info",
+        &[
+            ("version.json", version),
+            (
+                "main.kl",
+                "FileOutput#write(\"result.txt\", FileInput#embedded(\"payload.txt\"))\n",
+            ),
+            ("payload.txt", "packed"),
+            (
+                "klassic.toml",
+                "[package]\nname = \"Setup\"\nmain = \"main.kl\"\nicon = \"logo.png\"\n",
+            ),
+        ],
+    );
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gui/checks.png"),
+        project.path().join("logo.png"),
+    )
+    .unwrap();
+    let windows = [
+        "--target",
+        "x86_64-pc-windows-msvc",
+        "build",
+        "--version-info",
+        "version.json",
+    ];
+    let build = |args: &[&str]| {
+        let (status, _, errors) = project.run(&[&windows[..], args].concat());
+        assert_eq!(status, Some(0), "{errors}");
+    };
+    build(&["-o", "Setup.exe"]);
+    let exe = project.path().join("Setup.exe");
+    let image = fs::read(&exe).unwrap();
+    let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap()) as usize;
+    let pe = word(0x3c);
+    assert_eq!(image[pe + 24 + 68], 2);
+    let resource = word(pe + 24 + 112 + 16);
+    let section = (0..word(pe + 6) & 0xffff)
+        .map(|i| pe + 24 + 240 + i * 40)
+        .find(|at| word(at + 12) == resource)
+        .unwrap();
+    let directory = word(section + 20);
+    assert_eq!(word(directory + 12) >> 16, 4);
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| word(directory + 16 + i * 8)),
+        [3, 14, 16, 24]
+    );
+    let label: Vec<_> = "日本語版 🌱"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert!(image.windows(label.len()).any(|bytes| bytes == label));
+
+    #[cfg(windows)]
+    {
+        let inspect = Command::new("powershell.exe")
+            .current_dir(project.path())
+            .args(["-NoProfile", "-Command", r#"
+                $v = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path Setup.exe).Path)
+                $metadata = Get-Content -Raw -Encoding UTF8 version.json | ConvertFrom-Json
+                foreach ($key in 'FileDescription','ProductName','CompanyName','OriginalFilename','FileVersion','ProductVersion') {
+                    if ($v.$key -cne $metadata.$key) { throw "$key mismatch" }
+                }
+                if (($v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart -join '.') -ne $metadata.FileVersionNumber) { throw 'file number' }
+                if (($v.ProductMajorPart,$v.ProductMinorPart,$v.ProductBuildPart,$v.ProductPrivatePart -join '.') -ne $metadata.ProductVersionNumber) { throw 'product number' }
+            "#]).output().unwrap();
+        assert!(
+            inspect.status.success(),
+            "{}",
+            String::from_utf8_lossy(&inspect.stderr)
+        );
+        fs::remove_file(project.path().join("payload.txt")).unwrap();
+        assert!(
+            Command::new(&exe)
+                .current_dir(project.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            fs::read_to_string(project.path().join("result.txt")).unwrap(),
+            "packed"
+        );
+        fs::write(project.path().join("payload.txt"), "packed").unwrap();
+    }
+    let metadata = project.path().join("version.json");
+    fs::write(&metadata, r#"{"FileVersionNumber":"9.8.7.6"}"#).unwrap();
+    build(&["main.kl", "-o", "Setup.exe"]);
+    let console = fs::read(&exe).unwrap();
+    assert_eq!(console[pe + 24 + 68], 3);
+    assert!(!console.windows(label.len()).any(|bytes| bytes == label));
+    for invalid in [
+        r#"{"FileVersionNumber":"1.2.3.65536"}"#,
+        r#"{"Unknown":"?"}"#,
+        r#"{"FileVersion":0}"#,
+        r#"{"CompanyName":"X","CompanyName":"Y"}"#,
+        r#"{"ProductName":"\u0000"}"#,
+    ] {
+        fs::write(&metadata, invalid).unwrap();
+        let (status, _, error) = project.run(&[&windows[..], &["-o", "Setup.exe"]].concat());
+        assert_eq!(status, Some(1), "{invalid}");
+        assert!(error.contains("version.json"), "{error}");
+        assert_eq!(fs::read(&exe).unwrap(), console);
+    }
+}
+
 /// `klassic new` makes projects that build, run and pass their tests.
 #[test]
 fn new_projects_work() {

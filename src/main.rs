@@ -327,9 +327,13 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
         RunAction::BuildProject { output, kind } => {
             let program = main_program()?;
             build_inputs.paths = program.project_files;
-            let kind = match kind {
-                ProgramKind::Console => program.kind,
-                kind => kind,
+            let kind = if kind.windowed {
+                kind
+            } else {
+                ProgramKind {
+                    version_info: kind.version_info,
+                    ..program.kind
+                }
             };
             let output = match output {
                 Some(output) => output,
@@ -390,6 +394,13 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
                 return Err(1);
             };
             let options = command.config.build_options;
+            if kind.version_info.is_some()
+                && (target != NativeTarget::WindowsX86_64 || options.wasm.is_some())
+            {
+                return Err(report(
+                    "--version-info requires a Windows executable".into(),
+                ));
+            }
             let config = native_config(target);
             let bundled = options.emit_module
                 && input.components().count() == 1
@@ -504,7 +515,7 @@ fn run(command: ParsedCommand, invocation: Invocation) -> Result<(), u8> {
             if options.emit_module {
                 build_output::library(output, &bytes, build_inputs, options.jobs)?;
             } else if let Some(wasm) = command.config.build_options.wasm {
-                if !matches!(kind, ProgramKind::Console) {
+                if kind.windowed {
                     return Err(report(
                         "native window options cannot be used for Wasm".into(),
                     ));

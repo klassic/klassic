@@ -21,7 +21,20 @@ pub fn linux_application(mut image: Vec<u8>, icon: Option<&Icon>) -> Vec<u8> {
 
 /// A Windows program without a console window, with `icon` if there is one.
 pub fn windows_application(image: Vec<u8>, icon: Option<&Icon>) -> Vec<u8> {
-    let resources = icon.map_or_else(Vec::new, |icon| {
+    windows_executable(image, true, icon, None)
+}
+
+mod version;
+pub use version::WindowsVersion;
+
+/// Assemble the complete set of Windows resources in one pass.
+pub fn windows_executable(
+    image: Vec<u8>,
+    windowed: bool,
+    icon: Option<&Icon>,
+    version: Option<WindowsVersion>,
+) -> Vec<u8> {
+    let mut resources = icon.map_or_else(Vec::new, |icon| {
         // 16 dots at 100 to 250 % and 32 and 48 at some of these; Explorer
         // wants 256 for its large pictures, which may be a PNG.
         let pictures: Vec<(usize, Vec<u8>)> = [16, 20, 24, 32, 40, 48, 64, 256]
@@ -64,7 +77,14 @@ pub fn windows_application(image: Vec<u8>, icon: Option<&Icon>) -> Vec<u8> {
         });
         resources
     });
-    pe::without_console(image, resources)
+    if let Some(version) = version {
+        resources.push(pe::Resource {
+            kind: pe::RT_VERSION,
+            id: 1,
+            bytes: version.0,
+        });
+    }
+    pe::decorate(image, windowed, resources)
 }
 
 /// The files of a macOS bundle for the application `name`, and which of them
